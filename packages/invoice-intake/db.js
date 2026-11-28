@@ -62,6 +62,22 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_records_run ON records(run_id);
 `);
 
+// Adds final_file_url to an already-existing records table -- by request,
+// a direct link to the file ingest.js just uploaded to SharePoint
+// (Graph's own driveItem.webUrl from the upload response, captured at
+// recordOutcome() time below -- not reconstructed later from the
+// destination path, which would need its own site/library lookup and
+// could drift if the destination folder ever moves). Plain nullable ADD
+// COLUMN, same pragma_table_info guard every migration on this dashboard
+// uses -- a row written before this existed just has no link (the log
+// page falls back to plain filename text for those).
+function migrateAddFinalFileUrl() {
+  const columns = db.prepare(`SELECT name FROM pragma_table_info('records')`).all();
+  if (columns.some((c) => c.name === 'final_file_url')) return;
+  db.exec(`ALTER TABLE records ADD COLUMN final_file_url TEXT`);
+}
+migrateAddFinalFileUrl();
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -91,9 +107,9 @@ function finishRun(runId, { ok, message, processedCount, filesWrittenCount, skip
 function recordOutcome(runId, rec) {
   db.prepare(
     `INSERT INTO records
-       (run_id, created_at, message_id, email_subject, attachment_name, status, final_filename, supplier, customer, description, document_date, reason)
+       (run_id, created_at, message_id, email_subject, attachment_name, status, final_filename, final_file_url, supplier, customer, description, document_date, reason)
      VALUES
-       ($runId, $createdAt, $messageId, $emailSubject, $attachmentName, $status, $finalFilename, $supplier, $customer, $description, $documentDate, $reason)`
+       ($runId, $createdAt, $messageId, $emailSubject, $attachmentName, $status, $finalFilename, $finalFileUrl, $supplier, $customer, $description, $documentDate, $reason)`
   ).run({
     $runId: runId,
     $createdAt: nowIso(),
@@ -102,6 +118,7 @@ function recordOutcome(runId, rec) {
     $attachmentName: rec.attachmentName || null,
     $status: rec.status,
     $finalFilename: rec.finalFilename || null,
+    $finalFileUrl: rec.finalFileUrl || null,
     $supplier: rec.supplier || null,
     $customer: rec.customer || null,
     $description: rec.description || null,
@@ -126,15 +143,37 @@ function pruneOldRecords() {
 }
 
 // The log page's main list -- newest first, optionally narrowed to one
-// status ('ok'/'fail'/'skipped'); `status` omitted/falsy means all three.
-// `limit` is a hard cap (the page always asks for one), not a page size
-// with a separate total -- by request this is a recent-activity log, not
-// a paginated archive.
-function listRecords({ status, limit = 300 } = {}) {
+// status ('ok'/'fail'/'skipped') and/or a free-text search; either
+// omitted/falsy means don't filter on it. `limit` is a hard cap (the page
+// always asks for one), not a page size with a separate total -- by
+// request this is a recent-activity log, not a paginated archive. `search`
+// matches across every column someone would actually recognise a record
+// by -- same "OR a LIKE across the relevant text columns, one shared
+// param" shape access4-sms/db.js's own listMessageLog() already uses for
+// its search box.
+function listRecords({ status, limit = 300, search } = {}) {
+  const where = [];
+  const params = [];
   if (status) {
-    return db.prepare(`SELECT * FROM records WHERE status = ? ORDER BY created_at DESC LIMIT ?`).all(status, limit);
+    where.push('status = ?');
+    params.push(status);
   }
-  return db.prepare(`SELECT * FROM records ORDER BY created_at DESC LIMIT ?`).all(limit);
+  if (search && search.trim()) {
+    const like = `%${search.trim()}%`;
+    where.push(`(
+      email_subject LIKE ? OR
+      attachment_name LIKE ? OR
+      final_filename LIKE ? OR
+      supplier LIKE ? OR
+      customer LIKE ? OR
+      description LIKE ? OR
+      reason LIKE ?
+    )`);
+    params.push(like, like, like, like, like, like, like);
+  }
+  const sql = `SELECT * FROM records ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ?`;
+  params.push(limit);
+  return db.prepare(sql).all(...params);
 }
 
 // Counts per status, for the summary stat tiles -- `sinceIso` null means

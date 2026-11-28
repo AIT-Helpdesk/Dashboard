@@ -8,6 +8,7 @@ export const label = "Invoice Intake Log";
 let lastSummary = null;
 let lastRecords = null;
 let lastStatusFilter = '';
+let lastSearchTerm = '';
 
 const STATUS_LABELS = { ok: 'Worked', fail: 'Failed', skipped: 'Skipped' };
 
@@ -34,6 +35,8 @@ export function mount(container) {
       .iil-badge-skipped { background: color-mix(in srgb, var(--muted) 22%, transparent); color: var(--muted); }
       .iil-reason { color: #dc2626; }
       .iil-table-wrap { overflow-x: auto; }
+      .iil-search-input { width: 220px; }
+      .iil-file-link { color: var(--accent); }
     </style>
     <header class="page-header">
       <h1>Invoice Intake Log</h1>
@@ -44,6 +47,7 @@ export function mount(container) {
           <button type="button" class="iil-filter-btn" data-status="fail">Failed</button>
           <button type="button" class="iil-filter-btn" data-status="skipped">Skipped</button>
         </div>
+        <input type="search" id="search-input" class="wsp-field iil-search-input" placeholder="Search subject, file, supplier, customer..." autocomplete="off" />
         <button type="button" id="refresh-button">Refresh</button>
       </div>
     </header>
@@ -78,6 +82,8 @@ export function mount(container) {
   const tableBodyEl = container.querySelector('#table-body');
   const refreshButton = container.querySelector('#refresh-button');
   const filterButtons = [...container.querySelectorAll('.iil-filter-btn')];
+  const searchInput = container.querySelector('#search-input');
+  searchInput.value = lastSearchTerm;
 
   refreshButton.addEventListener('click', loadAll);
   filterButtons.forEach((btn) => {
@@ -86,6 +92,18 @@ export function mount(container) {
       updateActiveFilterButton();
       loadRecords();
     });
+  });
+
+  // Same debounced-input-triggers-a-server-round-trip pattern
+  // access4-sms/client.js's own search box uses -- the table is a log of
+  // everything matching, not a client-side array to filter in place, so
+  // every keystroke (after a short pause) re-asks the server rather than
+  // re-filtering whatever happened to already be loaded.
+  let searchDebounce = null;
+  searchInput.addEventListener('input', () => {
+    lastSearchTerm = searchInput.value;
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(loadRecords, 250);
   });
 
   function updateActiveFilterButton() {
@@ -119,7 +137,10 @@ export function mount(container) {
 
   async function loadRecords() {
     try {
-      const qs = lastStatusFilter ? `?status=${encodeURIComponent(lastStatusFilter)}` : '';
+      const params = new URLSearchParams();
+      if (lastStatusFilter) params.set('status', lastStatusFilter);
+      if (lastSearchTerm.trim()) params.set('search', lastSearchTerm.trim());
+      const qs = params.toString() ? `?${params.toString()}` : '';
       const data = await fetchJson(`/api/invoice-intake/records${qs}`);
       lastRecords = data.records;
       renderRecords(data.records);
@@ -162,7 +183,8 @@ export function mount(container) {
 
   function renderRecords(records) {
     tableSectionEl.hidden = false;
-    tableNoteEl.textContent = `Showing ${records.length} most recent record${records.length === 1 ? '' : 's'}${lastStatusFilter ? ` (${STATUS_LABELS[lastStatusFilter]})` : ''}.`;
+    const filterBits = [lastStatusFilter ? STATUS_LABELS[lastStatusFilter] : null, lastSearchTerm.trim() ? `matching "${lastSearchTerm.trim()}"` : null].filter(Boolean);
+    tableNoteEl.textContent = `Showing ${records.length} most recent record${records.length === 1 ? '' : 's'}${filterBits.length ? ` (${filterBits.join(', ')})` : ''}.`;
     if (records.length === 0) {
       tableBodyEl.innerHTML = `<tr><td colspan="8" class="status">No records yet.</td></tr>`;
       return;
@@ -174,7 +196,9 @@ export function mount(container) {
     const badge = `<span class="iil-badge iil-badge-${r.status}">${STATUS_LABELS[r.status] || r.status}</span>`;
     const result =
       r.status === 'ok'
-        ? escapeHtml(r.final_filename || '')
+        ? r.final_file_url
+          ? `<a class="iil-file-link" href="${escapeHtml(r.final_file_url)}" target="_blank" rel="noopener">${escapeHtml(r.final_filename || '')}</a>`
+          : escapeHtml(r.final_filename || '')
         : r.status === 'fail'
           ? `<span class="iil-reason">${escapeHtml(r.reason || '')}</span>`
           : `<span class="inline-subtext">${escapeHtml(r.reason || '')}</span>`;

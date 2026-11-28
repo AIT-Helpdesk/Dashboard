@@ -79,10 +79,15 @@ async function fileExtractedDocument({ extracted, receivedDateTime, buffer, cont
   const desiredName = buildFilename({ date, supplier, customer: extracted.customer, description: extracted.description, ext });
   const finalName = dedupeFilename(desiredName, destFolderExistingNames);
 
-  await sp.uploadFile(driveId, DESTINATION_PATH, finalName, buffer, contentType);
+  const uploaded = await sp.uploadFile(driveId, DESTINATION_PATH, finalName, buffer, contentType);
   destFolderExistingNames.push(finalName); // keeps the dedupe check correct across several attachments/emails in the SAME run
 
-  return { finalName, supplier, customer: extracted.customer || null, description: extracted.description || null, documentDate: date };
+  // uploaded.webUrl is Graph's own ready-made browser link to the file it
+  // just created -- by request, so the log page can link straight to it
+  // rather than reconstructing a SharePoint URL by hand later from the
+  // destination path (which would need its own site/library lookup, and
+  // could drift if that folder ever moves).
+  return { finalName, finalFileUrl: uploaded.webUrl || null, supplier, customer: extracted.customer || null, description: extracted.description || null, documentDate: date };
 }
 
 async function processAttachment({ message, attachment, destFolderExistingNames, driveId }) {
@@ -257,6 +262,7 @@ async function runIngest() {
           attachmentName: EMAIL_BODY_ATTACHMENT_LABEL,
           status: 'ok',
           finalFilename: result.finalName,
+          finalFileUrl: result.finalFileUrl,
           supplier: result.supplier,
           customer: result.customer,
           description: result.description,
@@ -297,6 +303,7 @@ async function runIngest() {
             attachmentName: attachment.name,
             status: 'ok',
             finalFilename: result.finalName,
+            finalFileUrl: result.finalFileUrl,
             supplier: result.supplier,
             customer: result.customer,
             description: result.description,

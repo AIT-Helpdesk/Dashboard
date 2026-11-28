@@ -39,7 +39,8 @@ router.get('/records', (req, res) => {
       return res.status(400).json({ error: `Unknown status "${status}". Must be one of: ok, fail, skipped.` });
     }
     const limit = Math.min(Number(req.query.limit) || 300, 1000);
-    res.json({ records: db.listRecords({ status, limit }) });
+    const search = req.query.search || undefined;
+    res.json({ records: db.listRecords({ status, limit, search }) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: err.message });
