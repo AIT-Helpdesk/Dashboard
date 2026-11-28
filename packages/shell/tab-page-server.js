@@ -1,7 +1,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { isDashboardAdmin, readNavLayout, writeNavLayout, unregisterPage } = require('./registry.js');
+const { isDashboardAdmin, readNavLayout, writeNavLayout, unregisterPage, pages, pageVisibleTo } = require('./registry.js');
 
 // Shared, generic tabbed-page settings router factory -- extracted from
 // what was originally ticket-info-tabs' own server.js, now reused by
@@ -178,6 +178,28 @@ function createTabPageRouter(storageDir) {
     }
     writeTabOrder(req.body.tabIds);
     res.json({ ok: true });
+  });
+
+  // This page's current tab list (defaultTabs minus whatever's been
+  // removed, plus permanent tabs), each resolved to its LIVE page label --
+  // by request, so the sidebar search (app.js's applyNavSearchFilter())
+  // can match a TAB's name too, not just this tabbed page's own sidebar
+  // label. A tab is really just another registered page folded into this
+  // one with no sidebar entry of its own (see tab-page-client.js), so
+  // there's nowhere else a search could ever find it. Order doesn't
+  // matter here (tabOrder is a client-only viewing preference, not
+  // tracked server-side as a definitive tab list) -- this is purely "which
+  // tabs exist and what are they called right now", same visibility rule
+  // (pageVisibleTo) every other page listing already applies, so a tab
+  // this particular viewer isn't allowed to see doesn't surface here either.
+  router.get('/tabs', (req, res) => {
+    const removedIds = new Set(readRemovedDefaultTabIds());
+    const tabIds = [...(readDefaultTabs() || []).filter((t) => !removedIds.has(t.id)).map((t) => t.id), ...readPermanentTabIds()];
+    const tabs = tabIds
+      .map((tabId) => pages.find((p) => p.id === tabId))
+      .filter((page) => page && pageVisibleTo(page, req.session.user))
+      .map((page) => ({ id: page.id, label: page.label }));
+    res.json({ tabs });
   });
 
   // Deletes this whole tab page, by request -- with the one real safety

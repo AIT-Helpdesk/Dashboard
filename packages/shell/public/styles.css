@@ -93,6 +93,7 @@ html[data-sidebar-collapsed="true"] .sidebar {
 }
 html[data-sidebar-collapsed="true"] .sidebar-logo,
 html[data-sidebar-collapsed="true"] .sidebar-hostname,
+html[data-sidebar-collapsed="true"] .nav-search-input,
 html[data-sidebar-collapsed="true"] .nav-list,
 html[data-sidebar-collapsed="true"] .user-info,
 html[data-sidebar-collapsed="true"] .theme-toggle {
@@ -208,6 +209,22 @@ html[data-sidebar-collapsed="true"] #preview-user-toggle {
   background: #ffffff;
   padding: 0.5rem 0.75rem;
   border-radius: 6px;
+}
+
+/* Filters the sidebar as you type -- see app.js's applyNavSearchFilter().
+   Same visual recipe as .sidebar-toggle (border/radius/bg/fg) so it reads
+   as part of the same control row, just a text field instead of a button. */
+.nav-search-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 0.85rem;
 }
 
 .nav-list {
@@ -415,6 +432,27 @@ html[data-sidebar-collapsed="true"] #preview-user-toggle {
 }
 .nav-context-menu-item:hover {
   background: var(--bg);
+}
+
+/* Hover preview of what's INSIDE a category or a tabbed page -- app.js's
+   navTooltipItemsFor()/scheduleShowNavTooltip(), positioned at the cursor
+   via inline left/top. Same "real floating element, not a native title=
+   attribute" dark-tooltip recipe as .tcr-tooltip/.rt-tooltip elsewhere on
+   this dashboard, just listing items instead of a history entry. */
+.nav-hover-tooltip {
+  position: absolute;
+  z-index: 1000;
+  background: #1b1e24;
+  color: white;
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  max-width: 16rem;
+}
+.nav-hover-tooltip ul {
+  margin: 0;
+  padding-left: 1.1rem;
 }
 
 .nav-item--nested .nav-link {

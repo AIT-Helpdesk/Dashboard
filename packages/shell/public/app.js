@@ -57,6 +57,19 @@ window.open = (url, target, features) => {
 
 const navList = document.getElementById('nav-list');
 const content = document.getElementById('page-content');
+
+// Sidebar search -- filters the already-rendered nav DOM in place (see
+// applyNavSearchFilter() near renderNav()) rather than re-rendering the
+// whole tree on every keystroke, so it works the same way whether the
+// matching pages sit at root, inside a category, or inside Rotate/
+// Favourites. Per-browser only, like expandedCategories/theme/pin below --
+// never written to nav-layout.json, nothing here is shared or admin-gated.
+const navSearchInput = document.getElementById('nav-search-input');
+let navSearchQuery = '';
+navSearchInput.addEventListener('input', () => {
+  navSearchQuery = navSearchInput.value;
+  applyNavSearchFilter();
+});
 const userInfoEl = document.getElementById('user-info');
 const serverHostnameEl = document.getElementById('server-hostname');
 
@@ -1766,6 +1779,160 @@ function autoOpenCategoryFor(activeId) {
   }
 }
 
+// A tabbed page's own current tabs ({id,label}[]), keyed by that page's
+// id -- a tab is really just another registered page folded INTO a tabbed
+// page with no sidebar entry of its own (see tab-page-client.js), so this
+// is the only way a sidebar search could ever find one by name. Loaded
+// once at startup (loadTabbedPageTabs(), called from init()), not
+// re-fetched per keystroke -- tabs change rarely, and only ever through an
+// admin action elsewhere, same "loaded once, not re-checked live"
+// tradeoff as e.g. canShowReadmeCache above.
+let tabbedPageTabsById = new Map();
+async function loadTabbedPageTabs() {
+  const tabbedPages = registeredPages.filter((p) => p.tabbed);
+  const results = await Promise.all(
+    tabbedPages.map(async (p) => {
+      try {
+        const res = await nativeFetch(`/api/${p.id}/tabs`);
+        const data = await res.json();
+        return [p.id, Array.isArray(data.tabs) ? data.tabs : []];
+      } catch {
+        return [p.id, []]; // best-effort -- this page's own tabs just won't be searchable this load
+      }
+    })
+  );
+  tabbedPageTabsById = new Map(results);
+}
+
+// Text a search match is judged against -- the page's own label, plus (for
+// a tabbed page) every one of its current tabs' labels too, so searching
+// e.g. "accrued time" finds Time Reporting even though that's a tab
+// inside it, not a sidebar entry of its own. Never the "(hidden)" badge or
+// any icon markup that happens to share the <a>.
+function navItemSearchText(li) {
+  const label = li.querySelector('.nav-link-label');
+  const own = (label ? label.textContent : li.textContent).toLowerCase();
+  const tabs = tabbedPageTabsById.get(li.dataset.pageId);
+  if (!tabs || tabs.length === 0) return own;
+  return `${own} ${tabs.map((t) => t.label.toLowerCase()).join(' ')}`;
+}
+
+// Re-applied after every renderNav() (nothing to undo first -- that always
+// just rebuilt navList from scratch) AND directly from the search box's own
+// input handler (no re-render needed there -- show/hide is enough, and
+// skipping the rebuild keeps typing cheap and leaves drag state alone).
+// Matches wherever a page appears -- its real category, Rotate, Favourites
+// -- since all three share the same .nav-item/.nav-category markup.
+function applyNavSearchFilter() {
+  const q = navSearchQuery.trim().toLowerCase();
+  navList.querySelectorAll('.nav-item').forEach((li) => {
+    li.hidden = !!q && !navItemSearchText(li).includes(q);
+  });
+  navList.querySelectorAll('.nav-category').forEach((li) => {
+    if (!q) {
+      li.hidden = false;
+      return;
+    }
+    const hasMatch = [...li.querySelectorAll('.nav-item')].some((item) => !item.hidden);
+    li.hidden = !hasMatch;
+    if (!hasMatch) return;
+    // Force this category open while a search is narrowing it down, without
+    // touching expandedCategories/localStorage -- renderNav() re-derives the
+    // real expanded/collapsed look from scratch next time it runs (e.g. once
+    // the search box empties again), so there's nothing to restore here.
+    const childList = li.querySelector(':scope > .nav-category-children');
+    if (childList) childList.hidden = false;
+    const toggle = li.querySelector(':scope > .nav-category-header .nav-category-toggle');
+    if (toggle) toggle.textContent = '▾';
+  });
+}
+
+// Hover preview of what's INSIDE a category (its pages) or a tabbed page
+// (its tabs) -- by request. One shared floating element + delegated
+// listener pair on navList itself (wired once below, not per-render --
+// navList's own identity survives renderNav()'s innerHTML rebuilds, same
+// reasoning the search box above gets away with not re-rendering on every
+// keystroke), same show-after-a-short-delay/hide-after-a-short-delay shape
+// rollout-tracker-client.js's own showCellTooltip() already uses elsewhere
+// on this dashboard for a different per-cell tooltip.
+let navTooltipEl = null;
+function ensureNavTooltipEl() {
+  if (navTooltipEl) return navTooltipEl;
+  navTooltipEl = document.createElement('div');
+  navTooltipEl.className = 'nav-hover-tooltip';
+  navTooltipEl.hidden = true;
+  document.body.appendChild(navTooltipEl);
+  // Hovering the tooltip itself (e.g. to read a long list) counts as still
+  // hovering the thing that opened it -- without this, moving the cursor
+  // off the nav item and onto the tooltip's own box would immediately
+  // start the hide timer.
+  navTooltipEl.addEventListener('mouseover', cancelHideNavTooltip);
+  navTooltipEl.addEventListener('mouseout', scheduleHideNavTooltip);
+  return navTooltipEl;
+}
+let navTooltipShowTimer = null;
+let navTooltipHideTimer = null;
+function cancelShowNavTooltip() {
+  clearTimeout(navTooltipShowTimer);
+}
+function cancelHideNavTooltip() {
+  clearTimeout(navTooltipHideTimer);
+}
+function scheduleHideNavTooltip() {
+  cancelHideNavTooltip();
+  navTooltipHideTimer = setTimeout(() => {
+    ensureNavTooltipEl().hidden = true;
+  }, 300);
+}
+// Reads labels straight off the already-rendered DOM rather than the tree/
+// tabbedPageTabsById-only data -- for a category this automatically
+// matches exactly what THIS viewer can see (hidden-for-them pages already
+// stripped before render, see renderNav()'s own comment), and keeps
+// working even while a category is visually collapsed (childList.hidden
+// only ever toggles display, the children are still real DOM nodes to
+// read from). Returns null (show nothing) for a plain, non-tabbed page, or
+// a category with nothing in it.
+function navTooltipItemsFor(target) {
+  const categoryHeader = target.closest('.nav-category-header');
+  if (categoryHeader) {
+    const childList = categoryHeader.closest('.nav-category')?.querySelector(':scope > .nav-category-children');
+    const labels = childList ? [...childList.querySelectorAll('.nav-link-label')].map((el) => el.textContent) : [];
+    return labels.length ? labels : null;
+  }
+  const navItem = target.closest('.nav-item');
+  const tabs = navItem ? tabbedPageTabsById.get(navItem.dataset.pageId) : null;
+  return tabs && tabs.length ? tabs.map((t) => t.label) : null;
+}
+// 500ms, not rollout-tracker's own 150ms -- by request: that short a delay
+// still popped up on every nav item the cursor merely passed over on its
+// way elsewhere. This is deliberately a real "did you pause here" hover-
+// intent delay, not just a flicker guard.
+const NAV_TOOLTIP_SHOW_DELAY_MS = 500;
+function scheduleShowNavTooltip(target, pageX, pageY) {
+  cancelShowNavTooltip();
+  navTooltipShowTimer = setTimeout(() => {
+    const items = navTooltipItemsFor(target);
+    if (!items) return;
+    const el = ensureNavTooltipEl();
+    el.innerHTML = `<ul>${items.map((label) => `<li>${escapeHtml(label)}</li>`).join('')}</ul>`;
+    el.style.left = `${pageX + 12}px`;
+    el.style.top = `${pageY + 12}px`;
+    el.hidden = false;
+  }, NAV_TOOLTIP_SHOW_DELAY_MS);
+}
+navList.addEventListener('mouseover', (e) => {
+  const target = e.target.closest('.nav-category-header, .nav-item');
+  if (!target) return;
+  cancelHideNavTooltip();
+  scheduleShowNavTooltip(target, e.pageX, e.pageY);
+});
+navList.addEventListener('mouseout', (e) => {
+  const target = e.target.closest('.nav-category-header, .nav-item');
+  if (!target) return;
+  cancelShowNavTooltip();
+  scheduleHideNavTooltip();
+});
+
 function renderNav(activeId) {
   autoOpenCategoryFor(activeId);
   navList.innerHTML = '';
@@ -1818,6 +1985,7 @@ function renderNav(activeId) {
   // Only meaningful as a drop target -- no point rendering it when nothing
   // on the page can be dragged.
   if (admin) navList.appendChild(renderRootDropZone());
+  applyNavSearchFilter();
 }
 
 function renderPageItem(node, loc, activeId, admin) {
@@ -1839,6 +2007,12 @@ function renderPageItem(node, loc, activeId, admin) {
   // own GET /api/nav-layout returns), not a per-viewer thing.
   const displayLabel = node.label || page.label;
   const li = document.createElement('li');
+  // Read back by applyNavSearchFilter() (see renderNav()) to look up this
+  // page's own tabs, if it's a tabbed page -- a plain data attribute
+  // rather than re-deriving the id from the <a href="#...">, since every
+  // location this item can render in (root, inside a category, Rotate,
+  // Favourites) already builds one of these for every page.
+  li.dataset.pageId = node.id;
   li.className =
     'nav-item' +
     // Rotate/Favourites entries get the same nested/indented look as a real
@@ -2588,6 +2762,10 @@ async function init() {
   // and only pop in on some LATER re-render, instead of showing correctly
   // from the start.
   await loadFavorites();
+  // Doesn't need to block the rest of init() -- the search box is empty on
+  // a fresh load regardless, so there's nothing yet for this to affect;
+  // once it resolves, searching by a tab's name just starts working.
+  loadTabbedPageTabs();
   // Only actually reveal the preview-user button once loadTree() has come
   // back and confirmed this session is the real dashboard admin --
   // `editable` is exactly that confirmation (see its own comment).
