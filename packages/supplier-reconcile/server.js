@@ -19,7 +19,7 @@ const { reconcileAussieBroadband, MIN_MARKUP_PERCENT: AB_MIN_MARKUP_PERCENT } = 
 const { parseEasyDmarcFile } = require('./parse-easydmarc.js');
 const { reconcileEasyDmarc, groupEasyDmarcByClient, COST_PER_DOMAIN: EASYDMARC_COST_PER_DOMAIN } = require('./reconcile-easydmarc.js');
 const { parseExclaimerPdf } = require('./parse-exclaimer.js');
-const { reconcileExclaimerInvoice, MIN_MARKUP_PERCENT: EXCLAIMER_MIN_MARKUP_PERCENT } = require('./reconcile-exclaimer.js');
+const { groupExclaimerInvoicesByCompany, reconcileExclaimerGroup, MIN_MARKUP_PERCENT: EXCLAIMER_MIN_MARKUP_PERCENT } = require('./reconcile-exclaimer.js');
 const itglue = require('@dashboard/itglue-client');
 
 // 15MB matches @dashboard/vicyber-reports' own multer config, the other
@@ -195,13 +195,31 @@ async function collectFilesRecursively(driveId, folderPath, parentFolderName = n
   return files;
 }
 
-// Exclaimer's own periods come straight off its already-existing
-// Year/Month folder structure (Invoice Intake's own filing convention),
-// never off a filename prefix -- these PDFs were never uploaded through
-// this page at all, so monthPrefixedFilename()'s own convention was
-// never applied to them, and several of the real filenames have no
-// client name in them at all (see parse-exclaimer.js's own comment).
-async function listExclaimerFiledPeriods() {
+// Exclaimer's own TRUE period is each invoice's own subscription START
+// date (parse-exclaimer.js's own `periodMonthKey`) -- never the Year/Month
+// folder it happens to be filed under. Confirmed live (Nov 2026, "the
+// invoice filing is based on invoice date... we are going to have to use
+// the content and base it on start dates"): Invoice Intake files by
+// invoice/received date, which is NOT the same thing as which billing
+// period an invoice covers -- two "duplicate-looking" same-folder
+// invoices turned out to be a client switching from monthly to annual
+// billing mid-cycle, where the new annual invoice's own start date is
+// literally the day after the old monthly invoice's own end date (so by
+// content they belong to two different, correct periods, Sep and Oct --
+// folder-based grouping had wrongly put them both in Oct).
+//
+// This means building the periods list requires parsing every real PDF
+// up front (not just reading folder/file names, which is all every other
+// supplier's own Files browser needs) -- cached for
+// EXCLAIMER_INVOICES_CACHE_TTL_MS, same reasoning/shape as
+// @dashboard/autotask-client's own getCompanyUdfValueToNameMap() cache,
+// so a Files-browser visit and a Reconcile click moments later don't each
+// re-parse the whole real set from scratch.
+const EXCLAIMER_INVOICES_CACHE_TTL_MS = 20 * 60 * 1000;
+let exclaimerInvoicesCache = null; // { data, expiresAt }
+let exclaimerInvoicesInFlight = null;
+
+async function fetchAllExclaimerInvoices() {
   const driveId = await sp.resolveDriveId();
   let years;
   try {
@@ -210,23 +228,64 @@ async function listExclaimerFiledPeriods() {
     if (err.response?.status === 404) return [];
     throw err;
   }
-  const periods = [];
+  const items = [];
   for (const year of years.filter((y) => y.folder)) {
     const months = await sp.listFolderChildren(driveId, `${EXCLAIMER_FILED_ROOT}/${year.name}`);
     for (const month of months.filter((m) => m.folder && /^\d{2}$/.test(m.name))) {
-      const files = (await sp.listFolderChildren(driveId, `${EXCLAIMER_FILED_ROOT}/${year.name}/${month.name}`)).filter(
-        (f) => !f.folder && /\.pdf$/i.test(f.name)
-      );
-      if (files.length === 0) continue;
-      periods.push({
-        year: year.name,
-        month: month.name,
-        monthKey: `${year.name}-${month.name}`,
-        files: files.map((f) => ({ name: f.name, webUrl: f.webUrl, size: f.size, clientFolder: null })),
-      });
+      const folderPath = `${EXCLAIMER_FILED_ROOT}/${year.name}/${month.name}`;
+      const files = (await sp.listFolderChildren(driveId, folderPath)).filter((f) => !f.folder && /\.pdf$/i.test(f.name));
+      for (const file of files) {
+        try {
+          const buffer = await sp.downloadFile(driveId, folderPath, file.name);
+          const invoice = await parseExclaimerPdf(buffer);
+          items.push({ invoice, fileName: file.name, fileUrl: file.webUrl, folderPath, parseError: null });
+        } catch (err) {
+          console.error(`Supplier Reconciliation: Exclaimer invoice "${file.name}" failed:`, err.message);
+          items.push({ invoice: null, fileName: file.name, fileUrl: file.webUrl, folderPath, parseError: err.message });
+        }
+      }
     }
   }
-  return periods.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+
+  // A real invoice occasionally gets filed twice under a slightly
+  // different name (confirmed live, same invoice number both times,
+  // e.g. Blake Sign Co #2296028, Uniq You #2382172) -- kept once.
+  const seenInvoiceNumbers = new Set();
+  return items.filter((item) => {
+    if (!item.invoice?.invoiceNumber) return true;
+    if (seenInvoiceNumbers.has(item.invoice.invoiceNumber)) return false;
+    seenInvoiceNumbers.add(item.invoice.invoiceNumber);
+    return true;
+  });
+}
+
+async function getAllExclaimerInvoices() {
+  if (exclaimerInvoicesCache && Date.now() < exclaimerInvoicesCache.expiresAt) return exclaimerInvoicesCache.data;
+  if (!exclaimerInvoicesInFlight) {
+    exclaimerInvoicesInFlight = fetchAllExclaimerInvoices()
+      .then((data) => {
+        exclaimerInvoicesCache = { data, expiresAt: Date.now() + EXCLAIMER_INVOICES_CACHE_TTL_MS };
+        return data;
+      })
+      .finally(() => {
+        exclaimerInvoicesInFlight = null;
+      });
+  }
+  return exclaimerInvoicesInFlight;
+}
+
+async function listExclaimerFiledPeriods() {
+  const items = await getAllExclaimerInvoices();
+  const periods = new Map(); // monthKey (or 'unknown') -> { year, month, monthKey, files }
+  for (const item of items) {
+    const key = item.invoice?.periodMonthKey || 'unknown';
+    if (!periods.has(key)) {
+      const [year, month] = key === 'unknown' ? [null, null] : key.split('-');
+      periods.set(key, { year, month, monthKey: key === 'unknown' ? null : key, files: [] });
+    }
+    periods.get(key).files.push({ name: item.fileName, webUrl: item.fileUrl, size: null, clientFolder: null });
+  }
+  return [...periods.values()].sort((a, b) => (b.monthKey || '').localeCompare(a.monthKey || ''));
 }
 
 async function listSupplierFiles(supplierName) {
@@ -627,13 +686,26 @@ router.get('/easydmarc-reconcile', async (req, res) => {
   }
 });
 
-// Exclaimer reconciliation -- one PDF invoice per client, read straight
-// from Invoice Intake's own already-filed tree (see
-// listExclaimerFiledPeriods()'s own comment), never uploaded/renamed/moved
-// here. A single bad PDF (unreadable, or content this parser doesn't
-// recognise) is reported as its own failed row rather than aborting the
-// whole period -- by request, every other supplier's reconciliation
-// already treats one bad input as a partial result, not a hard failure.
+// Exclaimer reconciliation -- usually one PDF invoice per client per real
+// period (see listExclaimerFiledPeriods()'s own comment on why "period"
+// means each invoice's own subscription start date, never the Year/Month
+// folder it's filed under), read straight from Invoice Intake's own
+// already-filed tree, never uploaded/renamed/moved here. A single bad PDF
+// (unreadable, or content this parser doesn't recognise) is reported as
+// its own failed row rather than aborting the whole period -- by request,
+// every other supplier's reconciliation already treats one bad input as
+// a partial result, not a hard failure.
+//
+// A client can still, rarely, have more than one genuinely real invoice
+// in the SAME true period (not yet seen live, but possible) -- grouped by
+// resolved company and summed into one row rather than shown twice. This
+// is now a true edge case, not the common case it looked like before
+// periods were keyed by folder: confirmed live, the Nov 2026 "Macemark
+// and SES appear twice" case was actually a client switching from
+// monthly to annual billing mid-cycle, which period-by-start-date already
+// separates into two different (correct) periods on its own -- see
+// reconcile-exclaimer.js's own groupExclaimerInvoicesByCompany()/
+// reconcileExclaimerGroup(), still here for the genuine same-period case.
 router.get('/exclaimer-reconcile', async (req, res) => {
   try {
     const periods = await listExclaimerFiledPeriods();
@@ -642,36 +714,30 @@ router.get('/exclaimer-reconcile', async (req, res) => {
       const monthKey = `${sanitisePathPart(req.query.year)}-${String(sanitisePathPart(req.query.month)).padStart(2, '0')}`;
       period = periods.find((p) => p.monthKey === monthKey) || null;
     } else {
-      period = periods[0] || null; // already newest-first
+      period = periods.find((p) => p.monthKey) || null; // newest REAL period -- 'unknown' sorts last
     }
     if (!period) return res.json({ period: null, rows: [] });
 
-    const driveId = await sp.resolveDriveId();
-    const folderPath = `${EXCLAIMER_FILED_ROOT}/${period.year}/${period.month}`;
+    const allItems = await getAllExclaimerInvoices();
+    const periodItems = allItems.filter((item) => (item.invoice?.periodMonthKey || null) === period.monthKey);
+    const parsed = periodItems.filter((item) => item.invoice);
+    const failedRows = periodItems
+      .filter((item) => !item.invoice)
+      .map((item) => ({
+        clientNameFromPdf: null,
+        companyName: null,
+        companyUrl: null,
+        matchedToAutotask: false,
+        fileName: item.fileName,
+        fileUrl: item.fileUrl,
+        parseError: item.parseError,
+      }));
+
     const client = await getClient();
     const exclaimerUdfMap = await getCompanyUdfValueToNameMap(client, 'Name:Exclaimer'); // accountRef -> Autotask company name
-
-    const rows = await Promise.all(
-      period.files.map(async (file) => {
-        try {
-          const buffer = await sp.downloadFile(driveId, folderPath, file.name);
-          const invoice = await parseExclaimerPdf(buffer);
-          const row = await reconcileExclaimerInvoice(client, period.monthKey, invoice, exclaimerUdfMap);
-          return { ...row, fileName: file.name, fileUrl: file.webUrl, parseError: null };
-        } catch (err) {
-          console.error(`Supplier Reconciliation: Exclaimer invoice "${file.name}" failed:`, err.message);
-          return {
-            clientNameFromPdf: null,
-            companyName: null,
-            companyUrl: null,
-            matchedToAutotask: false,
-            fileName: file.name,
-            fileUrl: file.webUrl,
-            parseError: err.message,
-          };
-        }
-      })
-    );
+    const groups = await groupExclaimerInvoicesByCompany(client, parsed, exclaimerUdfMap);
+    const groupRows = await Promise.all(groups.map(({ company, items }) => reconcileExclaimerGroup(client, period.monthKey, company, items)));
+    const rows = [...groupRows.map((r) => ({ ...r, parseError: null })), ...failedRows];
     rows.sort((a, b) => (a.companyName || a.clientNameFromPdf || a.fileName).localeCompare(b.companyName || b.clientNameFromPdf || b.fileName));
 
     res.json({

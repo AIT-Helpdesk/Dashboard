@@ -22,7 +22,27 @@
 // rate are best-effort only (null if this particular invoice's layout
 // doesn't have them) -- display/context fields that no real decision
 // depends on.
+//
+// `periodMonthKey` is the invoice's own TRUE period -- its subscription
+// START date, never the folder it happens to be filed under (Invoice
+// Intake's own filing reflects when the email arrived, not necessarily
+// the real billing period) and never the end date either (an annual
+// invoice's own end date is a full year away, useless as "which month is
+// this"). By request (Nov 2026), after confirming live that two
+// same-folder "duplicate" invoices were actually a client switching from
+// monthly to annual billing mid-cycle -- the annual invoice's own start
+// date is literally the day after the last monthly invoice's own end
+// date, so keying by start date naturally separates them into their own
+// correct (different) periods instead of needing to be merged/summed.
 const { PDFParse } = require('pdf-parse');
+
+const MONTH_ABBR = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
+function parseExclaimerDateToMonthKey(dateStr) {
+  const m = /^(\d{1,2})\s+(\w{3})\w*\s+(\d{4})$/.exec((dateStr || '').trim());
+  if (!m) return null;
+  const month = MONTH_ABBR[m[2]];
+  return month ? `${m[3]}-${String(month).padStart(2, '0')}` : null;
+}
 
 // The leading `(.*?)` picks up a client name that's merged onto the SAME
 // line as the amount (confirmed live, "My Pest Tech 1 AUD 19.30 0%") --
@@ -44,6 +64,9 @@ async function parseExclaimerPdf(buffer) {
   if (subIdx === -1) {
     throw new Error('No recognizable Exclaimer invoice content -- expected a "Subscription for period:" line.');
   }
+  const subscriptionMatch = /Subscription for period:\s*(.+?)\s+to\s+(.+)$/.exec(lines[subIdx]);
+  const subscriptionStart = subscriptionMatch ? subscriptionMatch[1].trim() : null;
+  const subscriptionEnd = subscriptionMatch ? subscriptionMatch[2].trim() : null;
 
   // The client name sits in the non-blank line(s) right after
   // "Subscription for period:...", up to whichever comes first: an
@@ -111,6 +134,9 @@ async function parseExclaimerPdf(buffer) {
     monthlyEquivalentCost: months > 0 ? netAmount / months : netAmount,
     invoiceNumber: invoiceNumberMatch ? invoiceNumberMatch[1] : null,
     invoiceDate: invoiceDateMatch ? invoiceDateMatch[1] : null,
+    subscriptionStart,
+    subscriptionEnd,
+    periodMonthKey: parseExclaimerDateToMonthKey(subscriptionStart),
   };
 }
 

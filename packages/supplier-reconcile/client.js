@@ -103,7 +103,8 @@ export function mount(container) {
       <input type="number" id="year-input" class="wsp-field" placeholder="Year" />
       <input type="number" id="month-input" class="wsp-field" placeholder="Month" min="1" max="12" />
       <input type="file" id="file-input" accept=".pdf,.xlsx,.xls,.csv" />
-      <button type="button" id="upload-button" class="button-link" disabled>Upload</button>
+      <button type="button" id="upload-button" class="button-link button-link--small" disabled>Upload</button>
+      <button type="button" id="toggle-upload-log-button" class="button-link button-link--small">Show Upload Log</button>
     </div>
     <p id="upload-status" class="status" hidden></p>
 
@@ -214,11 +215,8 @@ export function mount(container) {
       </table>
     </div>
 
-    <h2>Upload Log</h2>
-    <div class="date-form src-form-row">
-      <button type="button" id="toggle-upload-log-button" class="button-link button-link--small">Show Upload Log</button>
-    </div>
     <div id="table-section" hidden>
+      <h2>Upload Log</h2>
       <p id="table-note" class="inline-subtext"></p>
       <div class="src-table-wrap">
         <table class="src-uploads-table">
@@ -826,9 +824,18 @@ export function mount(container) {
         </tr>
       `;
     }
-    const nameHtml = r.companyUrl
+    const companyNameHtml = r.companyUrl
       ? `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener">${escapeHtml(r.companyName)}</a>`
       : escapeHtml(r.companyName || r.clientNameFromPdf);
+    // More than one real invoice this period for the same client (its own
+    // billing date doesn't always land inside one calendar month) --
+    // summed into this one row, by request ("Macemark and SES appear
+    // twice"), with each contributing invoice still linked here.
+    const multiInvoiceHtml =
+      r.invoiceCount > 1
+        ? `<br><span class="inline-subtext" style="font-size: 0.9em;">${r.invoiceCount} invoices: ${r.files.map((f) => `<a class="src-file-link" href="${escapeHtml(f.fileUrl)}" target="_blank" rel="noopener">${escapeHtml(f.invoiceNumber || f.fileName)}</a>`).join(', ')}</span>`
+        : '';
+    const nameHtml = `${companyNameHtml}${multiInvoiceHtml}`;
     const marginClass = r.marginGood === null ? '' : r.marginGood ? 'cell-flag-green' : 'cell-flag-red';
     return `
       <tr>
