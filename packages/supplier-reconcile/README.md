@@ -2,17 +2,17 @@
 
 A longer-term process (by request, Nov 2026): reconciling supplier billing
 data (spreadsheets/PDFs -- statements, usage reports, etc.) against the
-matching Autotask contract, one supplier at a time. **Foxit (from Pax8)** and
-**Aussie Broadband** are the two suppliers with real reconciliation logic so
-far; every other starter supplier still only uploads/files, same as the very
-first version of this page did.
+matching Autotask contract, one supplier at a time. **Foxit (from Pax8)**,
+**Aussie Broadband**, **EasyDMARC** and **Exclaimer** are the suppliers with
+real reconciliation logic so far; every other starter supplier still only
+uploads/files, same as the very first version of this page did.
 
-Suppliers named in the original brief: Aussie Broadband, Foxit (from Pax8),
-Netsip (Over the Wire), EasyDMARC, Exclaimer, Huntress, Keeper Security,
-SLIDE, TPG, TelcoInABox -- see `server.js`'s own `STARTER_SUPPLIERS`. Typing
-any other supplier name is always allowed too; once used, it's suggested
-again automatically (`db.js`'s `listKnownSuppliers()`), so the list grows on
-its own without a code change.
+Suppliers named in the original brief, plus Access4 (added later, Nov 2026):
+Access4, Aussie Broadband, Foxit (from Pax8), Netsip (Over the Wire),
+EasyDMARC, Exclaimer, Huntress, Keeper Security, SLIDE, TPG, TelcoInABox --
+see `server.js`'s own `STARTER_SUPPLIERS`. Typing any other supplier name is
+always allowed too; once used, it's suggested again automatically (`db.js`'s
+`listKnownSuppliers()`), so the list grows on its own without a code change.
 
 ## Files
 
@@ -176,18 +176,72 @@ indicate needs an update". No match at all is shown as-is, in red -- by
 request, "Show as no match where AVC is not found and I will fix the
 contracts" -- never guessed at or auto-created.
 
+## EasyDMARC reconciliation
+
+A pure IT Glue coverage + cost-recognition check, not a Cost/Sell margin
+comparison -- EasyDMARC doesn't invoice per-domain line items, and clients
+aren't billed directly for it (bundled into their Tech Cover Elite MSA): it's
+a flat `$10/billable-domain/month` cost. `parse-easydmarc.js` reads the real
+`paid_domain_list.csv` export (`Group Name;Domain;Domain Type;Type Change;
+Previous Type;Type Change Date;Status;Removed Date;Billable Domain`) -- only
+`Billable Domain: yes` rows are costed; `Group Name` is EasyDMARC's own
+service-tier label (e.g. "Tech Cover Elite"), never a client identifier.
+
+Each domain is looked up against IT Glue's own account-wide domain list (one
+bulk `@dashboard/itglue-client` call, `fetchAllDomainsGroupedByOrg()`) -- a
+domain IT Glue has never heard of is reported `missing`, flagged red. A
+match's IT Glue organisation name is resolved to a real Autotask Company by
+an EXACT name match (`listAll()`, never `resolveSingleCompany()` -- see that
+file's own comment on why the wildcard search is the wrong fit), and results
+are grouped by Client with a summed Cost, by request ("Group these by client
+with list of domains and COST as a Sum of all").
+
+## Exclaimer reconciliation
+
+Reads real PDF invoices straight from Invoice Intake's own already-filed
+tree (`Supplier Docs/Invoices/FILED/Exclaimer/<Year>/<Month>/`) -- nothing is
+ever uploaded, renamed or moved for this supplier; `listExclaimerFiledPeriods()`
+in `server.js` is a separate code path from every other supplier's own
+Loaded/Incoming-based `listSupplierFiles()`. One PDF per client per month.
+
+`parse-exclaimer.js` (`pdf-parse`, confirmed live these are real
+text-based PDFs, not scans) reads the client name off the invoice's own "End
+User" line, never the filename -- several real older invoices have no client
+name in the filename at all. Also reads the product edition (Pro/Standard/
+Management Cloud -- each its own per-user rate), invoiced user count, and the
+Months/Net Amount line. Some invoices are a 12-month lump sum rather than
+monthly -- by request, divided down to a monthly-equivalent cost
+(`netAmount / months`) so every client reconciles on the same basis.
+
+`reconcile-exclaimer.js` matches the client name to an Autotask Company by an
+EXACT name match (same reasoning as EasyDMARC's own), then looks up that
+company's own `"Exclaimer"`-named contract service line
+(`contractServices.buildReport(monthKey, 'Exclaimer', companyName, true)`) for
+Contract Units and Sell -- confirmed live this is genuinely mixed on this
+account: some clients are billed `$0` (bundled into Tech Cover Elite, same as
+EasyDMARC), others have a real non-zero Sell price. Cost is always the
+invoice's own (monthly-equivalent) Net Amount, never Autotask's own Cost
+field, same "the cost... I'm interested in is the cost that the supplier is
+actually charging us, the Autotask cost can be excluded in all cases" rule
+Foxit and Aussie Broadband also follow. A PDF that fails to parse is reported
+as its own failed row (with the parse error and a link to the file) rather
+than aborting the whole period.
+
 ## Not built yet (deliberately)
 
 Reading/parsing EVERY OTHER supplier's own file format and reconciling it --
-Foxit and Aussie Broadband are the only ones with real logic so far. Each
-remaining supplier (Netsip, EasyDMARC, Exclaimer, Huntress, Keeper
-Security, SLIDE, TPG, TelcoInABox) is expected to be tackled one at a time,
+Foxit, Aussie Broadband, EasyDMARC and Exclaimer are the only ones with real
+logic so far. Each remaining supplier (Netsip, Huntress, Keeper Security,
+SLIDE, TPG, TelcoInABox) is expected to be tackled one at a time,
 once there's a real sample file to design against -- same "confirm against
-real data before building" approach both existing ones followed, and the
-rest of this dashboard follows generally. There's deliberately no generic
-plugin framework for "a supplier's parser/reconciler" yet either -- the two
-real implementations so far are different enough in shape (Foxit matches by
-a UDF-resolved client and sums seat counts; Aussie Broadband matches by a
-circuit id embedded in Autotask and never resolves a client up front) that
-there's nothing obviously shared to generalise into one yet; worth
-revisiting once a third supplier's logic exists.
+real data before building" approach every existing one followed, and the
+rest of this dashboard follows generally. There's still no generic plugin
+framework for "a supplier's parser/reconciler" -- the four real
+implementations differ enough in shape (Foxit matches by a UDF-resolved
+client and sums seat counts; Aussie Broadband matches by a circuit id
+embedded in Autotask and never resolves a client up front; EasyDMARC/
+Exclaimer both do an exact Autotask-company-name match, but one compares
+domains against IT Glue and the other compares seats against a contract
+line) that a generalisation would mostly be gluing together things that
+only coincidentally look similar -- worth revisiting if a fifth supplier's
+logic turns out to be another close match to one of these.

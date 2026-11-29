@@ -18,6 +18,8 @@ const { parseAussieBroadbandFile } = require('./parse-aussie-broadband.js');
 const { reconcileAussieBroadband, MIN_MARKUP_PERCENT: AB_MIN_MARKUP_PERCENT } = require('./reconcile-aussie-broadband.js');
 const { parseEasyDmarcFile } = require('./parse-easydmarc.js');
 const { reconcileEasyDmarc, groupEasyDmarcByClient, COST_PER_DOMAIN: EASYDMARC_COST_PER_DOMAIN } = require('./reconcile-easydmarc.js');
+const { parseExclaimerPdf } = require('./parse-exclaimer.js');
+const { reconcileExclaimerInvoice, MIN_MARKUP_PERCENT: EXCLAIMER_MIN_MARKUP_PERCENT } = require('./reconcile-exclaimer.js');
 const itglue = require('@dashboard/itglue-client');
 
 // 15MB matches @dashboard/vicyber-reports' own multer config, the other
@@ -60,6 +62,15 @@ const STARTER_SUPPLIERS = [
 const FOXIT_SUPPLIER_NAME = 'Foxit (from Pax8)';
 const AUSSIE_BROADBAND_SUPPLIER_NAME = 'Aussie Broadband';
 const EASYDMARC_SUPPLIER_NAME = 'EasyDMARC';
+const EXCLAIMER_SUPPLIER_NAME = 'Exclaimer';
+
+// Exclaimer's real source is ALREADY filed elsewhere -- Invoice Intake's
+// own Supplier Docs/Invoices/FILED/Exclaimer/<Year>/<Month>/ tree (one PDF
+// per client per month), not this package's own Loaded/Incoming upload
+// flow -- by request (Nov 2026), "let's see if we can get Exclaimer
+// reconciliation inputs from the PDFs in Supplier Docs/Invoices/FILED/
+// Exclaimer". Read-only: nothing is ever uploaded, renamed or moved here.
+const EXCLAIMER_FILED_ROOT = 'Supplier Docs/Invoices/FILED/Exclaimer';
 
 // A supplier's own folder name is usually just its display name, sanitised
 // -- Netsip is the one exception (by request, Nov 2026: "list this as
@@ -184,7 +195,43 @@ async function collectFilesRecursively(driveId, folderPath, parentFolderName = n
   return files;
 }
 
+// Exclaimer's own periods come straight off its already-existing
+// Year/Month folder structure (Invoice Intake's own filing convention),
+// never off a filename prefix -- these PDFs were never uploaded through
+// this page at all, so monthPrefixedFilename()'s own convention was
+// never applied to them, and several of the real filenames have no
+// client name in them at all (see parse-exclaimer.js's own comment).
+async function listExclaimerFiledPeriods() {
+  const driveId = await sp.resolveDriveId();
+  let years;
+  try {
+    years = await sp.listFolderChildren(driveId, EXCLAIMER_FILED_ROOT);
+  } catch (err) {
+    if (err.response?.status === 404) return [];
+    throw err;
+  }
+  const periods = [];
+  for (const year of years.filter((y) => y.folder)) {
+    const months = await sp.listFolderChildren(driveId, `${EXCLAIMER_FILED_ROOT}/${year.name}`);
+    for (const month of months.filter((m) => m.folder && /^\d{2}$/.test(m.name))) {
+      const files = (await sp.listFolderChildren(driveId, `${EXCLAIMER_FILED_ROOT}/${year.name}/${month.name}`)).filter(
+        (f) => !f.folder && /\.pdf$/i.test(f.name)
+      );
+      if (files.length === 0) continue;
+      periods.push({
+        year: year.name,
+        month: month.name,
+        monthKey: `${year.name}-${month.name}`,
+        files: files.map((f) => ({ name: f.name, webUrl: f.webUrl, size: f.size, clientFolder: null })),
+      });
+    }
+  }
+  return periods.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+}
+
 async function listSupplierFiles(supplierName) {
+  if (supplierName === EXCLAIMER_SUPPLIER_NAME) return listExclaimerFiledPeriods();
+
   const driveId = await sp.resolveDriveId();
   const supplierPath = `${DESTINATION_ROOT}/${folderNameForSupplier(supplierName)}`;
   const periods = new Map(); // monthKey (or 'unknown') -> { year, month, monthKey, files }
@@ -577,6 +624,63 @@ router.get('/easydmarc-reconcile', async (req, res) => {
   } catch (err) {
     console.error('Supplier Reconciliation: EasyDMARC reconcile failed:', err.response?.data || err.message);
     res.status(500).json({ error: `Could not run the EasyDMARC reconciliation: ${err.response?.data?.error?.message || err.message}` });
+  }
+});
+
+// Exclaimer reconciliation -- one PDF invoice per client, read straight
+// from Invoice Intake's own already-filed tree (see
+// listExclaimerFiledPeriods()'s own comment), never uploaded/renamed/moved
+// here. A single bad PDF (unreadable, or content this parser doesn't
+// recognise) is reported as its own failed row rather than aborting the
+// whole period -- by request, every other supplier's reconciliation
+// already treats one bad input as a partial result, not a hard failure.
+router.get('/exclaimer-reconcile', async (req, res) => {
+  try {
+    const periods = await listExclaimerFiledPeriods();
+    let period;
+    if (req.query.year && req.query.month) {
+      const monthKey = `${sanitisePathPart(req.query.year)}-${String(sanitisePathPart(req.query.month)).padStart(2, '0')}`;
+      period = periods.find((p) => p.monthKey === monthKey) || null;
+    } else {
+      period = periods[0] || null; // already newest-first
+    }
+    if (!period) return res.json({ period: null, rows: [] });
+
+    const driveId = await sp.resolveDriveId();
+    const folderPath = `${EXCLAIMER_FILED_ROOT}/${period.year}/${period.month}`;
+    const client = await getClient();
+
+    const rows = await Promise.all(
+      period.files.map(async (file) => {
+        try {
+          const buffer = await sp.downloadFile(driveId, folderPath, file.name);
+          const invoice = await parseExclaimerPdf(buffer);
+          const row = await reconcileExclaimerInvoice(client, period.monthKey, invoice);
+          return { ...row, fileName: file.name, fileUrl: file.webUrl, parseError: null };
+        } catch (err) {
+          console.error(`Supplier Reconciliation: Exclaimer invoice "${file.name}" failed:`, err.message);
+          return {
+            clientNameFromPdf: null,
+            companyName: null,
+            companyUrl: null,
+            matchedToAutotask: false,
+            fileName: file.name,
+            fileUrl: file.webUrl,
+            parseError: err.message,
+          };
+        }
+      })
+    );
+    rows.sort((a, b) => (a.companyName || a.clientNameFromPdf || a.fileName).localeCompare(b.companyName || b.clientNameFromPdf || b.fileName));
+
+    res.json({
+      period: { year: period.year, month: period.month, monthKey: period.monthKey, files: period.files },
+      minMarkupPercent: EXCLAIMER_MIN_MARKUP_PERCENT,
+      rows,
+    });
+  } catch (err) {
+    console.error('Supplier Reconciliation: Exclaimer reconcile failed:', err.response?.data || err.message);
+    res.status(500).json({ error: `Could not run the Exclaimer reconciliation: ${err.response?.data?.error?.message || err.message}` });
   }
 });
 

@@ -11,12 +11,14 @@ let lastSupplierStatus = null;
 let lastFoxitReconcile = null;
 let lastAussieBroadbandReconcile = null;
 let lastEasyDmarcReconcile = null;
+let lastExclaimerReconcile = null;
 let lastFilesSupplier = null;
 let lastFilesData = null;
 
 const FOXIT_SUPPLIER_NAME = 'Foxit (from Pax8)';
 const AUSSIE_BROADBAND_SUPPLIER_NAME = 'Aussie Broadband';
 const EASYDMARC_SUPPLIER_NAME = 'EasyDMARC';
+const EXCLAIMER_SUPPLIER_NAME = 'Exclaimer';
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export function mount(container) {
@@ -45,6 +47,8 @@ export function mount(container) {
       .src-ab-table td,
       .src-easydmarc-table th,
       .src-easydmarc-table td,
+      .src-exclaimer-table th,
+      .src-exclaimer-table td,
       .src-reconciliations-table th,
       .src-reconciliations-table td,
       .src-uploads-table th,
@@ -170,6 +174,29 @@ export function mount(container) {
       </div>
     </div>
 
+    <div id="exclaimer-table-section" hidden>
+      <p id="exclaimer-note" class="inline-subtext"></p>
+      <div id="exclaimer-files" class="inline-subtext src-reconcile-files"></div>
+      <p id="exclaimer-status" class="status" hidden></p>
+      <div class="src-table-wrap">
+        <table class="src-exclaimer-table">
+          <thead>
+            <tr class="shaded-row">
+              <th>Client</th>
+              <th>Edition</th>
+              <th>Invoiced Users</th>
+              <th>Contract Units</th>
+              <th>Cost</th>
+              <th>Sell</th>
+              <th>Diff</th>
+              <th>%</th>
+            </tr>
+          </thead>
+          <tbody id="exclaimer-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+
     <h2>Available Reconciliations</h2>
     <p class="inline-subtext">Every real file SharePoint has for the selected supplier, grouped by the period in its own filename -- not just what's been uploaded through this page.</p>
     <p id="files-status" class="status" hidden></p>
@@ -240,6 +267,11 @@ export function mount(container) {
   const easydmarcStatusEl = container.querySelector('#easydmarc-status');
   const easydmarcTableSectionEl = container.querySelector('#easydmarc-table-section');
   const easydmarcTableBodyEl = container.querySelector('#easydmarc-table-body');
+  const exclaimerNoteEl = container.querySelector('#exclaimer-note');
+  const exclaimerFilesEl = container.querySelector('#exclaimer-files');
+  const exclaimerStatusEl = container.querySelector('#exclaimer-status');
+  const exclaimerTableSectionEl = container.querySelector('#exclaimer-table-section');
+  const exclaimerTableBodyEl = container.querySelector('#exclaimer-table-body');
   const filesStatusEl = container.querySelector('#files-status');
   const filesTableBodyEl = container.querySelector('#files-table-body');
 
@@ -291,6 +323,7 @@ export function mount(container) {
     [FOXIT_SUPPLIER_NAME]: { load: loadFoxitReconcile, tableSectionEl: foxitTableSectionEl },
     [AUSSIE_BROADBAND_SUPPLIER_NAME]: { load: loadAussieBroadbandReconcile, tableSectionEl: abTableSectionEl },
     [EASYDMARC_SUPPLIER_NAME]: { load: loadEasyDmarcReconcile, tableSectionEl: easydmarcTableSectionEl },
+    [EXCLAIMER_SUPPLIER_NAME]: { load: loadExclaimerReconcile, tableSectionEl: exclaimerTableSectionEl },
   };
 
   // Only one supplier's own results are ever worth looking at at once --
@@ -713,6 +746,104 @@ export function mount(container) {
     `;
   }
 
+  // Same "one period, explicit or the most recent real one" shape as
+  // loadFoxitReconcile() above -- Exclaimer's own periods come off its
+  // real Invoice Intake filing tree (Year/Month folders), never off an
+  // upload through this page, but the period-picking convention is
+  // otherwise identical.
+  async function loadExclaimerReconcile(period) {
+    hideOtherReconcileResults(exclaimerTableSectionEl);
+    exclaimerTableSectionEl.hidden = false;
+    exclaimerStatusEl.hidden = false;
+    exclaimerStatusEl.className = 'status loading';
+    exclaimerStatusEl.textContent = 'Checking...';
+    try {
+      const qs = period ? `?year=${encodeURIComponent(period.year)}&month=${encodeURIComponent(period.month)}` : '';
+      const data = await fetchJson(`/api/supplier-reconcile/exclaimer-reconcile${qs}`);
+      lastExclaimerReconcile = data;
+      renderExclaimerReconcile(data);
+      exclaimerStatusEl.hidden = true;
+      setReconcileDoneHeading(EXCLAIMER_SUPPLIER_NAME, data.period ? periodLabel(data.period) : null);
+    } catch (err) {
+      exclaimerStatusEl.className = 'status error';
+      exclaimerStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  function renderExclaimerReconcile(data) {
+    if (!data.period) {
+      exclaimerNoteEl.textContent = `No "${EXCLAIMER_SUPPLIER_NAME}" invoices found yet.`;
+      exclaimerFilesEl.innerHTML = '';
+      exclaimerTableBodyEl.innerHTML = '';
+      return;
+    }
+    exclaimerNoteEl.innerHTML = `<strong>${escapeHtml(EXCLAIMER_SUPPLIER_NAME)}</strong> -- each client's own invoice PDF vs. their Autotask contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+. An annual invoice's cost is shown as a monthly equivalent (Net Amount / Months).`;
+    exclaimerFilesEl.innerHTML = filesListHtml(data.period.files);
+    exclaimerTableBodyEl.innerHTML = data.rows.length
+      ? exclaimerTotalsRowHtml(data.rows) + data.rows.map(exclaimerRowHtml).join('')
+      : `<tr><td colspan="8" class="status">No invoices found in that period.</td></tr>`;
+  }
+
+  // Same "one totals row under the headers" convention as Foxit/Aussie
+  // Broadband's own -- a row that failed to parse/reconcile (parseError
+  // set) contributes nothing to any total, same as it shows "--" for
+  // every money column of its own.
+  function exclaimerTotalsRowHtml(rows) {
+    const ok = rows.filter((r) => !r.parseError);
+    const totalInvoicedUsers = ok.reduce((s, r) => s + (r.invoicedUsers || 0), 0);
+    const totalContractUnits = ok.reduce((s, r) => s + (r.contractUnits || 0), 0);
+    const totalCost = ok.reduce((s, r) => s + (r.cost || 0), 0);
+    const totalSell = ok.reduce((s, r) => s + (r.sell || 0), 0);
+    const totalDiff = totalSell - totalCost;
+    const diffClass = totalDiff > 0 ? 'cell-flag-green' : totalDiff < 0 ? 'cell-flag-red' : '';
+    return `
+      <tr class="src-totals-row">
+        <td>Total</td>
+        <td></td>
+        <td>${totalInvoicedUsers}</td>
+        <td>${totalContractUnits}</td>
+        <td>${formatMoney(totalCost)}</td>
+        <td>${formatMoney(totalSell)}</td>
+        <td><span class="${diffClass}">${formatMoney(totalDiff)}</span></td>
+        <td><span class="${diffClass}">${totalCost ? `${((totalDiff / totalCost) * 100).toFixed(1)}%` : '--'}</span></td>
+      </tr>
+    `;
+  }
+
+  function exclaimerUnitsCellHtml(r) {
+    if (!r.matchedToAutotask) {
+      return `<span class="cell-flag-orange" title="No exact Autotask Company name match for this client">--</span>`;
+    }
+    const cls = r.contractUnits < r.invoicedUsers ? 'cell-flag-red' : r.contractUnits > r.invoicedUsers ? 'cell-flag-green' : '';
+    return `<span class="${cls}">${escapeHtml(r.contractUnits)}</span>`;
+  }
+
+  function exclaimerRowHtml(r) {
+    if (r.parseError) {
+      return `
+        <tr>
+          <td colspan="8"><span class="cell-flag-red" title="${escapeHtml(r.parseError)}">Could not read</span> -- <a class="src-file-link" href="${escapeHtml(r.fileUrl)}" target="_blank" rel="noopener">${escapeHtml(r.fileName)}</a></td>
+        </tr>
+      `;
+    }
+    const nameHtml = r.companyUrl
+      ? `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener">${escapeHtml(r.companyName)}</a>`
+      : escapeHtml(r.companyName || r.clientNameFromPdf);
+    const marginClass = r.marginGood === null ? '' : r.marginGood ? 'cell-flag-green' : 'cell-flag-red';
+    return `
+      <tr>
+        <td>${nameHtml}</td>
+        <td>${escapeHtml(r.edition)}</td>
+        <td>${escapeHtml(r.invoicedUsers)}</td>
+        <td>${exclaimerUnitsCellHtml(r)}</td>
+        <td>${formatMoney(r.cost)}</td>
+        <td>${formatMoney(r.sell)}</td>
+        <td><span class="${marginClass}">${formatMoney(r.diff)}</span></td>
+        <td><span class="${marginClass}">${r.marginPercent === null ? '--' : `${r.marginPercent.toFixed(1)}%`}</span></td>
+      </tr>
+    `;
+  }
+
   // "Year - Month", matching the Available Reconciliations table's own
   // column header literally -- by request (it previously read "Month
   // Year", disagreeing with the header above it).
@@ -924,6 +1055,11 @@ export function mount(container) {
   if (lastEasyDmarcReconcile) {
     easydmarcTableSectionEl.hidden = false;
     renderEasyDmarcReconcile(lastEasyDmarcReconcile);
+  }
+
+  if (lastExclaimerReconcile) {
+    exclaimerTableSectionEl.hidden = false;
+    renderExclaimerReconcile(lastExclaimerReconcile);
   }
 
   if (lastFilesSupplier && lastFilesData) {
