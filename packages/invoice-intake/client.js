@@ -192,6 +192,22 @@ export function mount(container) {
     tableBodyEl.innerHTML = records.map(recordRowHtml).join('');
   }
 
+  // Deep-links the Supplier cell straight to that supplier's own
+  // SharePoint folder for the invoice's year -- a SEPARATE, by-hand-filed
+  // structure downstream of where ingest.js itself drops a file (see
+  // ingest.js's own DESTINATION_PATH comment: "For Entry - From Claude" is
+  // just the inbox, not this), by request. null (no link) whenever
+  // there's nothing to build it from -- supplier/document_date are only
+  // ever populated on an 'ok' row to begin with (see db.js's own records
+  // table comment), and document_date is always "YYYY-MM-DD" (extract.js's
+  // own documentDate/the AEST-key fallback), so slice(0, 4) is always a
+  // real year, never a guess.
+  const SUPPLIER_FOLDER_BASE = 'https://ambientitptyltd.sharepoint.com/sites/General/Shared%20Documents/Supplier%20Docs/Invoices/FILED';
+  function supplierFolderUrl(r) {
+    if (!r.supplier || !r.document_date) return null;
+    return `${SUPPLIER_FOLDER_BASE}/${encodeURIComponent(r.supplier)}/${encodeURIComponent(r.document_date.slice(0, 4))}`;
+  }
+
   function recordRowHtml(r) {
     const badge = `<span class="iil-badge iil-badge-${r.status}">${STATUS_LABELS[r.status] || r.status}</span>`;
     const result =
@@ -202,6 +218,10 @@ export function mount(container) {
         : r.status === 'fail'
           ? `<span class="iil-reason">${escapeHtml(r.reason || '')}</span>`
           : `<span class="inline-subtext">${escapeHtml(r.reason || '')}</span>`;
+    const folderUrl = supplierFolderUrl(r);
+    const supplierCell = folderUrl
+      ? `<a class="iil-file-link" href="${escapeHtml(folderUrl)}" target="_blank" rel="noopener">${escapeHtml(r.supplier)}</a>`
+      : escapeHtml(r.supplier || '');
     return `
       <tr>
         <td>${formatAest(r.created_at)}</td>
@@ -209,7 +229,7 @@ export function mount(container) {
         <td>${escapeHtml(r.email_subject || '')}</td>
         <td>${escapeHtml(r.attachment_name || '')}</td>
         <td>${result}</td>
-        <td>${escapeHtml(r.supplier || '')}</td>
+        <td>${supplierCell}</td>
         <td>${escapeHtml(r.customer || '')}</td>
         <td>${escapeHtml(r.document_date || '')}</td>
       </tr>
