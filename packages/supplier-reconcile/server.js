@@ -649,13 +649,14 @@ router.get('/exclaimer-reconcile', async (req, res) => {
     const driveId = await sp.resolveDriveId();
     const folderPath = `${EXCLAIMER_FILED_ROOT}/${period.year}/${period.month}`;
     const client = await getClient();
+    const exclaimerUdfMap = await getCompanyUdfValueToNameMap(client, 'Name:Exclaimer'); // accountRef -> Autotask company name
 
     const rows = await Promise.all(
       period.files.map(async (file) => {
         try {
           const buffer = await sp.downloadFile(driveId, folderPath, file.name);
           const invoice = await parseExclaimerPdf(buffer);
-          const row = await reconcileExclaimerInvoice(client, period.monthKey, invoice);
+          const row = await reconcileExclaimerInvoice(client, period.monthKey, invoice, exclaimerUdfMap);
           return { ...row, fileName: file.name, fileUrl: file.webUrl, parseError: null };
         } catch (err) {
           console.error(`Supplier Reconciliation: Exclaimer invoice "${file.name}" failed:`, err.message);
