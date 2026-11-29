@@ -1,0 +1,21 @@
+{
+  "name": "@dashboard/supplier-reconcile",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.js",
+  "dashboardPage": {
+    "id": "supplier-reconcile",
+    "label": "Supplier Reconciliation",
+    "client": "client.js",
+    "server": "server.js"
+  },
+  "dependencies": {
+    "@dashboard/autotask-client": "*",
+    "@dashboard/contract-services": "*",
+    "@dashboard/itglue-client": "*",
+    "axios": "^1.7.2",
+    "express": "^4.19.2",
+    "multer": "^2.0.0",
+    "xlsx": "^0.18.5"
+  }
+}

@@ -1,6 +1,7 @@
 const axios = require('axios');
 const { PDFParse } = require('pdf-parse');
 const cheerio = require('cheerio');
+const XLSX = require('xlsx');
 
 // Reads supplier/customer/description/date out of one invoice or receipt
 // attachment. Two paths converge on the same single Azure OpenAI chat call:
@@ -83,6 +84,28 @@ async function renderPdfPagesToDataUrls(buffer) {
   } finally {
     await parser.destroy();
   }
+}
+
+// A reconciliation spreadsheet (xlsx/xls/csv) gets the SAME supplier/
+// customer extraction as a PDF invoice, by request (Nov 2026) -- "name
+// these with Supplier and Client... like you do on the PDF invoice
+// intake process" -- read as plain text, same role extractPdfText() plays
+// for a PDF's own embedded text (never the vision path below, which
+// expects real image bytes). Capped at a generous row count so a large
+// export doesn't blow out the prompt -- supplier/customer context is
+// almost always obvious from the header rows and a handful of data rows,
+// not the whole file.
+const SPREADSHEET_EXTENSIONS = new Set(['xlsx', 'xls', 'csv']);
+function isSpreadsheetFilename(filename) {
+  const ext = (/\.([a-z0-9]+)$/i.exec(filename || '')?.[1] || '').toLowerCase();
+  return SPREADSHEET_EXTENSIONS.has(ext);
+}
+const MAX_SPREADSHEET_ROWS_FOR_EXTRACTION = 60;
+function spreadsheetToText(buffer) {
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  const csv = XLSX.utils.sheet_to_csv(sheet);
+  return csv.split('\n').slice(0, MAX_SPREADSHEET_ROWS_FOR_EXTRACTION).join('\n');
 }
 
 // An attachment's own self-reported Content-Type is NOT trustworthy --
@@ -188,6 +211,7 @@ async function extractDocument({ buffer, contentType, filename, emailSubject, em
   }
 
   const isPdf = /\.pdf$/i.test(filename) || contentType === 'application/pdf';
+  const isSpreadsheet = isSpreadsheetFilename(filename);
   let textContent = '';
   if (isPdf) {
     try {
@@ -195,13 +219,20 @@ async function extractDocument({ buffer, contentType, filename, emailSubject, em
     } catch {
       textContent = ''; // a malformed/scanned PDF can fail text extraction outright -- falls through to the vision path below
     }
+  } else if (isSpreadsheet) {
+    textContent = spreadsheetToText(buffer);
   }
 
-  const useTextPath = isPdf && textContent.trim().length >= MIN_TEXT_LENGTH_FOR_TEXT_PATH;
+  const useTextPath = (isPdf || isSpreadsheet) && textContent.trim().length >= MIN_TEXT_LENGTH_FOR_TEXT_PATH;
 
   let userContent;
   if (useTextPath) {
     userContent = userContextText({ emailSubject, emailBodyPreview, documentText: textContent });
+  } else if (isSpreadsheet) {
+    // Never the vision path below -- a spreadsheet's bytes are not an
+    // image, and there's nothing else left to try for one that came back
+    // unreadable/empty.
+    throw new Error('Could not read any rows from this spreadsheet for extraction.');
   } else {
     const dataUrls = isPdf ? await renderPdfPagesToDataUrls(buffer) : [imageBufferToDataUrl(buffer, filename)];
     if (dataUrls.length === 0) throw new Error('Could not render any page/image for the vision extraction path.');

@@ -216,3 +216,11 @@ packages/invoice-intake/data.db-wal
 packages/vicyber-reports/data.db
 packages/vicyber-reports/data.db-shm
 packages/vicyber-reports/data.db-wal
+
+# Supplier Reconciliation's own SQLite database (db.js) -- the real upload
+# log (who uploaded what, for which supplier/year), not source, same
+# "live operational data never committed" reasoning as every other data.db
+# in this section.
+packages/supplier-reconcile/data.db
+packages/supplier-reconcile/data.db-shm
+packages/supplier-reconcile/data.db-wal

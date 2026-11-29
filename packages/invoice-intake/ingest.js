@@ -47,6 +47,21 @@ const QUALIFYING_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg']);
 // is reliably much larger than this even at low phone-camera quality.
 const MIN_ATTACHMENT_BYTES = 15 * 1024;
 
+// Supplier Reconciliation's own landing zone -- same SharePoint site,
+// different destination (by request, Nov 2026): some suppliers' invoice
+// emails also carry a raw usage/billing spreadsheet alongside (or
+// instead of) a PDF, which isn't an invoice to file under
+// Invoices/For Bookkeeper/..., but IS exactly the kind of file
+// @dashboard/supplier-reconcile needs for its own reconciliation. A pure
+// side effect (see copyReconcileAttachments() below) -- entirely
+// independent of whatever the normal invoice-filing logic decides to do
+// with this same message (file it, skip it, move it to ^NOT PROCESSED).
+// Flat, no per-supplier/year structure -- a human sorts these into
+// Reconcile/Loaded/<Supplier>/<Year> from here, same "Incoming" staging
+// idea as this mailbox's own Inbox.
+const RECONCILE_INCOMING_PATH = 'Supplier Docs/Reconcile/Incoming';
+const RECONCILE_EXTENSIONS = new Set(['xlsx', 'xls', 'csv']);
+
 // A message that keeps failing every attachment for this many consecutive
 // runs is moved to Failed instead of retried forever -- still logged in
 // detail each time before that point, so nothing fails silently.
@@ -88,6 +103,54 @@ async function fileExtractedDocument({ extracted, receivedDateTime, buffer, cont
   // destination path (which would need its own site/library lookup, and
   // could drift if that folder ever moves).
   return { finalName, finalFileUrl: uploaded.webUrl || null, supplier, customer: extracted.customer || null, description: extracted.description || null, documentDate: date };
+}
+
+// Copies every qualifying Excel/CSV attachment on this message into
+// Reconcile/Incoming -- never marks the message read or moves it (that
+// stays entirely owned by the invoice-filing logic in runIngest() below).
+// A failure here is logged and swallowed, not thrown -- this is a side
+// effect, and must never break the real invoice-filing outcome for a
+// message it happens to run alongside.
+//
+// Named the SAME way a PDF invoice is (buildFilename(), "YYYY-MM-DD,
+// Supplier, Customer, Description.ext"), by request (Nov 2026) -- reuses
+// the exact same extractDocument()/resolveDocumentDate() pipeline
+// (extract.js's own spreadsheet-text path, added for this), rather than
+// leaving a cryptic name like "InvoiceItems_860182.csv" from the
+// supplier's own export tool. Extraction failing for any reason (a
+// genuinely unreadable file, Azure OpenAI being down, ...) falls back to
+// the ORIGINAL attachment name -- this copy must never be blocked just
+// because naming couldn't be determined.
+async function copyReconcileAttachments({ message, attachments, driveId, existingNames }) {
+  const candidates = attachments.filter((a) => !a.isInline && RECONCILE_EXTENSIONS.has(extensionOf(a.name)) && (a.size || 0) > 0);
+  for (const attachment of candidates) {
+    try {
+      const buffer = await mailbox.downloadAttachmentBytes(message.id, attachment.id);
+
+      let desiredName = attachment.name;
+      try {
+        const extracted = await extractDocument({
+          buffer,
+          contentType: attachment.contentType,
+          filename: attachment.name,
+          emailSubject: message.subject,
+          emailBodyPreview: message.bodyPreview,
+        });
+        const receivedDateAestKey = isoDateAest(message.receivedDateTime);
+        const date = resolveDocumentDate(extracted, receivedDateAestKey);
+        desiredName = buildFilename({ date, supplier: extracted.supplier, customer: extracted.customer, description: extracted.description, ext: extensionOf(attachment.name) });
+      } catch (err) {
+        console.error(`[reconcile] "${message.subject}" -- could not read supplier/client for "${attachment.name}", using its original name: ${err.message}`);
+      }
+
+      const finalName = dedupeFilename(desiredName, existingNames);
+      await sp.uploadFile(driveId, RECONCILE_INCOMING_PATH, finalName, buffer, attachment.contentType);
+      existingNames.push(finalName); // keeps the dedupe check correct across several attachments/emails in the SAME run
+      console.log(`[reconcile] "${message.subject}" -- copied "${attachment.name}" -> Reconcile/Incoming/"${finalName}"`);
+    } catch (err) {
+      console.error(`[reconcile] "${message.subject}" -- failed to copy "${attachment.name}" to Reconcile/Incoming: ${err.response?.data?.error?.message || err.message}`);
+    }
+  }
 }
 
 async function processAttachment({ message, attachment, destFolderExistingNames, driveId }) {
@@ -172,6 +235,8 @@ async function runIngest() {
   const driveId = await sp.resolveDriveId();
   await sp.ensureFolderPath(driveId, DESTINATION_PATH);
   const destFolderExistingNames = (await sp.listFolderChildren(driveId, DESTINATION_PATH)).map((f) => f.name);
+  await sp.ensureFolderPath(driveId, RECONCILE_INCOMING_PATH);
+  const reconcileIncomingExistingNames = (await sp.listFolderChildren(driveId, RECONCILE_INCOMING_PATH)).map((f) => f.name);
 
   // Both inside Inbox, not mailbox-root-level siblings of it -- by request.
   // "Filed In SharePoint/Inbound-Claude" for anything successfully uploaded;
@@ -217,6 +282,10 @@ async function runIngest() {
 
   for (const message of messages) {
     const attachments = message.hasAttachments ? await mailbox.listAttachments(message.id) : [];
+    // Independent of everything below -- runs (and may copy a file)
+    // regardless of whether this message ends up filed as an invoice,
+    // skipped, or moved to ^NOT PROCESSED.
+    await copyReconcileAttachments({ message, attachments, driveId, existingNames: reconcileIncomingExistingNames });
     const qualifying = attachments.filter(
       (a) => !a.isInline && QUALIFYING_EXTENSIONS.has(extensionOf(a.name)) && (a.size || 0) >= MIN_ATTACHMENT_BYTES
     );

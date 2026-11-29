@@ -174,6 +174,45 @@ async function resolveOrganizationUrlByName(name) {
   return org ? `${WEB_BASE_URL}/${org.id}` : null;
 }
 
+// Same "lower-case, trim, strip a trailing dot" normalisation
+// @dashboard/domain-itglue-gap's own itglue-domains.js already established
+// for comparing a domain name against IT Glue's.
+function normalizeDomainName(name) {
+  return (name || '').trim().toLowerCase().replace(/\.$/, '');
+}
+
+// Every domain on the account, grouped by its own organisation -- one bulk
+// `GET /domains` fetch (confirmed live by @dashboard/domain-itglue-gap: it
+// returns across every organisation, no per-org looping needed, and the
+// whole account fits in one request at IT Glue's own max page size).
+// Promoted here (not left living in just @dashboard/domain-itglue-gap) for
+// @dashboard/supplier-reconcile's own EasyDMARC reconciliation, which needs
+// the exact same "which organisation, if any, has this domain on file"
+// lookup, by request (Nov 2026) -- "look up the domain in IT Glue".
+const ITGLUE_DOMAINS_PAGE_SIZE = 1000;
+async function fetchAllDomainsGroupedByOrg() {
+  const rows = [];
+  let page = 1;
+  for (;;) {
+    const res = await get('/domains', { 'page[size]': ITGLUE_DOMAINS_PAGE_SIZE, 'page[number]': page });
+    for (const d of res.data || []) {
+      if (d.attributes?.name && d.attributes?.['organization-id']) {
+        rows.push({
+          id: d.id,
+          name: d.attributes.name,
+          organizationId: String(d.attributes['organization-id']),
+          organizationName: d.attributes['organization-name'] || null,
+          expiresOn: d.attributes['expires-on'] || null,
+        });
+      }
+    }
+    const nextPage = res.meta?.['next-page'];
+    if (!nextPage) break;
+    page = nextPage;
+  }
+  return rows;
+}
+
 module.exports = {
   get,
   patch,
@@ -184,4 +223,6 @@ module.exports = {
   getAllPrimaryDomainsByOrganizationId,
   setPrimaryDomain,
   resolveOrganizationUrlByName,
+  normalizeDomainName,
+  fetchAllDomainsGroupedByOrg,
 };

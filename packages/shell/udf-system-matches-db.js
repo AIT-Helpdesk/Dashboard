@@ -86,6 +86,14 @@ const SEED_ROWS = [
       new Date().toISOString().slice(0, 10) +
       '). Matching function ready in csp-customers/server.js (findCustomerMatchWithUdf()) -- not yet wired into a page UI.',
   },
+  {
+    udfName: 'Name:PAX8',
+    systemLabel: 'Pax8',
+    matchesField: "Pax8's own numeric company_id (e.g. \"1764531\") -- never a real company name, same reasoning as Name:TPP",
+    dataMatchingConcept: null,
+    notes:
+      'Populated by hand directly in Autotask (added Nov 2026) -- no Data Matching concept for this one, unlike the others above. Read by @dashboard/supplier-reconcile\'s Foxit (from Pax8) reconciliation.',
+  },
 ];
 
 const upsert = db.prepare(

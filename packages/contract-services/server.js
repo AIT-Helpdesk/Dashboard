@@ -15,7 +15,22 @@ const { isContractManager } = require('@dashboard/shell/contract-manager-permiss
 // only Check Client's own /services route ever passes true, by request)
 // forces an exact companyName match instead of the dashboard-wide
 // wildcard/contains convention parseWildcard() applies by default.
-async function buildReport(month, search, clientSearch, exactClient = false) {
+// `contractScope` (optional, default null -- every EXISTING caller is
+// unaffected) is a second, alternative way to pick which contracts count,
+// for a caller that has no client to search by at all -- by request (Nov
+// 2026), Supplier Reconciliation's own Aussie Broadband matching works
+// entirely off the circuit ID (AVC/OVC) embedded in a contract SERVICE's
+// own name, never a resolved client, so there's no clientSearch to give
+// it. `{ namePrefix: 'Internet', activeOnly: true }` resolves every
+// active contract whose own name starts with that prefix in ONE direct,
+// scoped query (confirmed live: a bare beginsWith-on-contractName filter
+// alone already returns in a couple of seconds against ~180 real
+// contracts) -- never the unscoped "every contract system-wide" fallback
+// below, which is what made an unscoped call too slow to use at all
+// (same ~1,900-contract finding Supplier Reconciliation's own Foxit
+// reconciliation hit first). Mutually exclusive with clientSearch -- a
+// caller passes one or the other, never both.
+async function buildReport(month, search, clientSearch, exactClient = false, contractScope = null) {
   // AEST calendar month, not UTC -- see aestToUtcIso() in @dashboard/autotask-client.
   const [monthY, monthM] = month.split('-').map(Number);
   const monthStart = aestToUtcIso(monthY, monthM, 1);
@@ -42,6 +57,11 @@ async function buildReport(month, search, clientSearch, exactClient = false) {
   // small the result is, so 3 sequential calls cost roughly 3x one call even
   // when none of them return much data.
   async function resolveContracts() {
+    if (contractScope?.namePrefix) {
+      const filter = [{ op: 'beginsWith', field: 'contractName', value: contractScope.namePrefix }, ...contractDateFilter];
+      if (contractScope.activeOnly) filter.push({ op: 'eq', field: 'status', value: 1 });
+      return listAll(client.contracts, filter);
+    }
     if (clientWildcard) {
       // Resolve matching company IDs FIRST, then fold them into the Contracts
       // query itself (companyID `in` filter) rather than fetching every

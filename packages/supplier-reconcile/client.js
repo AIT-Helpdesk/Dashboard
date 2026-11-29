@@ -1,0 +1,874 @@
+export const id = "supplier-reconcile";
+export const label = "Supplier Reconciliation";
+
+// Module-scope cache, same "survive a re-mount instantly" reasoning every
+// other page's own lastData uses -- the shell tears down and re-creates
+// this page's DOM on every navigation away and back, but this module
+// itself stays loaded.
+let lastUploads = null;
+let lastSuppliers = null;
+let lastSupplierStatus = null;
+let lastFoxitReconcile = null;
+let lastAussieBroadbandReconcile = null;
+let lastEasyDmarcReconcile = null;
+let lastFilesSupplier = null;
+let lastFilesData = null;
+
+const FOXIT_SUPPLIER_NAME = 'Foxit (from Pax8)';
+const AUSSIE_BROADBAND_SUPPLIER_NAME = 'Aussie Broadband';
+const EASYDMARC_SUPPLIER_NAME = 'EasyDMARC';
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function mount(container) {
+  container.innerHTML = `
+    <style>
+      /* Fit-to-content, not full page width, by request -- same
+         .dns-check-compact-table/.m365-table-compact convention every
+         other "shrink this table to its own content" table on this
+         dashboard already uses. */
+      .src-table-wrap { display: inline-block; width: auto; overflow-x: auto; max-width: 100%; }
+      .src-table-wrap table { width: auto; }
+      .src-file-link { color: var(--accent); }
+      .src-form-row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+      #supplier-input { width: 16rem; }
+      #year-input { width: 5rem; }
+      #month-input { width: 4.5rem; }
+      /* Same tighter font-size/padding recipe .contract-services-table
+         already uses, by request -- the default dashboard-wide th/td
+         (0.9rem/0.5rem 1rem) read as too roomy for this many columns.
+         Applied to every table on this page, not just one -- by request,
+         "1/2 a job", "Change the text size and row size to be like the
+         Upload Log" (for the Available Reconciliations table too). */
+      .src-foxit-table th,
+      .src-foxit-table td,
+      .src-ab-table th,
+      .src-ab-table td,
+      .src-easydmarc-table th,
+      .src-easydmarc-table td,
+      .src-reconciliations-table th,
+      .src-reconciliations-table td,
+      .src-uploads-table th,
+      .src-uploads-table td {
+        font-size: 0.78rem;
+        padding: 0.3rem 0.75rem;
+        vertical-align: top;
+      }
+      /* One pill button per known supplier, by request -- "we won't want
+         every supplier listed like this" (a whole always-visible section
+         per supplier) -- these replace that with a single compact status
+         row. Colors reuse the exact dashboard-wide .cell-flag-* values,
+         just as a filled pill rather than plain text, same "!important,
+         always wins" reasoning those already need. */
+      .src-supplier-buttons { flex-wrap: wrap; margin-bottom: 0.5rem; }
+      .src-supplier-status-red { background: color-mix(in srgb, #dc2626 18%, transparent) !important; color: #dc2626 !important; }
+      .src-supplier-status-orange { background: color-mix(in srgb, #f59e0b 18%, transparent) !important; color: #f59e0b !important; }
+      .src-supplier-status-green { background: color-mix(in srgb, #16a34a 18%, transparent) !important; color: #16a34a !important; }
+      /* The files a reconciliation ran against, listed BELOW its own
+         description text -- by request -- rather than inline in the
+         middle of the sentence. Same text size as the table content
+         below it (0.78rem, see above), and a real gap before that table
+         -- by request, both were too close/same-looking before. */
+      .src-reconcile-files { font-size: 0.78rem; margin-bottom: 0.75rem; }
+      .src-reconcile-files ul { margin: 0.2rem 0 0; padding-left: 1.2rem; }
+      /* Bigger/bolder than the red churn mark next to it, by request --
+         easier to spot a new client at a glance. */
+      .src-churn-new { font-size: 1.1rem; font-weight: 700; }
+      /* The per-period Files cell's own marker+filename grid -- by
+         request, so churn icons get their own fixed-width column (no
+         header, just wide enough for the icon) and every filename in
+         the period starts at the same x-position regardless of whether
+         its own row has a marker. Overrides the outer table's own
+         td padding, which would otherwise cascade in here too. */
+      .src-reconciliations-table .src-file-list-table { border-collapse: collapse; font-size: 0.78rem; }
+      .src-reconciliations-table .src-file-list-table td { padding: 0 0.3rem 0 0; border: none; }
+      .src-reconciliations-table .src-file-marker-cell { width: 1%; white-space: nowrap; }
+    </style>
+    <header class="page-header">
+      <h1>Supplier Reconciliation</h1>
+    </header>
+    <p class="inline-subtext">Upload a supplier's spreadsheet or PDF (statement, usage report, etc.) to file it in SharePoint for reconciling against the matching Autotask contract. This page only files the upload for now -- it doesn't read or reconcile anything in it yet.</p>
+    <div class="date-form src-form-row">
+      <input type="text" id="supplier-input" class="wsp-field" list="supplier-options" placeholder="Supplier name" autocomplete="off" />
+      <datalist id="supplier-options"></datalist>
+      <input type="number" id="year-input" class="wsp-field" placeholder="Year" />
+      <input type="number" id="month-input" class="wsp-field" placeholder="Month" min="1" max="12" />
+      <input type="file" id="file-input" accept=".pdf,.xlsx,.xls,.csv" />
+      <button type="button" id="upload-button" class="button-link" disabled>Upload</button>
+    </div>
+    <p id="upload-status" class="status" hidden></p>
+
+    <h2 id="reconcile-heading">Reconcile</h2>
+    <p class="inline-subtext">Red: nothing filed yet. Orange: latest available isn't the current period. Green: latest available IS the current period. Click a supplier to reconcile its latest period (where a supplier has real reconciliation logic) and see its files below.</p>
+    <div class="date-form src-supplier-buttons" id="supplier-status-buttons"></div>
+    <p id="supplier-status-status" class="status" hidden></p>
+
+    <div id="foxit-table-section" hidden>
+      <p id="foxit-note" class="inline-subtext"></p>
+      <div id="foxit-files" class="inline-subtext src-reconcile-files"></div>
+      <p id="foxit-status" class="status" hidden></p>
+      <div class="src-table-wrap">
+        <table class="src-foxit-table">
+          <thead>
+            <tr class="shaded-row">
+              <th>Client</th>
+              <th>Pax8 Qty</th>
+              <th>Contract Qty</th>
+              <th>Cost</th>
+              <th>Sell</th>
+              <th>Diff</th>
+              <th>%</th>
+              <th>Recent Changes</th>
+            </tr>
+          </thead>
+          <tbody id="foxit-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="ab-table-section" hidden>
+      <p id="ab-note" class="inline-subtext"></p>
+      <div id="ab-files" class="inline-subtext src-reconcile-files"></div>
+      <p id="ab-status" class="status" hidden></p>
+      <div class="src-table-wrap">
+        <table class="src-ab-table">
+          <thead>
+            <tr class="shaded-row">
+              <th>Client</th>
+              <th>AVC/OVC</th>
+              <th>Aussie Broadband $</th>
+              <th>Cost</th>
+              <th>Sell</th>
+              <th>Diff</th>
+              <th>%</th>
+            </tr>
+          </thead>
+          <tbody id="ab-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="easydmarc-table-section" hidden>
+      <p id="easydmarc-note" class="inline-subtext"></p>
+      <div id="easydmarc-files" class="inline-subtext src-reconcile-files"></div>
+      <p id="easydmarc-status" class="status" hidden></p>
+      <div class="src-table-wrap">
+        <table class="src-easydmarc-table">
+          <thead>
+            <tr class="shaded-row">
+              <th>Client</th>
+              <th>Domains</th>
+              <th>Cost</th>
+            </tr>
+          </thead>
+          <tbody id="easydmarc-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <h2>Available Reconciliations</h2>
+    <p class="inline-subtext">Every real file SharePoint has for the selected supplier, grouped by the period in its own filename -- not just what's been uploaded through this page.</p>
+    <p id="files-status" class="status" hidden></p>
+    <div class="src-table-wrap">
+      <table class="src-reconciliations-table">
+        <thead>
+          <tr class="shaded-row">
+            <th></th>
+            <th>Year - Month</th>
+            <th>Count</th>
+            <th>Files</th>
+          </tr>
+        </thead>
+        <tbody id="files-table-body"></tbody>
+      </table>
+    </div>
+
+    <h2>Upload Log</h2>
+    <div class="date-form src-form-row">
+      <button type="button" id="toggle-upload-log-button" class="button-link button-link--small">Show Upload Log</button>
+    </div>
+    <div id="table-section" hidden>
+      <p id="table-note" class="inline-subtext"></p>
+      <div class="src-table-wrap">
+        <table class="src-uploads-table">
+          <thead>
+            <tr class="shaded-row">
+              <th>When (AEST)</th>
+              <th>Supplier</th>
+              <th>Year</th>
+              <th>Month</th>
+              <th>File</th>
+              <th>Uploaded By</th>
+            </tr>
+          </thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  const supplierInput = container.querySelector('#supplier-input');
+  const supplierOptionsEl = container.querySelector('#supplier-options');
+  const yearInput = container.querySelector('#year-input');
+  const monthInput = container.querySelector('#month-input');
+  const fileInput = container.querySelector('#file-input');
+  const uploadButton = container.querySelector('#upload-button');
+  const uploadStatusEl = container.querySelector('#upload-status');
+  const reconcileHeadingEl = container.querySelector('#reconcile-heading');
+  const toggleUploadLogButton = container.querySelector('#toggle-upload-log-button');
+  const tableSectionEl = container.querySelector('#table-section');
+  const tableNoteEl = container.querySelector('#table-note');
+  const tableBodyEl = container.querySelector('#table-body');
+  const supplierStatusButtonsEl = container.querySelector('#supplier-status-buttons');
+  const supplierStatusStatusEl = container.querySelector('#supplier-status-status');
+  const foxitNoteEl = container.querySelector('#foxit-note');
+  const foxitFilesEl = container.querySelector('#foxit-files');
+  const foxitStatusEl = container.querySelector('#foxit-status');
+  const foxitTableSectionEl = container.querySelector('#foxit-table-section');
+  const foxitTableBodyEl = container.querySelector('#foxit-table-body');
+  const abNoteEl = container.querySelector('#ab-note');
+  const abFilesEl = container.querySelector('#ab-files');
+  const abStatusEl = container.querySelector('#ab-status');
+  const abTableSectionEl = container.querySelector('#ab-table-section');
+  const abTableBodyEl = container.querySelector('#ab-table-body');
+  const easydmarcNoteEl = container.querySelector('#easydmarc-note');
+  const easydmarcFilesEl = container.querySelector('#easydmarc-files');
+  const easydmarcStatusEl = container.querySelector('#easydmarc-status');
+  const easydmarcTableSectionEl = container.querySelector('#easydmarc-table-section');
+  const easydmarcTableBodyEl = container.querySelector('#easydmarc-table-body');
+  const filesStatusEl = container.querySelector('#files-status');
+  const filesTableBodyEl = container.querySelector('#files-table-body');
+
+  const now = new Date();
+  yearInput.value = now.getFullYear();
+  monthInput.value = now.getMonth() + 1;
+
+  function updateUploadButton() {
+    const month = Number(monthInput.value);
+    uploadButton.disabled =
+      !supplierInput.value.trim() || !yearInput.value.trim() || !(month >= 1 && month <= 12) || !fileInput.files.length;
+  }
+  supplierInput.addEventListener('input', updateUploadButton);
+  yearInput.addEventListener('input', updateUploadButton);
+  monthInput.addEventListener('input', updateUploadButton);
+  fileInput.addEventListener('change', updateUploadButton);
+
+  async function fetchJson(url, method, body) {
+    const res = await fetch(url, body ? { method, body } : undefined);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+    return data;
+  }
+
+  async function loadSuppliers() {
+    try {
+      const data = await fetchJson('/api/supplier-reconcile/suppliers');
+      lastSuppliers = data.suppliers;
+      renderSupplierOptions(data.suppliers);
+    } catch {
+      // Best-effort -- the supplier field still works as a plain free-text input without suggestions.
+    }
+  }
+
+  function renderSupplierOptions(suppliers) {
+    supplierOptionsEl.innerHTML = suppliers.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('');
+  }
+
+  function formatMoney(n) {
+    return n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
+  }
+
+  // Which suppliers have real reconciliation logic behind them -- add an
+  // entry here the day a THIRD supplier gets one, same shape either
+  // existing one already follows. Driven entirely by SUPPLIER NAME, not a
+  // separate id -- matches db.js's own `supplier` column and every other
+  // lookup on this page.
+  const RECONCILERS = {
+    [FOXIT_SUPPLIER_NAME]: { load: loadFoxitReconcile, tableSectionEl: foxitTableSectionEl },
+    [AUSSIE_BROADBAND_SUPPLIER_NAME]: { load: loadAussieBroadbandReconcile, tableSectionEl: abTableSectionEl },
+    [EASYDMARC_SUPPLIER_NAME]: { load: loadEasyDmarcReconcile, tableSectionEl: easydmarcTableSectionEl },
+  };
+
+  // Only one supplier's own results are ever worth looking at at once --
+  // hides whichever ISN'T the one just requested, so switching supplier
+  // never leaves a stale result sitting around further down the page.
+  function hideOtherReconcileResults(exceptEl) {
+    for (const { tableSectionEl } of Object.values(RECONCILERS)) {
+      if (tableSectionEl !== exceptEl) tableSectionEl.hidden = true;
+    }
+  }
+
+  // "YYYY-MM" for TODAY, AEST -- same Australia/Brisbane convention
+  // (true AEST year-round, no daylight saving) every other operational
+  // timestamp on this dashboard already follows. Used only to decide a
+  // supplier status button's own color (green: latest available data IS
+  // this month; orange: it's older) -- never sent anywhere, purely a
+  // display decision made with the viewer's own notion of "now".
+  function currentMonthKeyAest() {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Brisbane', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+    return `${parts.find((p) => p.type === 'year').value}-${parts.find((p) => p.type === 'month').value}`;
+  }
+
+  async function loadSupplierStatus() {
+    supplierStatusStatusEl.hidden = false;
+    supplierStatusStatusEl.className = 'status loading';
+    supplierStatusStatusEl.textContent = 'Loading...';
+    try {
+      const data = await fetchJson('/api/supplier-reconcile/supplier-status');
+      lastSupplierStatus = data.suppliers;
+      renderSupplierStatusButtons(data.suppliers);
+      supplierStatusStatusEl.hidden = true;
+    } catch (err) {
+      supplierStatusStatusEl.className = 'status error';
+      supplierStatusStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  // Label format and colors both by request: "{Supplier} : {latest
+  // available Period (Show Month Only)}" when there's real data, plain
+  // "{Supplier}" (red) when there's none at all; green when the latest
+  // available period IS the current one, orange when it's older.
+  function supplierStatusButtonHtml(s) {
+    if (!s.latestMonthKey) {
+      return `<button type="button" class="button-link button-link--small src-supplier-status-button src-supplier-status-red" data-supplier="${escapeHtml(s.name)}">${escapeHtml(s.name)}</button>`;
+    }
+    const [y, m] = s.latestMonthKey.split('-');
+    const colorClass = s.latestMonthKey === currentMonthKeyAest() ? 'src-supplier-status-green' : 'src-supplier-status-orange';
+    return `<button type="button" class="button-link button-link--small src-supplier-status-button ${colorClass}" data-supplier="${escapeHtml(s.name)}" data-year="${escapeHtml(y)}" data-month="${escapeHtml(m)}">${escapeHtml(s.name)} : ${MONTH_NAMES[Number(m) - 1]}</button>`;
+  }
+
+  function renderSupplierStatusButtons(suppliers) {
+    supplierStatusButtonsEl.innerHTML = suppliers.map(supplierStatusButtonHtml).join('');
+    supplierStatusButtonsEl.querySelectorAll('.src-supplier-status-button').forEach((btn) => {
+      btn.addEventListener('click', () => selectSupplier(btn.dataset.supplier));
+    });
+  }
+
+  // "Reconcile" (nothing chosen yet) -> "Getting Files List {Supplier}"
+  // (files are being fetched, right after a supplier button is clicked)
+  // -> "Reconciling {Supplier}" (files are showing, but no period picked
+  // yet) -> "Reconciling {Supplier} for {Period}" (a period's own
+  // reconciliation is running) -> "Reconciliation Below {Supplier} for
+  // {Period}" (that run finished and its outcome is showing below) -- by
+  // request.
+  function setFilesLoadingHeading(supplierName) {
+    reconcileHeadingEl.textContent = `Getting Files List ${supplierName}`;
+  }
+  function setReconcileHeading(supplierName, periodText) {
+    reconcileHeadingEl.textContent = periodText ? `Reconciling ${supplierName} for ${periodText}` : `Reconciling ${supplierName}`;
+  }
+  function setReconcileDoneHeading(supplierName, periodText) {
+    reconcileHeadingEl.textContent = periodText ? `Reconciliation Below ${supplierName} for ${periodText}` : `Reconciling ${supplierName}`;
+  }
+
+  // Only ever SELECTS a supplier (shows its files below) -- by request,
+  // "in the first instance we pick a supplier then choose the period to
+  // reconcile... clicking a different supplier [used to] just start
+  // processing... wait for a choice" -- never reconciles anything on its
+  // own. A specific period only ever gets reconciled from its own
+  // "Reconcile" button in the Available Reconciliations table below (see
+  // renderFilesSection()), the same action every time, first supplier or
+  // the fifth.
+  async function selectSupplier(supplierName) {
+    // Clears any OTHER supplier's own reconciliation table still showing
+    // from before -- by request ("this says Netsip and then EasyDMARC and
+    // then Netsip again... messy"). Picking a supplier never itself runs a
+    // reconciliation (see this function's own comment below), so there's
+    // nothing of ITS OWN to preserve here either -- a fresh period pick
+    // always shows its own result from scratch via its own "Reconcile"
+    // button anyway.
+    hideOtherReconcileResults();
+    setFilesLoadingHeading(supplierName);
+    await loadFiles(supplierName);
+    setReconcileHeading(supplierName);
+  }
+
+  async function loadUploads() {
+    try {
+      const data = await fetchJson('/api/supplier-reconcile/uploads');
+      lastUploads = data.uploads;
+      renderUploads(data.uploads);
+    } catch (err) {
+      tableBodyEl.innerHTML = `<tr><td colspan="6" class="status error">Error loading uploads: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+
+  function renderUploads(uploads) {
+    tableNoteEl.textContent = `Showing ${uploads.length} most recent upload${uploads.length === 1 ? '' : 's'}.`;
+    if (uploads.length === 0) {
+      tableBodyEl.innerHTML = `<tr><td colspan="6" class="status">No uploads yet.</td></tr>`;
+      return;
+    }
+    tableBodyEl.innerHTML = uploads.map(uploadRowHtml).join('');
+  }
+
+  function uploadRowHtml(u) {
+    const fileCell = u.fileUrl
+      ? `<a class="src-file-link" href="${escapeHtml(u.fileUrl)}" target="_blank" rel="noopener">${escapeHtml(u.filename)}</a>`
+      : escapeHtml(u.filename);
+    return `
+      <tr>
+        <td>${formatAest(u.createdAt)}</td>
+        <td>${escapeHtml(u.supplier)}</td>
+        <td>${escapeHtml(u.year)}</td>
+        <td>${escapeHtml(u.month || '')}</td>
+        <td>${fileCell}</td>
+        <td>${escapeHtml(u.uploadedByName || '')}</td>
+      </tr>
+    `;
+  }
+
+  // Lazy -- by request, the Upload Log itself is now a "show if
+  // requested" button, so there's no reason to fetch it before anyone's
+  // actually asked to see it.
+  let uploadLogShown = false;
+  toggleUploadLogButton.addEventListener('click', async () => {
+    uploadLogShown = !uploadLogShown;
+    tableSectionEl.hidden = !uploadLogShown;
+    toggleUploadLogButton.textContent = uploadLogShown ? 'Hide Upload Log' : 'Show Upload Log';
+    if (uploadLogShown && !lastUploads) await loadUploads();
+  });
+
+  // Against one PERIOD -- explicitly passed { year, month } (a row's own
+  // "Reconcile" button in Available Reconciliations) or, when omitted,
+  // the most recent one SharePoint actually has (server.js's own
+  // default, and what a supplier's own status button above asks for).
+  // Re-downloaded fresh from SharePoint and re-queried against Autotask
+  // live every call, nothing cached, so re-running this later (after a
+  // contract's been fixed up) always reflects the current real state of
+  // both sides.
+  async function loadFoxitReconcile(period) {
+    hideOtherReconcileResults(foxitTableSectionEl);
+    foxitTableSectionEl.hidden = false;
+    foxitStatusEl.hidden = false;
+    foxitStatusEl.className = 'status loading';
+    foxitStatusEl.textContent = 'Checking...';
+    try {
+      const qs = period ? `?year=${encodeURIComponent(period.year)}&month=${encodeURIComponent(period.month)}` : '';
+      const data = await fetchJson(`/api/supplier-reconcile/foxit-reconcile${qs}`);
+      lastFoxitReconcile = data;
+      renderFoxitReconcile(data);
+      foxitStatusEl.hidden = true;
+      setReconcileDoneHeading(FOXIT_SUPPLIER_NAME, data.period ? periodLabel(data.period) : null);
+    } catch (err) {
+      foxitStatusEl.className = 'status error';
+      foxitStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  function filesListHtml(files) {
+    return `<ul>${files.map((f) => `<li><a class="src-file-link" href="${escapeHtml(f.webUrl)}" target="_blank" rel="noopener">${escapeHtml(f.name)}</a></li>`).join('')}</ul>`;
+  }
+
+  function renderFoxitReconcile(data) {
+    if (!data.period) {
+      foxitNoteEl.textContent = `No "${FOXIT_SUPPLIER_NAME}" files found yet -- upload one above to see it reconciled here.`;
+      foxitFilesEl.innerHTML = '';
+      foxitTableBodyEl.innerHTML = '';
+      return;
+    }
+    foxitNoteEl.innerHTML = `<strong>${escapeHtml(FOXIT_SUPPLIER_NAME)}</strong> -- vs. each client's own contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.`;
+    foxitFilesEl.innerHTML = filesListHtml(data.period.files);
+    foxitTableBodyEl.innerHTML = data.rows.length
+      ? data.rows.map(foxitRowHtml).join('')
+      : `<tr><td colspan="8" class="status">No client rows found in that file.</td></tr>`;
+  }
+
+  // Quantity: red if the contract has FEWER seats than Pax8 is billing for
+  // (under-provisioned -- the client's using more than they're charged
+  // for), green if the contract has MORE (over-provisioned, the other
+  // direction), plain/default on an exact match -- by request. No
+  // Name:PAX8 match at all is a different kind of problem (nothing to
+  // compare, not a quantity mismatch), shown as a plain "--" instead.
+  function foxitQtyCellHtml(r) {
+    if (!r.matchedToAutotask) {
+      return `<span class="cell-flag-orange" title="No Name:PAX8 match for this company_id yet">--</span>`;
+    }
+    const cls = r.contractQuantity < r.pax8Quantity ? 'cell-flag-red' : r.contractQuantity > r.pax8Quantity ? 'cell-flag-green' : '';
+    return `<span class="${cls}">${escapeHtml(r.contractQuantity)}</span>`;
+  }
+
+  function foxitRowHtml(r) {
+    const hasMoney = r.contractCost !== null && r.contractSell !== null;
+    const diff = hasMoney ? r.contractSell - r.contractCost : null;
+    // marginGood is null whenever hasMoney is false (see server.js) --
+    // this class is '' in that case too, so the '--' cells below never
+    // pick up a color.
+    const marginClass = r.marginGood === null ? '' : r.marginGood ? 'cell-flag-green' : 'cell-flag-red';
+    const changesHtml = r.recentChanges.length
+      ? r.recentChanges
+          .map((c) => `${c.ticketNumber ? `${escapeHtml(c.ticketNumber)}: ` : ''}${escapeHtml(c.description || '')}${c.period ? ` (${escapeHtml(c.period)})` : ''}`)
+          .join('<br>')
+      : '';
+    return `
+      <tr>
+        <td>${escapeHtml(r.companyName)}</td>
+        <td>${escapeHtml(r.pax8Quantity)}</td>
+        <td>${foxitQtyCellHtml(r)}</td>
+        <td>${hasMoney ? formatMoney(r.contractCost) : '--'}</td>
+        <td>${hasMoney ? formatMoney(r.contractSell) : '--'}</td>
+        <td><span class="${marginClass}">${hasMoney ? formatMoney(diff) : '--'}</span></td>
+        <td><span class="${marginClass}">${hasMoney ? `${r.marginPercent.toFixed(1)}%` : '--'}</span></td>
+        <td class="inline-subtext">${changesHtml}</td>
+      </tr>
+    `;
+  }
+
+  // Same "one period, explicit or the most recent real one" shape as
+  // loadFoxitReconcile() above.
+  async function loadAussieBroadbandReconcile(period) {
+    hideOtherReconcileResults(abTableSectionEl);
+    abTableSectionEl.hidden = false;
+    abStatusEl.hidden = false;
+    abStatusEl.className = 'status loading';
+    abStatusEl.textContent = 'Checking... (this one can take close to a minute -- it scans every active Internet contract account-wide, there is no per-client shortcut)';
+    try {
+      const qs = period ? `?year=${encodeURIComponent(period.year)}&month=${encodeURIComponent(period.month)}` : '';
+      const data = await fetchJson(`/api/supplier-reconcile/aussie-broadband-reconcile${qs}`);
+      lastAussieBroadbandReconcile = data;
+      renderAussieBroadbandReconcile(data);
+      abStatusEl.hidden = true;
+      setReconcileDoneHeading(AUSSIE_BROADBAND_SUPPLIER_NAME, data.period ? periodLabel(data.period) : null);
+    } catch (err) {
+      abStatusEl.className = 'status error';
+      abStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  function renderAussieBroadbandReconcile(data) {
+    if (!data.period) {
+      abNoteEl.textContent = `No "${AUSSIE_BROADBAND_SUPPLIER_NAME}" files found yet -- upload one above to see it reconciled here.`;
+      abFilesEl.innerHTML = '';
+      abTableBodyEl.innerHTML = '';
+      return;
+    }
+    const noCircuitNote = data.noCircuitCount
+      ? ` ${data.noCircuitCount} row${data.noCircuitCount === 1 ? '' : 's'} had no AVC/OVC at all (e.g. mobile broadband) and aren't reconciled here.`
+      : '';
+    abNoteEl.innerHTML = `<strong>${escapeHtml(AUSSIE_BROADBAND_SUPPLIER_NAME)}</strong> -- matched by circuit (AVC/OVC) against every active Internet contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.${noCircuitNote}`;
+    abFilesEl.innerHTML = filesListHtml(data.period.files);
+    abTableBodyEl.innerHTML = data.rows.length
+      ? data.rows.map(abRowHtml).join('')
+      : `<tr><td colspan="7" class="status">No circuits found in that file.</td></tr>`;
+  }
+
+  function abClientCellHtml(r) {
+    if (!r.matched) {
+      return `<span class="cell-flag-red" title="No active Internet contract has this AVC/OVC anywhere in its service name">${escapeHtml(r.clientNameFromCsv || '(unknown)')} -- no match</span>`;
+    }
+    const nameHtml = r.contractUrl
+      ? `<a href="${escapeHtml(r.contractUrl)}" target="_blank" rel="noopener">${escapeHtml(r.companyName)}</a>`
+      : escapeHtml(r.companyName);
+    const updateFlag = r.needsUpdate
+      ? `<br><span class="cell-flag-orange chk-check-contract-badge" title="The AVC/OVC is in this contract line's name, but not at the start -- rename it to the canonical &quot;AVC...: Description&quot; format">needs an update</span>`
+      : '';
+    return `${nameHtml}${updateFlag}`;
+  }
+
+  function abRowHtml(r) {
+    const hasMoney = r.contractCost !== null && r.contractSell !== null;
+    const diff = hasMoney ? r.contractSell - r.contractCost : null;
+    const marginClass = r.marginGood === null ? '' : r.marginGood ? 'cell-flag-green' : 'cell-flag-red';
+    return `
+      <tr>
+        <td>${abClientCellHtml(r)}</td>
+        <td>${escapeHtml(r.avcOvc)}</td>
+        <td>${formatMoney(r.aussieBroadbandAmount)}</td>
+        <td>${hasMoney ? formatMoney(r.contractCost) : '--'}</td>
+        <td>${hasMoney ? formatMoney(r.contractSell) : '--'}</td>
+        <td><span class="${marginClass}">${hasMoney ? formatMoney(diff) : '--'}</span></td>
+        <td><span class="${marginClass}">${hasMoney ? `${r.marginPercent.toFixed(1)}%` : '--'}</span></td>
+      </tr>
+    `;
+  }
+
+  // Same "one period, explicit or the most recent real one" shape as
+  // loadFoxitReconcile() above. No per-domain dollar amount exists in
+  // EasyDMARC's own export at all -- this is a flat $10/domain cost-
+  // recognition + IT Glue coverage check, not a Cost/Sell margin
+  // comparison (clients aren't billed per-domain yet, by request Nov
+  // 2026), so there's no "close to a minute" warning needed here -- the
+  // IT Glue lookup is one cheap bulk call, same speed class as Foxit's.
+  async function loadEasyDmarcReconcile(period) {
+    hideOtherReconcileResults(easydmarcTableSectionEl);
+    easydmarcTableSectionEl.hidden = false;
+    easydmarcStatusEl.hidden = false;
+    easydmarcStatusEl.className = 'status loading';
+    easydmarcStatusEl.textContent = 'Checking...';
+    try {
+      const qs = period ? `?year=${encodeURIComponent(period.year)}&month=${encodeURIComponent(period.month)}` : '';
+      const data = await fetchJson(`/api/supplier-reconcile/easydmarc-reconcile${qs}`);
+      lastEasyDmarcReconcile = data;
+      renderEasyDmarcReconcile(data);
+      easydmarcStatusEl.hidden = true;
+      setReconcileDoneHeading(EASYDMARC_SUPPLIER_NAME, data.period ? periodLabel(data.period) : null);
+    } catch (err) {
+      easydmarcStatusEl.className = 'status error';
+      easydmarcStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  function renderEasyDmarcReconcile(data) {
+    if (!data.period) {
+      easydmarcNoteEl.textContent = `No "${EASYDMARC_SUPPLIER_NAME}" files found yet -- upload one above to see it reconciled here.`;
+      easydmarcFilesEl.innerHTML = '';
+      easydmarcTableBodyEl.innerHTML = '';
+      return;
+    }
+    const missingNote = data.missingCount
+      ? ` ${data.missingCount} domain${data.missingCount === 1 ? '' : 's'} not found in IT Glue, flagged below.`
+      : '';
+    const excludedNote = data.excludedNotBillable
+      ? ` ${data.excludedNotBillable} domain${data.excludedNotBillable === 1 ? '' : 's'} excluded as not billable.`
+      : '';
+    easydmarcNoteEl.innerHTML = `<strong>${escapeHtml(EASYDMARC_SUPPLIER_NAME)}</strong> -- each billable domain looked up in IT Glue for ${escapeHtml(data.period.monthKey || '')}, grouped by Client. Cost: $${escapeHtml(data.costPerDomain)}/domain, total ${formatMoney(data.totalCost)} across ${data.domainCount} domain${data.domainCount === 1 ? '' : 's'}.${missingNote}${excludedNote}`;
+    easydmarcFilesEl.innerHTML = filesListHtml(data.period.files);
+    const bodyRows = [...data.clients.map(easyDmarcClientRowHtml), easyDmarcMissingRowHtml(data.missing)].filter(Boolean);
+    easydmarcTableBodyEl.innerHTML = bodyRows.length
+      ? bodyRows.join('')
+      : `<tr><td colspan="3" class="status">No domains found in that file.</td></tr>`;
+  }
+
+  function easyDmarcClientRowHtml(c) {
+    const nameHtml = c.clientUrl
+      ? `<a href="${escapeHtml(c.clientUrl)}" target="_blank" rel="noopener">${escapeHtml(c.clientName)}</a>`
+      : escapeHtml(c.clientName);
+    return `
+      <tr>
+        <td>${nameHtml}</td>
+        <td>${c.domains.map(escapeHtml).join('<br>')}</td>
+        <td>${formatMoney(c.totalCost)}</td>
+      </tr>
+    `;
+  }
+
+  function easyDmarcMissingRowHtml(missing) {
+    if (!missing.length) return '';
+    const totalCost = missing.reduce((sum, m) => sum + m.cost, 0);
+    return `
+      <tr>
+        <td><span class="cell-flag-red" title="These domains aren't in IT Glue at all">Not found in IT Glue</span></td>
+        <td>${missing.map((m) => escapeHtml(m.domain)).join('<br>')}</td>
+        <td>${formatMoney(totalCost)}</td>
+      </tr>
+    `;
+  }
+
+  // "Year - Month", matching the Available Reconciliations table's own
+  // column header literally -- by request (it previously read "Month
+  // Year", disagreeing with the header above it).
+  function periodLabel(p) {
+    if (!p.monthKey) return 'Unknown period';
+    const [y, m] = p.monthKey.split('-');
+    return `${y} - ${MONTH_NAMES[Number(m) - 1]}`;
+  }
+
+  async function loadFiles(supplier) {
+    filesStatusEl.hidden = false;
+    filesStatusEl.className = 'status loading';
+    filesStatusEl.textContent = 'Loading...';
+    try {
+      const data = await fetchJson(`/api/supplier-reconcile/files?supplier=${encodeURIComponent(supplier)}`);
+      lastFilesSupplier = supplier;
+      lastFilesData = data;
+      renderFilesSection(data);
+      filesStatusEl.hidden = true;
+    } catch (err) {
+      filesStatusEl.className = 'status error';
+      filesStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  // Month-to-month churn markers -- by request (Nov 2026), Netsip only
+  // (any supplier whose files carry a `clientFolder`, i.e. filed one
+  // level deeper than Year -- see server.js's own collectFilesRecursively()):
+  // a red mark on a file whose client has NO file in the NEXT (more
+  // recent) real period -- they look to have dropped off; a green mark on
+  // a file whose client had NO file in the PREVIOUS (older) real period --
+  // new this month. Matched by client FOLDER name, never by filename
+  // (which varies month to month -- invoice numbers, occasional "(2)").
+  // `data.periods` is already newest-first; the "unknown period" bucket
+  // (no real monthKey) is excluded from the comparison entirely -- there's
+  // no real month to compare it against.
+  function buildClientChurnLookup(periods) {
+    const realPeriods = periods.filter((p) => p.monthKey);
+    const clientsByMonthKey = new Map();
+    for (const p of realPeriods) {
+      clientsByMonthKey.set(p.monthKey, new Set(p.files.map((f) => f.clientFolder).filter(Boolean)));
+    }
+    return function churnFor(period) {
+      if (!period.monthKey) return { nextClients: null, prevClients: null };
+      const i = realPeriods.indexOf(period);
+      const nextPeriod = i > 0 ? realPeriods[i - 1] : null; // more recent
+      const prevPeriod = i >= 0 && i < realPeriods.length - 1 ? realPeriods[i + 1] : null; // older
+      return {
+        nextClients: nextPeriod ? clientsByMonthKey.get(nextPeriod.monthKey) : null,
+        prevClients: prevPeriod ? clientsByMonthKey.get(prevPeriod.monthKey) : null,
+      };
+    };
+  }
+
+  function fileChurnMarkerHtml(f, nextClients, prevClients) {
+    if (!f.clientFolder) return '';
+    let marker = '';
+    if (nextClients && !nextClients.has(f.clientFolder)) {
+      marker += `<span class="cell-flag-red" title="No file for this client the following month">&#10007;</span>`;
+    }
+    if (prevClients && !prevClients.has(f.clientFolder)) {
+      marker += `<span class="cell-flag-green src-churn-new" title="No file for this client the previous month -- new">+</span>`;
+    }
+    return marker;
+  }
+
+  function renderFilesSection(data) {
+    if (data.periods.length === 0) {
+      filesTableBodyEl.innerHTML = `<tr><td colspan="4" class="status">No files found for "${escapeHtml(data.supplier)}" yet.</td></tr>`;
+      return;
+    }
+    const churnFor = buildClientChurnLookup(data.periods);
+    filesTableBodyEl.innerHTML = data.periods
+      .map((p) => {
+        const { nextClients, prevClients } = churnFor(p);
+        // A small marker-then-filename grid, not a flat <br>-joined list
+        // -- by request, so the churn icons get their own fixed-width
+        // column and filenames always start at the same x-position,
+        // whether or not a given row has a marker.
+        const fileRowsHtml = p.files
+          .map(
+            (f) =>
+              `<tr><td class="src-file-marker-cell">${fileChurnMarkerHtml(f, nextClients, prevClients)}</td><td><a class="src-file-link" href="${escapeHtml(f.webUrl)}" target="_blank" rel="noopener">${escapeHtml(f.name)}</a></td></tr>`
+          )
+          .join('');
+        const filesHtml = `<table class="src-file-list-table"><tbody>${fileRowsHtml}</tbody></table>`;
+        // Only a supplier with real reconciliation logic behind it gets
+        // this button, and only for a real (not "unknown") period -- see
+        // server.js's own GET /foxit-reconcile and
+        // GET /aussie-broadband-reconcile, which both need a year+month
+        // to look anything up by. Wrapped in a bare .date-form span so it
+        // picks up the real .button-link--small pill styling, which only
+        // applies inside one.
+        const reconcileBtn =
+          RECONCILERS[data.supplier] && p.monthKey
+            ? `<span class="date-form"><button type="button" class="button-link button-link--small src-reconcile-period-button" data-supplier="${escapeHtml(data.supplier)}" data-year="${escapeHtml(p.year)}" data-month="${escapeHtml(p.month)}" data-period-label="${escapeHtml(periodLabel(p))}">Reconcile</button></span>`
+            : '';
+        return `
+          <tr>
+            <td>${reconcileBtn}</td>
+            <td>${escapeHtml(periodLabel(p))}</td>
+            <td>${p.files.length}</td>
+            <td>${filesHtml}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    filesTableBodyEl.querySelectorAll('.src-reconcile-period-button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const reconciler = RECONCILERS[btn.dataset.supplier];
+        if (!reconciler) return;
+        setReconcileHeading(btn.dataset.supplier, btn.dataset.periodLabel);
+        reconciler.load({ year: btn.dataset.year, month: btn.dataset.month });
+        reconciler.tableSectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+  }
+
+  uploadButton.addEventListener('click', async () => {
+    uploadButton.disabled = true;
+    uploadStatusEl.hidden = false;
+    uploadStatusEl.className = 'status loading';
+    uploadStatusEl.textContent = 'Uploading...';
+    try {
+      const formData = new FormData();
+      formData.append('file', fileInput.files[0]);
+      formData.append('supplier', supplierInput.value.trim());
+      formData.append('year', yearInput.value.trim());
+      formData.append('month', monthInput.value.trim());
+      const uploadedSupplier = supplierInput.value.trim();
+      const data = await fetchJson('/api/supplier-reconcile/upload', 'POST', formData);
+      uploadStatusEl.className = 'status';
+      uploadStatusEl.textContent = `Uploaded "${data.filename}".`;
+      fileInput.value = '';
+      const reloads = [loadSuppliers(), loadSupplierStatus()];
+      if (uploadedSupplier === lastFilesSupplier) reloads.push(loadFiles(uploadedSupplier));
+      if (uploadLogShown) reloads.push(loadUploads());
+      if (RECONCILERS[uploadedSupplier]) reloads.push(RECONCILERS[uploadedSupplier].load());
+      await Promise.all(reloads);
+    } catch (err) {
+      uploadStatusEl.className = 'status error';
+      uploadStatusEl.textContent = `Error: ${err.message}`;
+    } finally {
+      updateUploadButton();
+    }
+  });
+
+  // AEST regardless of the viewer's own machine time zone, by request --
+  // this is operational data about this MSP's own filing, same convention
+  // every other operational timestamp on this dashboard follows (see
+  // packages/autotask-client's own toAest()). Australia/Brisbane (true
+  // AEST year-round, no daylight saving), same choice invoice-intake's own
+  // client.js already made for the same reason.
+  function formatAest(iso) {
+    if (!iso) return '';
+    try {
+      return new Intl.DateTimeFormat('en-AU', {
+        timeZone: 'Australia/Brisbane',
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(new Date(iso));
+    } catch {
+      return iso;
+    }
+  }
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  updateUploadButton();
+
+  if (lastSuppliers) {
+    renderSupplierOptions(lastSuppliers);
+  } else {
+    loadSuppliers();
+  }
+
+  // Deliberately NOT auto-loaded on mount -- a reconciliation check is a
+  // real Autotask round trip (several seconds for Foxit, close to a
+  // minute for Aussie Broadband's own account-wide scan), so firing it
+  // automatically every time this page is merely VISITED is wasted work
+  // most of the time. A cached result from earlier THIS session still
+  // shows immediately, same as every other section on this page.
+  if (lastSupplierStatus) {
+    renderSupplierStatusButtons(lastSupplierStatus);
+  } else {
+    loadSupplierStatus();
+  }
+
+  if (lastFoxitReconcile) {
+    foxitTableSectionEl.hidden = false;
+    renderFoxitReconcile(lastFoxitReconcile);
+  }
+
+  if (lastAussieBroadbandReconcile) {
+    abTableSectionEl.hidden = false;
+    renderAussieBroadbandReconcile(lastAussieBroadbandReconcile);
+  }
+
+  if (lastEasyDmarcReconcile) {
+    easydmarcTableSectionEl.hidden = false;
+    renderEasyDmarcReconcile(lastEasyDmarcReconcile);
+  }
+
+  if (lastFilesSupplier && lastFilesData) {
+    renderFilesSection(lastFilesData);
+  } else {
+    filesTableBodyEl.innerHTML = `<tr><td colspan="3" class="status">Click a supplier above to see its files.</td></tr>`;
+  }
+}
