@@ -55,7 +55,21 @@ function marginStatus(cost, sell) {
 function reconcileAussieBroadband(circuits, autotaskRows) {
   return circuits.map((circuit) => {
     const match = findCircuitMatch(circuit.avcOvc, autotaskRows);
-    const margin = match ? marginStatus(match.row.cost, match.row.price) : null;
+    // Cost is Aussie Broadband's own real charge for this circuit
+    // (circuit.amount, straight off the uploaded invoice) -- never
+    // Autotask's own recorded Cost field, by request (Nov 2026): "the
+    // cost... I'm interested in is the cost that the supplier is actually
+    // charging us, the Autotask cost can be excluded in all cases". Known
+    // regardless of whether a contract match was even found -- an
+    // UNMATCHED circuit still shows its real cost (and a fully negative
+    // Diff), surfacing exactly the "Aussie Broadband is billing for this
+    // circuit but there's no matching active Internet contract at all"
+    // case, on top of the existing "no match" flag. Sell stays
+    // Autotask's own configured client billing price, defaulting to 0
+    // when there's no contract line to read it from at all.
+    const cost = circuit.amount;
+    const sell = match ? match.row.price || 0 : 0;
+    const margin = marginStatus(cost, sell);
     return {
       avcOvc: circuit.avcOvc,
       clientNameFromCsv: circuit.clientNameFromCsv,
@@ -63,8 +77,8 @@ function reconcileAussieBroadband(circuits, autotaskRows) {
       contractName: match ? match.row.contractName : null,
       contractUrl: match ? match.row.contractUrl : null,
       aussieBroadbandAmount: circuit.amount,
-      contractCost: match ? match.row.cost : null,
-      contractSell: match ? match.row.price : null,
+      contractCost: cost,
+      contractSell: sell,
       marginPercent: margin ? margin.percent : null,
       marginGood: margin ? margin.good : null,
       needsUpdate: match ? match.needsUpdate : false,

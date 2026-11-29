@@ -240,7 +240,12 @@ router.get('/supplier-status', async (req, res) => {
       names.map(async (name) => {
         const periods = await listSupplierFiles(name);
         const latest = periods.find((p) => p.monthKey) || null; // periods is already newest-first, 'unknown' sorts last
-        return { name, latestMonthKey: latest ? latest.monthKey : null };
+        // The distinct file type(s) behind the latest period -- by
+        // request (Nov 2026), shown in grey next to the supplier's own
+        // button label ("yes there will be some PDFs later" -- not every
+        // supplier is CSV/XLSX only).
+        const fileTypes = latest ? [...new Set(latest.files.map((f) => extensionOf(f.name)).filter(Boolean))].sort() : [];
+        return { name, latestMonthKey: latest ? latest.monthKey : null, fileTypes };
       })
     );
     res.json({ suppliers });
@@ -321,7 +326,7 @@ router.get('/foxit-reconcile', async (req, res) => {
       csvRows.push(...parseFoxitFile(buffer));
     }
 
-    const { totals, changes } = foxitQuantityByCompanyId(csvRows);
+    const { totals, costs, changes } = foxitQuantityByCompanyId(csvRows);
 
     // Content is authoritative over the filename, by request (Nov 2026)
     // -- "use the column end_period as the Year & Month... and rename the
@@ -377,7 +382,6 @@ router.get('/foxit-reconcile', async (req, res) => {
           snapshot = company ? currentFoxitContractSnapshot(company.rows) : { units: 0, cost: 0, sell: 0 };
         }
         const hasContractLine = !!snapshot && snapshot.units > 0;
-        const margin = hasContractLine ? foxitMarginStatus(snapshot.cost, snapshot.sell) : null;
 
         let status;
         if (!autotaskCompanyName) status = 'unmatched';
@@ -385,14 +389,31 @@ router.get('/foxit-reconcile', async (req, res) => {
         else if (snapshot.units === pax8Quantity) status = 'match';
         else status = 'mismatch';
 
+        // Cost is Pax8's own real charge for this company (costs.get(),
+        // summed off the uploaded invoice itself) -- never Autotask's own
+        // recorded Cost field, by request (Nov 2026): "the cost... I'm
+        // interested in is the cost that the supplier is actually
+        // charging us, the Autotask cost can be excluded in all cases".
+        // Sell stays Autotask's own configured client billing price (only
+        // Autotask knows that), defaulting to 0 when there's no contract
+        // line at all to read it from -- same "show the known cost, still
+        // calculate the Diff against a $0 Sell" pattern just applied to
+        // Aussie Broadband. This surfaces exactly the case Autotask-only
+        // Cost used to hide entirely: a client Pax8 is billing for with NO
+        // Foxit contract line in Autotask at all shows up here as a full,
+        // unrecovered cost -- a real revenue gap, not a "--".
+        const cost = costs.get(companyId) || 0;
+        const sell = hasContractLine ? snapshot.sell : 0;
+        const margin = foxitMarginStatus(cost, sell);
+
         return {
           companyId,
           companyName: autotaskCompanyName || companyNameFromCsv,
           matchedToAutotask: !!autotaskCompanyName,
           pax8Quantity,
           contractQuantity: snapshot ? snapshot.units : null,
-          contractCost: hasContractLine ? snapshot.cost : null,
-          contractSell: hasContractLine ? snapshot.sell : null,
+          contractCost: cost,
+          contractSell: sell,
           marginPercent: margin ? margin.percent : null,
           marginGood: margin ? margin.good : null,
           status,

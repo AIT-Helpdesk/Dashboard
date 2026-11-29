@@ -5,18 +5,21 @@
 // plugin framework yet -- there's only one supplier implemented so far,
 // nothing to generalise from.
 
-// Sums every 'subscription' row's quantity per company_id -- that's this
-// company's current total Foxit seat count (see parse-foxit.js's own
-// comment for why 'prorate' rows are excluded from this total, and why
-// summing every 'subscription' row rather than taking just one is
-// correct even when a company has more than one active SKU). `prorate`
-// rows are kept separately, for display as context only -- never summed.
+// Sums every 'subscription' row's quantity AND cost per company_id --
+// quantity is this company's current total Foxit seat count, cost is what
+// Pax8 is actually charging for it (see parse-foxit.js's own comment for
+// why 'prorate' rows are excluded from both totals, and why summing every
+// 'subscription' row rather than taking just one is correct even when a
+// company has more than one active SKU). `prorate` rows are kept
+// separately, for display as context only -- never summed.
 function foxitQuantityByCompanyId(csvRows) {
   const totals = new Map(); // companyId -> quantity
+  const costs = new Map(); // companyId -> Pax8's own total cost
   const changes = new Map(); // companyId -> recent prorate change rows
   for (const r of csvRows) {
     if (r.type === 'subscription') {
       totals.set(r.companyId, (totals.get(r.companyId) || 0) + r.quantity);
+      costs.set(r.companyId, (costs.get(r.companyId) || 0) + r.costTotal);
     } else if (r.type === 'prorate') {
       if (!changes.has(r.companyId)) changes.set(r.companyId, []);
       changes.get(r.companyId).push({
@@ -27,7 +30,7 @@ function foxitQuantityByCompanyId(csvRows) {
       });
     }
   }
-  return { totals, changes };
+  return { totals, costs, changes };
 }
 
 // A contract's own Foxit line(s) for the month, reduced to one current

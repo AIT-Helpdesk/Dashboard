@@ -63,6 +63,7 @@ export function mount(container) {
       .src-supplier-status-red { background: color-mix(in srgb, #dc2626 18%, transparent) !important; color: #dc2626 !important; }
       .src-supplier-status-orange { background: color-mix(in srgb, #f59e0b 18%, transparent) !important; color: #f59e0b !important; }
       .src-supplier-status-green { background: color-mix(in srgb, #16a34a 18%, transparent) !important; color: #16a34a !important; }
+      .src-supplier-status-filetypes { color: var(--muted) !important; font-weight: 400; }
       /* The files a reconciliation ran against, listed BELOW its own
          description text -- by request -- rather than inline in the
          middle of the sentence. Same text size as the table content
@@ -82,6 +83,11 @@ export function mount(container) {
       .src-reconciliations-table .src-file-list-table { border-collapse: collapse; font-size: 0.78rem; }
       .src-reconciliations-table .src-file-list-table td { padding: 0 0.3rem 0 0; border: none; }
       .src-reconciliations-table .src-file-marker-cell { width: 1%; white-space: nowrap; }
+      /* One totals row right under the column headers, by request -- bold
+         + a border sets it apart as a summary, same weight the existing
+         Client Totals convention elsewhere on this dashboard already
+         uses, just positioned at the top instead of the bottom here. */
+      .src-totals-row { font-weight: 700; border-bottom: 2px solid var(--border); background: color-mix(in srgb, var(--fg) 8%, transparent) !important; }
     </style>
     <header class="page-header">
       <h1>Supplier Reconciliation</h1>
@@ -135,7 +141,6 @@ export function mount(container) {
             <tr class="shaded-row">
               <th>Client</th>
               <th>AVC/OVC</th>
-              <th>Aussie Broadband $</th>
               <th>Cost</th>
               <th>Sell</th>
               <th>Diff</th>
@@ -326,14 +331,18 @@ export function mount(container) {
   // Label format and colors both by request: "{Supplier} : {latest
   // available Period (Show Month Only)}" when there's real data, plain
   // "{Supplier}" (red) when there's none at all; green when the latest
-  // available period IS the current one, orange when it's older.
+  // available period IS the current one, orange when it's older. The
+  // file type(s) behind that latest period are appended in grey,
+  // bracketed, by request (Nov 2026) -- "xlsx, csv, pdf (yes there will
+  // be some PDFs later)".
   function supplierStatusButtonHtml(s) {
+    const fileTypesHtml = s.fileTypes && s.fileTypes.length ? ` <span class="src-supplier-status-filetypes">(${escapeHtml(s.fileTypes.join(', '))})</span>` : '';
     if (!s.latestMonthKey) {
       return `<button type="button" class="button-link button-link--small src-supplier-status-button src-supplier-status-red" data-supplier="${escapeHtml(s.name)}">${escapeHtml(s.name)}</button>`;
     }
     const [y, m] = s.latestMonthKey.split('-');
     const colorClass = s.latestMonthKey === currentMonthKeyAest() ? 'src-supplier-status-green' : 'src-supplier-status-orange';
-    return `<button type="button" class="button-link button-link--small src-supplier-status-button ${colorClass}" data-supplier="${escapeHtml(s.name)}" data-year="${escapeHtml(y)}" data-month="${escapeHtml(m)}">${escapeHtml(s.name)} : ${MONTH_NAMES[Number(m) - 1]}</button>`;
+    return `<button type="button" class="button-link button-link--small src-supplier-status-button ${colorClass}" data-supplier="${escapeHtml(s.name)}" data-year="${escapeHtml(y)}" data-month="${escapeHtml(m)}">${escapeHtml(s.name)} : ${MONTH_NAMES[Number(m) - 1]}${fileTypesHtml}</button>`;
   }
 
   function renderSupplierStatusButtons(suppliers) {
@@ -469,8 +478,33 @@ export function mount(container) {
     foxitNoteEl.innerHTML = `<strong>${escapeHtml(FOXIT_SUPPLIER_NAME)}</strong> -- vs. each client's own contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.`;
     foxitFilesEl.innerHTML = filesListHtml(data.period.files);
     foxitTableBodyEl.innerHTML = data.rows.length
-      ? data.rows.map(foxitRowHtml).join('')
+      ? foxitTotalsRowHtml(data.rows) + data.rows.map(foxitRowHtml).join('')
       : `<tr><td colspan="8" class="status">No client rows found in that file.</td></tr>`;
+  }
+
+  // One totals row, right under the column headers -- by request, sums
+  // of every count/money column plus an OVERALL Diff/% (computed from the
+  // summed Cost/Sell, not an average of each row's own %, so it stays
+  // mathematically consistent with the summed figures beside it).
+  function foxitTotalsRowHtml(rows) {
+    const totalPax8Qty = rows.reduce((s, r) => s + r.pax8Quantity, 0);
+    const totalContractQty = rows.reduce((s, r) => s + (r.contractQuantity || 0), 0);
+    const totalCost = rows.reduce((s, r) => s + (r.contractCost || 0), 0);
+    const totalSell = rows.reduce((s, r) => s + (r.contractSell || 0), 0);
+    const totalDiff = totalSell - totalCost;
+    const diffClass = totalDiff > 0 ? 'cell-flag-green' : totalDiff < 0 ? 'cell-flag-red' : '';
+    return `
+      <tr class="src-totals-row">
+        <td>Total</td>
+        <td>${totalPax8Qty}</td>
+        <td>${totalContractQty}</td>
+        <td>${formatMoney(totalCost)}</td>
+        <td>${formatMoney(totalSell)}</td>
+        <td><span class="${diffClass}">${formatMoney(totalDiff)}</span></td>
+        <td><span class="${diffClass}">${totalCost ? `${((totalDiff / totalCost) * 100).toFixed(1)}%` : '--'}</span></td>
+        <td></td>
+      </tr>
+    `;
   }
 
   // Quantity: red if the contract has FEWER seats than Pax8 is billing for
@@ -488,11 +522,7 @@ export function mount(container) {
   }
 
   function foxitRowHtml(r) {
-    const hasMoney = r.contractCost !== null && r.contractSell !== null;
-    const diff = hasMoney ? r.contractSell - r.contractCost : null;
-    // marginGood is null whenever hasMoney is false (see server.js) --
-    // this class is '' in that case too, so the '--' cells below never
-    // pick up a color.
+    const diff = r.contractSell - r.contractCost;
     const marginClass = r.marginGood === null ? '' : r.marginGood ? 'cell-flag-green' : 'cell-flag-red';
     const changesHtml = r.recentChanges.length
       ? r.recentChanges
@@ -504,10 +534,10 @@ export function mount(container) {
         <td>${escapeHtml(r.companyName)}</td>
         <td>${escapeHtml(r.pax8Quantity)}</td>
         <td>${foxitQtyCellHtml(r)}</td>
-        <td>${hasMoney ? formatMoney(r.contractCost) : '--'}</td>
-        <td>${hasMoney ? formatMoney(r.contractSell) : '--'}</td>
-        <td><span class="${marginClass}">${hasMoney ? formatMoney(diff) : '--'}</span></td>
-        <td><span class="${marginClass}">${hasMoney ? `${r.marginPercent.toFixed(1)}%` : '--'}</span></td>
+        <td>${formatMoney(r.contractCost)}</td>
+        <td>${formatMoney(r.contractSell)}</td>
+        <td><span class="${marginClass}">${formatMoney(diff)}</span></td>
+        <td><span class="${marginClass}">${r.marginPercent === null ? '--' : `${r.marginPercent.toFixed(1)}%`}</span></td>
         <td class="inline-subtext">${changesHtml}</td>
       </tr>
     `;
@@ -547,8 +577,26 @@ export function mount(container) {
     abNoteEl.innerHTML = `<strong>${escapeHtml(AUSSIE_BROADBAND_SUPPLIER_NAME)}</strong> -- matched by circuit (AVC/OVC) against every active Internet contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.${noCircuitNote}`;
     abFilesEl.innerHTML = filesListHtml(data.period.files);
     abTableBodyEl.innerHTML = data.rows.length
-      ? data.rows.map(abRowHtml).join('')
-      : `<tr><td colspan="7" class="status">No circuits found in that file.</td></tr>`;
+      ? abTotalsRowHtml(data.rows) + data.rows.map(abRowHtml).join('')
+      : `<tr><td colspan="6" class="status">No circuits found in that file.</td></tr>`;
+  }
+
+  // Same "one totals row under the headers" convention as Foxit's own.
+  function abTotalsRowHtml(rows) {
+    const totalCost = rows.reduce((s, r) => s + (r.contractCost || 0), 0);
+    const totalSell = rows.reduce((s, r) => s + (r.contractSell || 0), 0);
+    const totalDiff = totalSell - totalCost;
+    const diffClass = totalDiff > 0 ? 'cell-flag-green' : totalDiff < 0 ? 'cell-flag-red' : '';
+    return `
+      <tr class="src-totals-row">
+        <td>Total</td>
+        <td></td>
+        <td>${formatMoney(totalCost)}</td>
+        <td>${formatMoney(totalSell)}</td>
+        <td><span class="${diffClass}">${formatMoney(totalDiff)}</span></td>
+        <td><span class="${diffClass}">${totalCost ? `${((totalDiff / totalCost) * 100).toFixed(1)}%` : '--'}</span></td>
+      </tr>
+    `;
   }
 
   function abClientCellHtml(r) {
@@ -565,18 +613,16 @@ export function mount(container) {
   }
 
   function abRowHtml(r) {
-    const hasMoney = r.contractCost !== null && r.contractSell !== null;
-    const diff = hasMoney ? r.contractSell - r.contractCost : null;
+    const diff = r.contractSell - r.contractCost;
     const marginClass = r.marginGood === null ? '' : r.marginGood ? 'cell-flag-green' : 'cell-flag-red';
     return `
       <tr>
         <td>${abClientCellHtml(r)}</td>
         <td>${escapeHtml(r.avcOvc)}</td>
-        <td>${formatMoney(r.aussieBroadbandAmount)}</td>
-        <td>${hasMoney ? formatMoney(r.contractCost) : '--'}</td>
-        <td>${hasMoney ? formatMoney(r.contractSell) : '--'}</td>
-        <td><span class="${marginClass}">${hasMoney ? formatMoney(diff) : '--'}</span></td>
-        <td><span class="${marginClass}">${hasMoney ? `${r.marginPercent.toFixed(1)}%` : '--'}</span></td>
+        <td>${formatMoney(r.contractCost)}</td>
+        <td>${formatMoney(r.contractSell)}</td>
+        <td><span class="${marginClass}">${formatMoney(diff)}</span></td>
+        <td><span class="${marginClass}">${r.marginPercent === null ? '--' : `${r.marginPercent.toFixed(1)}%`}</span></td>
       </tr>
     `;
   }
@@ -624,8 +670,22 @@ export function mount(container) {
     easydmarcFilesEl.innerHTML = filesListHtml(data.period.files);
     const bodyRows = [...data.clients.map(easyDmarcClientRowHtml), easyDmarcMissingRowHtml(data.missing)].filter(Boolean);
     easydmarcTableBodyEl.innerHTML = bodyRows.length
-      ? bodyRows.join('')
+      ? easyDmarcTotalsRowHtml(data) + bodyRows.join('')
       : `<tr><td colspan="3" class="status">No domains found in that file.</td></tr>`;
+  }
+
+  // Same "one totals row under the headers" convention as Foxit/Aussie
+  // Broadband's own -- no Diff/% here, there's no Cost/Sell comparison
+  // for EasyDMARC to begin with (see reconcile-easydmarc.js's own
+  // comment), so this is just the domain count and summed cost.
+  function easyDmarcTotalsRowHtml(data) {
+    return `
+      <tr class="src-totals-row">
+        <td>Total</td>
+        <td>${data.domainCount} domain${data.domainCount === 1 ? '' : 's'}</td>
+        <td>${formatMoney(data.totalCost)}</td>
+      </tr>
+    `;
   }
 
   function easyDmarcClientRowHtml(c) {

@@ -35,6 +35,14 @@ function parseFoxitFile(buffer) {
       companyName: (r.company_name || '').trim(),
       type: (r.type || '').trim().toLowerCase(),
       quantity: Number(r.quantity) || 0,
+      // Pax8's own EXTENDED cost for this line (cost_total = cost/unit x
+      // quantity, confirmed live) -- what Pax8 is actually charging us for
+      // it, by request (Nov 2026): "the cost... I'm interested in is the
+      // cost that the supplier is actually charging us, the Autotask cost
+      // can be excluded in all cases". Summed per company in
+      // reconcile-foxit.js's own foxitQuantityByCompanyId(), same
+      // subscription-rows-only rule as quantity.
+      costTotal: Number(r.cost_total) || 0,
       sku: r.sku || null,
       description: r.description || null,
       startPeriod: r.start_period || null,
