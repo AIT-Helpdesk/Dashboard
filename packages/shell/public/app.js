@@ -1307,9 +1307,18 @@ function advanceRotation() {
   const nextId = list[(curIndex + 1) % list.length] ?? list[0];
   if (nextId === currentPageId()) {
     // Only one page (or the current one, if it dropped out of the list
-    // mid-rotation) to cycle through -- re-arm for the same duration
-    // rather than navigating (and there's nothing meaningful to preload
-    // either -- it's the page already showing).
+    // mid-rotation) to cycle through -- nothing to navigate to, but it
+    // should still refresh on its own timed cycle the way any other
+    // rotated-through page would, rather than just sitting on the same
+    // stale data forever. Same generic force-refetch hook preloadPage()
+    // uses for an off-screen page (click its own #refresh-button), just
+    // on the actually-visible one -- `[id="refresh-button"]` scoped to
+    // `content`, not the bare `#refresh-button` id-selector shorthand,
+    // for the same confirmed-the-hard-way reason preloadPage()'s own
+    // comment documents (an off-screen prewarmed container's own
+    // #refresh-button can coexist in the document at the same time).
+    const refreshButton = content.querySelector('[id="refresh-button"]');
+    if (refreshButton && !refreshButton.disabled) refreshButton.click();
     scheduleNextRotation();
     return;
   }
