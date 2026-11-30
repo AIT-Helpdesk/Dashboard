@@ -49,24 +49,36 @@ function isAckIgnored(name) {
 const API_USER_LICENSE_TYPE = 7;
 
 // Who's actually eligible to see (and so expected to acknowledge) a given
-// announcement, for the "hasn't acknowledged yet" list below -- an
-// announcement with no team targets is shown to literally everyone, so
-// every active, non-API-user Autotask resource counts as eligible; one
-// targeted at specific team(s) narrows that down via the same real
-// ResourceRoleDepartments membership GET /active already uses.
-async function fetchEligibleUsers(client, targets) {
-  const resources = await listAll(client.resources, [{ op: 'eq', field: 'isActive', value: true }]);
+// announcement -- an announcement with no team targets is shown to
+// literally everyone, so every active, non-API-user Autotask resource
+// counts as eligible; one targeted at specific team(s) narrows that down
+// via the same real ResourceRoleDepartments membership GET /active already
+// uses. Split into a one-per-request fetch (fetchAllPeopleAndMembership)
+// plus a pure in-memory filter (eligibleUsersFor) so GET / below -- which
+// needs this for every ack-required row in the list, not just one -- does
+// it once and filters per-row, instead of re-hitting Autotask per row.
+async function fetchAllPeopleAndMembership(client) {
+  const [resources, membership] = await Promise.all([
+    listAll(client.resources, [{ op: 'eq', field: 'isActive', value: true }]),
+    fetchServiceDeskAndProfessionalServicesMembership(client),
+  ]);
   const people = resources
     .filter((r) => r.licenseType !== API_USER_LICENSE_TYPE)
     .map((r) => ({ id: r.id, email: r.email || null, name: [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || r.email || `Resource #${r.id}` }));
+  return { people, membership };
+}
+function eligibleUsersFor(targets, people, membership) {
   if (!targets || targets.length === 0) return people;
-  const membership = await fetchServiceDeskAndProfessionalServicesMembership(client);
   const eligibleIds = new Set();
   for (const t of targets) {
     const set = membership[t.value];
     if (set) for (const resourceId of set) eligibleIds.add(resourceId);
   }
   return people.filter((p) => eligibleIds.has(p.id));
+}
+async function fetchEligibleUsers(client, targets) {
+  const { people, membership } = await fetchAllPeopleAndMembership(client);
+  return eligibleUsersFor(targets, people, membership);
 }
 
 function actorFrom(req) {
@@ -230,9 +242,60 @@ router.post('/:id/acknowledge', (req, res) => {
 // flags now, not a single page-wide `editable` -- the server re-checks on
 // every write regardless of what the client shows/hides, same
 // product-mappings convention.
-router.get('/', (req, res) => {
+//
+// Also resolves notAckCount/notAckNames for every ack-required row, by
+// request ("a column after the buttons for No Ack, showing the number who
+// have Not acknowledged, with a hover to list them") -- same real eligible-
+// minus-acknowledged logic as GET /:id/acknowledgements' own
+// notAcknowledged, just computed for every row in this list at once (one
+// Autotask resources+membership fetch via fetchAllPeopleAndMembership,
+// shared across rows, not one per row). A failure fetching that (e.g. an
+// Autotask hiccup) doesn't block the list itself -- it degrades those two
+// fields to null/an error string, same as the single-announcement route.
+router.get('/', async (req, res) => {
   const includeRetired = req.query.includeRetired === '1' || req.query.includeRetired === 'true';
-  res.json({ announcements: listAnnouncements({ includeRetired }).map((row) => toApiAnnouncement(row, req)) });
+  let rows;
+  try {
+    rows = listAnnouncements({ includeRetired });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+  let people = null;
+  let membership = null;
+  let ackLookupError = null;
+  if (rows.some((r) => r.ack_required)) {
+    try {
+      const client = await getClient();
+      ({ people, membership } = await fetchAllPeopleAndMembership(client));
+    } catch (err) {
+      ackLookupError = err.message;
+    }
+  }
+  const announcements = rows.map((row) => {
+    const api = toApiAnnouncement(row, req);
+    if (!row.ack_required) {
+      api.notAckCount = null;
+      api.notAckNames = null;
+      return api;
+    }
+    if (!people) {
+      api.notAckCount = null;
+      api.notAckNames = null;
+      api.notAckError = ackLookupError;
+      return api;
+    }
+    const targets = JSON.parse(row.targets_json || '[]');
+    const eligible = eligibleUsersFor(targets, people, membership);
+    const ackedEmails = new Set(listAcknowledgements(row.id).map((a) => a.email));
+    const notAcked = eligible
+      .filter((u) => u.email && !ackedEmails.has(u.email) && !isAckIgnored(u.name))
+      .map((u) => u.name || u.email)
+      .sort((a, b) => a.localeCompare(b));
+    api.notAckCount = notAcked.length;
+    api.notAckNames = notAcked;
+    return api;
+  });
+  res.json({ announcements });
 });
 
 // By request: any signed-in user may add an announcement, not just the

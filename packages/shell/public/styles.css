@@ -12672,6 +12672,34 @@ tr.accrued-time-yellow-row th {
   margin-left: 0.5rem;
   color: #dc2626;
 }
+/* "No Ack" column (admin list) -- count of who hasn't acknowledged yet,
+   hover (native title=, see check-client/client.js's own contractMatches
+   tooltip for the same convention) lists them by name. Same #dc2626 as
+   .ann-severity-critical/.ann-actions-cell .ann-delete-button above, but
+   only once the count is actually > 0 -- "everyone's acked" (0) stays
+   plain text. */
+.ann-no-ack-cell {
+  text-align: center;
+}
+.ann-no-ack-cell--pending {
+  color: #dc2626;
+  font-weight: 600;
+  cursor: help;
+}
+/* By request -- the admin list shouldn't stretch to the full page width
+   the way a plain `table` does dashboard-wide (table { width: 100% } in
+   this file); with the extra No Ack column that default layout was also
+   spreading the gap between it and the actions column it needs to sit
+   right next to. Same "wrap shrinks to the table's own content" pattern
+   as .chk-m365-group/.al-table-wrap elsewhere in this file. */
+#ann-table-wrap {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.ann-table {
+  width: auto;
+}
 .ann-team-label {
   display: block;
   margin: 0.15rem 0;

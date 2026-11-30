@@ -56,6 +56,28 @@ function dataUrlByteLength(dataUrl) {
   }
 }
 
+// notAckCount/notAckNames come from the server (GET /api/announcements),
+// already resolved against real Autotask eligibility -- this just renders
+// what it's given. null means the server couldn't resolve it this time
+// (e.g. an Autotask hiccup); 0 is a real, confirmed "everyone's acked".
+function noAckCellHtml(a) {
+  if (a.notAckCount === null) {
+    return `<td class="ann-no-ack-cell">${a.notAckError ? '<span class="status error">Error</span>' : '…'}</td>`;
+  }
+  const title = a.notAckNames && a.notAckNames.length ? ` title="${escapeHtml(a.notAckNames.join('\n'))}"` : '';
+  const pendingClass = a.notAckCount > 0 ? ' ann-no-ack-cell--pending' : '';
+  return `<td class="ann-no-ack-cell${pendingClass}"${title}>${a.notAckCount}</td>`;
+}
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function targetsLabel(targets) {
   if (!targets || targets.length === 0) return 'Everyone';
   return targets
@@ -147,6 +169,13 @@ export function mount(container) {
       return;
     }
     const anyActionable = announcements.some((a) => a.canManage || a.canDelete || a.ackRequired);
+    // "No Ack" column -- by request, a count of who hasn't acknowledged yet
+    // (hover lists them by name), right after the action buttons. Only
+    // ack-required announcements carry notAckCount/notAckNames at all (see
+    // server.js's GET / ), so the whole column is hidden when nothing in
+    // the current view requires acknowledgement, same convention as
+    // anyActionable above.
+    const anyAckRequired = announcements.some((a) => a.ackRequired);
     const table = document.createElement('table');
     table.className = 'ann-table';
     table.innerHTML = `
@@ -159,6 +188,7 @@ export function mount(container) {
           <th>Targets</th>
           <th>Status</th>
           ${anyActionable ? '<th></th>' : ''}
+          ${anyAckRequired ? '<th class="ann-no-ack-cell">No Ack</th>' : ''}
         </tr>
       </thead>
       <tbody></tbody>
@@ -178,6 +208,7 @@ export function mount(container) {
           : anyActionable
           ? '<td></td>'
           : '';
+        const noAckCell = anyAckRequired ? (a.ackRequired ? noAckCellHtml(a) : '<td></td>') : '';
         return `
           <tr>
             <td>${escapeHtml(a.title)}</td>
@@ -187,6 +218,7 @@ export function mount(container) {
             <td>${escapeHtml(targetsLabel(a.targets))}</td>
             <td>${retired ? 'Archived' : 'Active'}</td>
             ${actionsCell}
+            ${noAckCell}
           </tr>
         `;
       })
@@ -509,14 +541,5 @@ export function mount(container) {
     if (res.status !== 204) data = await res.json().catch(() => null);
     if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
     return data;
-  }
-
-  function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
   }
 }
