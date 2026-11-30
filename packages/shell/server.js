@@ -16,6 +16,7 @@ const stretyAutomationClient = require('@dashboard/strety-autotask-sync/client.j
 const { registerAuthRoutes, requireAuth } = require('./auth');
 const { canShowReadmeInHelp } = require('./show-readme-permissions.js');
 const { listFavoritePageIds, addFavorite, removeFavorite } = require('./favorites-db.js');
+const { recordEvent: recordActivityEvent } = require('./activity-log-db.js');
 // Requiring this has the side effect of creating/reseeding the
 // udf_system_matches table (see that file's own comment) -- no routes of
 // its own yet, just makes sure it exists and stays in sync with its own
@@ -607,6 +608,37 @@ app.post('/api/favorites/:pageId', (req, res) => {
 app.delete('/api/favorites/:pageId', (req, res) => {
   removeFavorite(req.session.user.email, req.params.pageId);
   res.status(204).end();
+});
+
+// Staff activity tracking -- by request (Nov 2026). Open to every signed-in
+// user (anyone needs to be able to log their OWN navigation/actions), never
+// gated by a page's own restrictedTo -- deliberately registered here
+// alongside /api/favorites rather than inside packages/activity-log's own
+// server.js, whose restrictedTo: [] (admin-only) would otherwise block a
+// non-admin from ever reaching it. The identity recorded is always THIS
+// session's own (req.session.user), never anything the client claims --
+// same "never trust client-submitted identity" rule every other write
+// route on this dashboard already follows. Fire-and-forget from the
+// client's own point of view (app.js never awaits this before continuing
+// navigation) -- a failure here must never block or visibly disrupt
+// normal use of the dashboard.
+app.post('/api/activity-log/track', express.json(), (req, res) => {
+  const { eventType, pageId, visitId, details } = req.body || {};
+  if (!eventType) return res.status(400).json({ error: 'eventType is required.' });
+  try {
+    recordActivityEvent({
+      email: req.session.user.email,
+      name: req.session.user.name,
+      eventType: String(eventType).slice(0, 100),
+      pageId: pageId ? String(pageId).slice(0, 200) : null,
+      visitId: visitId ? String(visitId).slice(0, 100) : null,
+      details: details ? String(details).slice(0, 2000) : null,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Activity log: failed to record event:', err.message);
+    res.status(500).json({ error: 'Could not record this event.' });
+  }
 });
 
 // Dashboard-wide Help button (bottom-right "?", every page --

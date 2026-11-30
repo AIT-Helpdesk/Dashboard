@@ -6,10 +6,72 @@ import { pages as registeredPages } from './pages-registry.js';
 // Microsoft sign-in instead of surfacing as a confusing "Error: Not signed
 // in." inside whatever page happened to be open.
 const nativeFetch = window.fetch.bind(window);
+
+// Staff activity tracking -- by request (Nov 2026): for every real page
+// visit, when it was opened, whether and when its own data actually
+// loaded, and when it was left. "I only wanted to know if they loaded the
+// page data. Some pages don't immediately load the data" -- a page_view
+// with no matching page_data_loaded IS that case, so detection has to be
+// generic (watching fetch calls here) rather than each page's own code
+// opting in. One visitId ties the three events together (packages/
+// shell/activity-log-db.js's own listVisits() pivots them back into one
+// row). Login events are recorded server-side (auth.js), never from here.
+let currentVisitId = null;
+// Named distinctly from the existing currentPageId() function further
+// down this file (reads the URL hash) -- this is a plain stored value,
+// the page this visit's own data-load detection applies to, not an
+// accessor.
+let activeVisitPageId = null;
+let currentVisitDataLoaded = false;
+
+// Deliberately uses nativeFetch, not the patched window.fetch below -- a
+// background tracking call must never redirect the whole page to login
+// just because a session happened to lapse; it should just silently fail,
+// same as any other best-effort telemetry. Never awaited by a caller.
+function trackActivity(eventType, pageId, visitId) {
+  nativeFetch('/api/activity-log/track', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ eventType, pageId, visitId }),
+  }).catch(() => {
+    // Best-effort only -- a dropped tracking call is never worth
+    // surfacing to whoever's using the dashboard right now.
+  });
+}
+
+// A tab/window closing is the one navigation loadPage() below never sees
+// -- sendBeacon (not fetch) is what actually survives unload. pagehide,
+// not beforeunload/unload -- the modern, bfcache-safe event for "the
+// page is going away right now".
+window.addEventListener('pagehide', () => {
+  if (!currentVisitId) return;
+  try {
+    navigator.sendBeacon(
+      '/api/activity-log/track',
+      new Blob([JSON.stringify({ eventType: 'page_leave', pageId: activeVisitPageId, visitId: currentVisitId })], {
+        type: 'application/json',
+      })
+    );
+  } catch {
+    // Best-effort, same reasoning as trackActivity() above.
+  }
+});
+
 window.fetch = async (...args) => {
   const res = await nativeFetch(...args);
   if (res.status === 401) {
     window.location.href = '/auth/login';
+  } else if (res.ok && currentVisitId && !currentVisitDataLoaded) {
+    // The FIRST successful call to the CURRENT page's own API namespace
+    // since it was opened counts as "its data loaded" -- every page's
+    // own routes are mounted at /api/<pageId>/* (registry.js's
+    // mountPageRouter()), so this is reliable across every page with no
+    // page-specific wiring.
+    const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+    if (activeVisitPageId && url.startsWith(`/api/${activeVisitPageId}/`)) {
+      currentVisitDataLoaded = true;
+      trackActivity('page_data_loaded', activeVisitPageId, currentVisitId);
+    }
   }
   return res;
 };
@@ -2461,6 +2523,14 @@ async function loadPage(id) {
     content.innerHTML = '<p class="status">No dashboard pages configured.</p>';
     return;
   }
+  // Captured BEFORE the rotation-bookkeeping block below consumes/resets
+  // rotationNavInProgress -- staff activity tracking (by request, Nov
+  // 2026) only logs a page view for a navigation a person actually drove
+  // (a sidebar click, browser back/forward, a typed/followed hash), never
+  // one the Rotate engine advanced to on its own -- an auto-rotating
+  // kiosk/wall display isn't a staff member using that page, and counting
+  // it as if it were would misrepresent real engagement.
+  const isAutomatedRotationNav = rotationActive && rotationNavInProgress;
   // Rotation engine bookkeeping -- this is the ONE place every navigation
   // (a sidebar click, browser back/forward, a hashchange fired from
   // anywhere, and the engine's own advanceRotation()/startRotation())
@@ -2477,6 +2547,17 @@ async function loadPage(id) {
     }
   }
   renderNav(page.id);
+  // Close out whatever visit was open -- regardless of how THIS new
+  // navigation arrived, a previous visit only exists here if its own
+  // page_view was real (never set for an automated rotation arrival
+  // below), so leaving it is real information either way.
+  if (currentVisitId) trackActivity('page_leave', activeVisitPageId, currentVisitId);
+  activeVisitPageId = page.id;
+  currentVisitDataLoaded = false;
+  // Never opens a new visit for an automated rotation arrival -- see
+  // isAutomatedRotationNav's own comment above.
+  currentVisitId = isAutomatedRotationNav ? null : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (currentVisitId) trackActivity('page_view', activeVisitPageId, currentVisitId);
   // Re-armed for THIS page's own duration, not the one just left -- always
   // after the rotationActive check/renderNav above, never before, so a
   // stopRotation() call just above (the "hijacked" branch) is correctly

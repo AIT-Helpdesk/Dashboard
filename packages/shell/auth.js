@@ -6,6 +6,7 @@ const os = require('os');
 const session = require('express-session');
 const { ConfidentialClientApplication } = require('@azure/msal-node');
 const { isDashboardAdmin } = require('./registry.js');
+const { recordEvent: recordActivityEvent } = require('./activity-log-db.js');
 
 const {
   AUTH_CLIENT_ID,
@@ -148,6 +149,16 @@ function registerAuthRoutes(app) {
       }
 
       req.session.user = { name: tokenResponse.account.name, email: tokenResponse.account.username };
+      // A fresh real sign-in (the express-session cookie was empty or
+      // expired before this callback) -- by request (Nov 2026), staff
+      // activity tracking's own "login" event. Recorded here, not from a
+      // client-side call, so it's captured even if app.js's own JS hasn't
+      // loaded yet, and can never be spoofed by anything the browser sends.
+      try {
+        recordActivityEvent({ email, name: tokenResponse.account.name, eventType: 'login' });
+      } catch (err) {
+        console.error('Activity log: failed to record login event:', err.message);
+      }
       // homeAccountId, not the token itself -- MSAL's own token cache (see
       // getGraphTokenForSession below) already holds the real access/refresh
       // tokens, keyed by account; the session only needs to remember WHICH

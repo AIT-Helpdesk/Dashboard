@@ -981,7 +981,6 @@ export function mount(container) {
       formData.append('supplier', supplierInput.value.trim());
       formData.append('year', yearInput.value.trim());
       formData.append('month', monthInput.value.trim());
-      const uploadedSupplier = supplierInput.value.trim();
       const data = await fetchJson('/api/supplier-reconcile/upload', 'POST', formData);
       uploadStatusEl.className = 'status';
       uploadStatusEl.textContent = `Uploaded "${data.filename}".`;
