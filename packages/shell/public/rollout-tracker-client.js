@@ -108,6 +108,12 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
   // isManager -- someone can be a Tracker Manager without being allowed
   // to delete a row/column, and vice versa.
   let canDelete = false;
+  // The full (unfiltered) payload from the last successful loadGrid(), by
+  // request ("add an export function to the Tracker pages") -- exportGridCsv()
+  // below re-runs applyLocalFilters() over this so the export always matches
+  // whatever's currently on screen (Show All state and any active row/column
+  // filters included), without a second round trip just to export.
+  let lastGridData = null;
 
   return function mount(container) {
     container.innerHTML = `
@@ -127,6 +133,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
           <button type="button" id="hide-complete-button" class="button-link button-link--small" hidden>Tracking Complete</button>
           <button type="button" id="uncomplete-button" class="button-link button-link--small" hidden>Un-Complete This</button>
           <button type="button" id="delete-tracker-button" class="button-link button-link--small rt-delete-button" hidden>Delete Tracker</button>
+          <button type="button" id="export-csv-button" class="button-link button-link--small">Export CSV</button>
           <button type="button" id="refresh-button" class="button-link button-link--small refresh-button--emphasis">Refresh</button>
         </div>
       </header>
@@ -223,6 +230,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
     const hideCompleteButton = container.querySelector('#hide-complete-button');
     const uncompleteButton = container.querySelector('#uncomplete-button');
     const deleteTrackerButton = container.querySelector('#delete-tracker-button');
+    const exportCsvButton = container.querySelector('#export-csv-button');
     const addRowForm = container.querySelector('#add-row-form');
     const bulkAddRowsForm = container.querySelector('#bulk-add-rows-form');
     const addColumnForm = container.querySelector('#add-column-form');
@@ -237,6 +245,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
     const notesEditable = container.querySelector('#notes-editable');
 
     refreshButton.addEventListener('click', () => loadGrid());
+    exportCsvButton.addEventListener('click', () => exportGridCsv());
     showAllToggle.addEventListener('change', () => {
       showAll = showAllToggle.checked;
       loadGrid();
@@ -670,6 +679,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
         const res = await fetch(`${apiBase}/${showAll ? '?all=true' : ''}`);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        lastGridData = data;
         // Set BEFORE renderGrid(data) -- it calls renderTbodyRows()
         // internally, which reads the `canDelete` closure variable (not
         // `data` directly, unlike the header template's own `data.isManager`/
@@ -1174,6 +1184,53 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
           ? ' -- derived from its own sub-rows; click its own Show Detail button to edit.'
           : '';
       return `<td class="rt-cell rt-cell--${cell.status}${editable ? ' rt-cell--editable' : ''}" data-kind="cell" data-row-id="${row.id}" data-column-id="${col.id}" data-status="${cell.status}" data-reason="${escapeHtml(cell.reason || '')}" data-note="${escapeHtml(note)}" data-label="${escapeHtml(col.label)}" data-row-name="${escapeHtml(row.name)}">${STATUS_SYMBOLS[cell.status]}</td>`;
+    }
+
+    // The plain-text equivalent of masterCellHtml above, for CSV export --
+    // same three branches (text row, text column, status column/rollup),
+    // just rendered as a value instead of a <td>. A status cell includes its
+    // own comment in parentheses when one was set (na/cancelled/issue/note
+    // all carry one) rather than silently dropping it, matching what the
+    // cell's own hover tooltip already shows (see buildTooltipHtml below).
+    function masterCellExportValue(row, col) {
+      const cell = row.cells[col.id] || { status: 'not_done', reason: null };
+      if (row.isTextRow) return col.kind === 'compound' ? '' : cell.reason || '';
+      if (col.kind === 'simple' && col.cellType === 'text') return cell.reason || '';
+      const label = STATUS_LABELS[cell.status] || cell.status;
+      return cell.reason ? `${label} (${cell.reason})` : label;
+    }
+
+    // "Export CSV", by request -- exports exactly what's currently on
+    // screen in the master grid: Show All state and any active row/column
+    // filters included (re-runs applyLocalFilters() over the last loaded
+    // payload rather than re-fetching), not the full underlying dataset
+    // regardless of what's filtered out. Same csvField()/Blob-download
+    // convention as every other CSV export on this dashboard (e.g. Client
+    // Contacts' own downloadCsv()) -- comma/quote/newline-safe quoting,
+    // `\r\n` rows, a real browser download via a throwaway object URL.
+    // Compound columns/rows only ever show their own rolled-up status here
+    // (same as the master grid itself) -- their own stage/sub-row detail
+    // isn't exported; open that tracker's Show Detail sheet for that level.
+    function exportGridCsv() {
+      if (!lastGridData) return;
+      const { columns, rows } = lastGridData;
+      const visibleRows = applyLocalFilters(rows, columns);
+      if (visibleRows.length === 0) {
+        alert('Nothing to export -- no rows match the current filters.');
+        return;
+      }
+      const lines = [[rowNoun, ...columns.map((c) => c.label)].map(csvField).join(',')];
+      for (const row of visibleRows) {
+        lines.push([row.name, ...columns.map((col) => masterCellExportValue(row, col))].map(csvField).join(','));
+      }
+      const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const today = new Date().toISOString().slice(0, 10);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${id}-${today}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
 
     // One "Show/Hide <label> Detail" toggle per compound column AND per
@@ -2635,4 +2692,11 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// Same comma/quote/newline-safe CSV quoting convention as every other CSV
+// export on this dashboard (e.g. Client Contacts' own client.js).
+function csvField(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }

@@ -2874,6 +2874,13 @@ h1 {
 .contract-checks-table {
   table-layout: auto;
 }
+/* Client Name's own "Open in Autotask / Open in IT Glue" link (each
+   .resource-group-header above the table), by request -- no underline,
+   same convention .client-summary-name-link already uses for the same
+   kind of link elsewhere. */
+.cc-client-name-link {
+  text-decoration: none;
+}
 /* Contract..Others columns (header label + its new select-all checkbox,
    and every row's own toggle checkbox below it), by request -- centered
    rather than left-aligned, same column both the label/checkbox pair and

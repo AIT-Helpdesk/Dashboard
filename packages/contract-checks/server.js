@@ -4,15 +4,18 @@ const {
   matchesWildcard,
   aestDayBoundsIso,
   getTicketUrl,
+  getCompanyUrl,
   getClient,
   fetchByFieldIn,
   getPicklistLabels,
   resolveCompanyName,
+  resolveSingleCompany,
   mapWithConcurrency,
   listAll,
   last12MonthKeys,
   monthKeysWindow,
 } = require('@dashboard/autotask-client');
+const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
 const {
   TOGGLE_FIELDS,
   setToggle,
@@ -479,6 +482,63 @@ function buildResponse(items, { filterTerm, statusTerm, productTerm, includeRene
   return { totalCount: matched.length, statusCounts, byClient };
 }
 
+// Each client group's own "Open in Autotask / Open in IT Glue" choice on
+// its header, by request -- same real resolveOrganizationUrlByName()/
+// getCompanyUrl() pattern Client Summary and Client Activity already use
+// for their own single-client header, just resolved for every distinct
+// client group on this page instead of one already-known company. Unlike
+// those two pages, there's no already-resolved Autotask company here to
+// start from -- clientName/customerId both come from Ingram, not
+// Autotask -- so the Autotask side also has to be resolved by name, via
+// resolveSingleCompany()'s existing exact-companyName-match path (the
+// same helper the interactive client-picker elsewhere on this dashboard
+// uses, just treating anything other than a single unambiguous match as
+// "couldn't resolve" rather than surfacing a picker). Best-effort and
+// non-fatal either way: a name that doesn't match exactly in Autotask
+// and/or IT Glue just leaves that client's name as plain text/a single
+// link -- see companyLink()'s equivalent in client-summary/client.js for
+// the same "only becomes a choice when there's a real second option"
+// rule client.js here follows too. Cached per clientName -- Ingram's own
+// customer name for a given client essentially never changes, and this
+// page's own data refresh/"Check for more Orders" flow can re-request
+// the same client group often.
+const CLIENT_LINK_CACHE_TTL_MS = 60 * 60 * 1000;
+const clientLinkCache = new Map(); // clientName -> { data: { companyUrl, itGlueOrgUrl }, expiresAt }
+
+async function resolveClientLinks(client, clientName) {
+  if (!clientName) return { companyUrl: null, itGlueOrgUrl: null };
+  const cached = clientLinkCache.get(clientName);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
+  const [companyUrl, itGlueOrgUrl] = await Promise.all([
+    resolveSingleCompany(client, clientName)
+      .then((result) => (result.status === 'ok' ? getCompanyUrl(result.company.id) : null))
+      .catch((err) => {
+        console.error(`Contract Checks: Autotask company lookup failed for "${clientName}":`, err.message);
+        return null;
+      }),
+    resolveOrganizationUrlByName(clientName).catch((err) => {
+      console.error(`Contract Checks: IT Glue organization lookup failed for "${clientName}":`, err.message);
+      return null;
+    }),
+  ]);
+  const data = { companyUrl, itGlueOrgUrl };
+  clientLinkCache.set(clientName, { data, expiresAt: Date.now() + CLIENT_LINK_CACHE_TTL_MS });
+  return data;
+}
+
+// Mutates each group in `byClient` with its own companyUrl/itGlueOrgUrl --
+// concurrency-limited the same conservative way every other per-item
+// Autotask lookup on this dashboard is (mapWithConcurrency), since this is
+// one more real lookup per DISTINCT client on the page, on top of whatever
+// else a page load already does.
+async function attachClientLinks(client, byClient) {
+  await mapWithConcurrency(byClient, 3, async (group) => {
+    const links = await resolveClientLinks(client, group.clientName);
+    group.companyUrl = links.companyUrl;
+    group.itGlueOrgUrl = links.itGlueOrgUrl;
+  });
+}
+
 // Client/status/title for the ticket-number hover tooltip, by request --
 // none of this is fetched anywhere else on this page (getTicketUrl() above
 // just builds a URL from the known ticketAutotaskId, no ticket record
@@ -752,8 +812,12 @@ router.get('/', async (req, res) => {
     // attachTicketDetails()'s own comment for why this runs after
     // filtering, not before. Run together, not sequentially -- they hit
     // Autotask independently and don't depend on each other's results.
+    // attachClientLinks() runs alongside them too -- it's scoped to
+    // byClient's own groups, not the flattened orders, but is just as
+    // independent of the other two.
+    const client = await getClient();
     const visibleOrders = byClient.flatMap((g) => g.orders);
-    await Promise.all([attachTicketDetails(visibleOrders), attachRewstStageDoneFlags(visibleOrders)]);
+    await Promise.all([attachTicketDetails(visibleOrders), attachRewstStageDoneFlags(visibleOrders), attachClientLinks(client, byClient)]);
 
     res.json({
       asOf: new Date().toISOString(),

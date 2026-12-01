@@ -357,6 +357,45 @@ export function mount(container) {
     }
   }
 
+  // Client Name's own "Open in Autotask / Open in IT Glue" choice, by
+  // request -- same window.showNavContextMenu()-based pattern Client
+  // Summary/Client Activity already use for their own single-client
+  // header (see client-summary/client.js's own companyLink()/
+  // wireNameMenu() for the fuller writeup), just for every client
+  // group's own header here instead of one page-wide header. Only ever
+  // becomes a real choice when BOTH urls resolved (server.js's own
+  // attachClientLinks() -- neither is guaranteed here, since unlike
+  // those two pages there's no already-known Autotask company to start
+  // from, just Ingram's own clientName); a single resolved url renders
+  // as a plain direct link instead, and plain text when neither
+  // resolved -- same "only a choice when there's a real second option"
+  // rule those two pages already follow.
+  function clientNameLinkHtml(client) {
+    const label = escapeHtml(client.clientName || '(unknown)');
+    if (!client.companyUrl && !client.itGlueOrgUrl) return label;
+    if (client.companyUrl && client.itGlueOrgUrl) {
+      return `<a class="cc-client-name-link" href="${escapeHtml(client.companyUrl)}" data-name-menu="1">${label}</a>`;
+    }
+    const url = client.companyUrl || client.itGlueOrgUrl;
+    return `<a class="cc-client-name-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+  }
+
+  // Wires the Client Name's own menu, when clientNameLinkHtml() above
+  // actually rendered the data-name-menu variant -- a no-op otherwise
+  // (plain link, or plain text, needs no extra click handling beyond
+  // the anchor's own default/none).
+  function wireClientNameMenu(header, client) {
+    const nameLink = header.querySelector('a[data-name-menu]');
+    if (!nameLink) return;
+    nameLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.showNavContextMenu(e.clientX, e.clientY, [
+        { label: 'Open in Autotask', onClick: () => window.open(client.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+        { label: 'Open in IT Glue', onClick: () => window.open(client.itGlueOrgUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      ]);
+    });
+  }
+
   function render(data) {
     statusEl.hidden = true;
 
@@ -398,7 +437,8 @@ export function mount(container) {
 
       const header = document.createElement('div');
       header.className = 'resource-group-header';
-      header.innerHTML = `<span>${escapeHtml(client.clientName || '(unknown)')}</span>`;
+      header.innerHTML = `<span>${clientNameLinkHtml(client)}</span>`;
+      wireClientNameMenu(header, client);
       groupEl.appendChild(header);
 
       const table = document.createElement('table');
@@ -895,6 +935,25 @@ export function mount(container) {
     scrollContainer.scrollTop = y;
   }
 
+  // Several selected orders can share the same real Autotask ticket --
+  // server.js's own POST /items/bulk-close groups by DISTINCT ticket id and
+  // posts exactly one merged note/close per ticket, never one per order
+  // (see that route's own groupsByTicket comment). The confirm dialog below
+  // is about tickets, not orders, so its count must match that grouping --
+  // counts unique o.ticketLinks[].autotaskId values across the given
+  // orders, not the number of orders itself (real bug, confirmed: passing
+  // orders.length here said "mark 12 tickets" for a selection of 12 orders
+  // that actually only resolved to 6 distinct tickets).
+  function distinctTicketCount(orders) {
+    const ids = new Set();
+    for (const o of orders) {
+      for (const link of o.ticketLinks || []) {
+        if (link.autotaskId != null) ids.add(link.autotaskId);
+      }
+    }
+    return ids.size;
+  }
+
   // A real "Close Ticket" / "Write Note (Don't Close)" / "Do Neither"
   // confirmation, by request -- native confirm() can't relabel its own
   // buttons or offer a third choice, so this is a small custom modal (same
@@ -1216,11 +1275,11 @@ export function mount(container) {
           // own order number here (unlike the single-item call site below)
           // since a bulk batch can span several different tickets/statuses
           // at once.
-          const bulkWarningLines = [...bulkSelection.itemIds]
-            .map((id) => findOrder(String(id)))
-            .filter((order) => order && order.ticketStatus && order.ticketStatus !== 'Billing - Contract')
+          const bulkOrders = [...bulkSelection.itemIds].map((id) => findOrder(String(id))).filter(Boolean);
+          const bulkWarningLines = bulkOrders
+            .filter((order) => order.ticketStatus && order.ticketStatus !== 'Billing - Contract')
             .map((order) => `Warning: ${order.orderNumber} Ticket Status is ${order.ticketStatus}`);
-          const choice = await confirmCloseTicket(bulkSelection.itemIds.size, bulkWarningLines);
+          const choice = await confirmCloseTicket(distinctTicketCount(bulkOrders), bulkWarningLines);
           if (choice === 'none') {
             // Revert just this last tick -- the OTHER already-ticked rows
             // stay ticked (still pending), ready to re-complete the set later.
@@ -2064,7 +2123,7 @@ export function mount(container) {
       const warningLines = selectedItems
         .filter((o) => o.ticketStatus && o.ticketStatus !== 'Billing - Contract')
         .map((o) => `Warning: ${o.orderNumber} Ticket Status is ${o.ticketStatus}`);
-      const choice = await confirmCloseTicket(selectedItems.length, warningLines);
+      const choice = await confirmCloseTicket(distinctTicketCount(selectedItems), warningLines);
       if (choice === 'none') return;
 
       confirmButton.disabled = true;
