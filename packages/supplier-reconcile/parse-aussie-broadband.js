@@ -19,7 +19,18 @@ const XLSX = require('xlsx');
 // broadband row (no AVC/OVC at all), which this pattern also correctly
 // fails to match (nothing to carry forward there; see parseAussieBroadbandFile()
 // below for how that's surfaced instead of silently dropped).
-const ANCHOR_PATTERN = /^(?:NBN|Mobile|Broadband|Ethernet|ADSL|Fibre).*? - (.+)$/i;
+//
+// Group 1 is also the circuit's own "Product" text, by request -- e.g.
+// "NBN HFC 100Mbps/40Mbps with Unlimited Data" -- Aussie Broadband's own
+// description of what this circuit actually is, shown instead of the
+// Autotask side's own serviceItemName. Confirmed live against two real
+// sample files that this reads as the access technology + speed, same
+// for every row of a given circuit, distinct from the shorter
+// ServiceDescription column (plan/pricing TIER, e.g. "Wholesale NBN
+// 100Mbps/40Mbps" or "Enterprise NBN 100Mbps/40Mbps Unlimited ($109)") --
+// ServiceDescription was shown to the user alongside this one and
+// ItemDescription (this field) was the one asked for.
+const ANCHOR_PATTERN = /^((?:NBN|Mobile|Broadband|Ethernet|ADSL|Fibre).*?) - (.+)$/i;
 
 // A blank ItemAmount is never a bug -- confirmed live, every single
 // "Wholesale Rate Adjustment" row reads this way, with the real dollar
@@ -54,13 +65,17 @@ function parseAussieBroadbandFile(buffer) {
     throw new Error('No recognizable rows -- is this a real Aussie Broadband/Carbon export (expects columns like "AVC/OVC", ItemDescription, ItemAmount)?');
   }
 
-  // First pass: every circuit's own client name, from whichever of its
-  // rows (in any order) is the anchor.
+  // First pass: every circuit's own client name and product text, from
+  // whichever of its rows (in any order) is the anchor.
   const clientNameByCircuit = new Map();
+  const productByCircuit = new Map();
   for (const r of rows) {
     if (!r.avcOvc) continue;
     const m = ANCHOR_PATTERN.exec(r.itemDescription);
-    if (m) clientNameByCircuit.set(r.avcOvc, m[1].trim());
+    if (m) {
+      productByCircuit.set(r.avcOvc, m[1].trim());
+      clientNameByCircuit.set(r.avcOvc, m[2].trim());
+    }
   }
 
   // Second pass: tag every row (anchor or not) with its circuit's name,
@@ -79,6 +94,7 @@ function parseAussieBroadbandFile(buffer) {
   const circuits = [...totalsByCircuit.entries()].map(([avcOvc, amount]) => ({
     avcOvc,
     clientNameFromCsv: clientNameByCircuit.get(avcOvc) || null,
+    product: productByCircuit.get(avcOvc) || null,
     amount,
   }));
 

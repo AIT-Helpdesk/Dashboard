@@ -76,6 +76,15 @@ function reconcileAussieBroadband(circuits, autotaskRows) {
       companyName: match ? match.row.companyName : null,
       contractName: match ? match.row.contractName : null,
       contractUrl: match ? match.row.contractUrl : null,
+      // Aussie Broadband's own description of the circuit (e.g. "NBN HFC
+      // 100Mbps/40Mbps with Unlimited Data"), from the CSV's own
+      // ItemDescription column -- by request, shown instead of Autotask's
+      // own serviceItemName, so a reader sees what the supplier itself
+      // calls this circuit. Available regardless of whether a contract
+      // match was found (circuit.product, from parseAussieBroadbandFile()'s
+      // own anchor-row parsing) -- an unmatched circuit still shows its
+      // real product alongside its real cost.
+      productName: circuit.product,
       aussieBroadbandAmount: circuit.amount,
       contractCost: cost,
       contractSell: sell,
