@@ -259,13 +259,19 @@ export function mount(container) {
     return thisWeekCardHtml(`<ul class="today-things-list">${rows.map((t) => deadlineTicketRowHtml(t, dateStyle)).join('')}</ul>`);
   }
 
-  // Next 7 Days' own Deadline Tickets group -- omitted entirely when
-  // empty (by request, "no need for the 'No {thing}...' messages ... just
-  // leave it out if there are none"), same as every other empty group on
-  // this page.
+  // Next 7 Days' own Deadline Tickets group -- date-grouped the same way
+  // as Service Calls now are (upcomingDeadlineTicketRowHtml() above), by
+  // request ("Regarding Deadline tickets and service calls in the Next 7
+  // Days... Group all of them as per my request about Service Calls").
+  // Omitted entirely when empty (by request, "no need for the
+  // 'No {thing}...' messages ... just leave it out if there are none"),
+  // same as every other empty group on this page.
   function upcomingDeadlineTicketsHtml(rows) {
     if (!rows || rows.length === 0) return '';
-    return thisWeekCardHtml(`<ul class="today-things-list">${rows.map((t) => deadlineTicketRowHtml(t, 'upcoming')).join('')}</ul>`);
+    const groupsHtml = groupByDayKey(rows, 'dueDayKey')
+      .map(({ dayKey, rows: dayRows }) => upcomingDateGroupHtml(dayKey, dayRows, upcomingDeadlineTicketRowHtml))
+      .join('');
+    return thisWeekCardHtml(groupsHtml);
   }
 
   // Same row shape as serviceCallRowHtml() (time/pill, bold company name,
@@ -470,20 +476,105 @@ export function mount(container) {
       </div>`;
   }
 
-  // Next 7 Days' own Service Calls group, by request ("Include next 7
-  // days Service calls in the Next 7 Days section") -- same row shape as
-  // Today/Tomorrow/Overdue (serviceCallRowHtml(), click-to-open popup and
-  // all), `dateStyle: 'upcoming'` for the blue date+time pill since this
-  // list alone can span several different dates. No heading (same "we
-  // know what they are" reasoning Domains/Subscriptions' own headings
-  // were dropped for) -- wrapped in the same headerless thisWeekCardHtml()
-  // card when there are rows, omitted entirely when empty (by request,
-  // "no need for the 'No {thing}...' messages ... just leave it out if
-  // there are none").
+  // Next 7 Days' own Service Calls group -- originally the same row shape
+  // as Today/Tomorrow/Overdue (serviceCallRowHtml(), click-to-open popup
+  // and all); restructured by request into date-grouped mini-cards
+  // instead: "Show Service Calls grouped by Date with a count next to the
+  // date pill. Under the date pill a list showing Client name and Ticket
+  // Description. Allow click on ticket description to open the ticket in
+  // Autotask. No underlining on the link." A deliberately lighter-weight
+  // row than Today/Tomorrow/Overdue's own (no time, no allocation, no
+  // status lines) -- Next 7 Days is a glance-ahead list, not a
+  // day-of/tomorrow action board, and grouping by date already tells the
+  // reader when, so each row only needs who and what. Not
+  // serviceCallRowHtml()'s own `dateStyle: 'upcoming'` branch any more --
+  // that branch is left in place for Overdue's still-active 'overdue' one
+  // (shared function), just no longer called with 'upcoming' from here.
+  // No heading on the card itself (same "we know what they are" reasoning
+  // Domains/Subscriptions' own headings were dropped for) -- wrapped in
+  // the same headerless thisWeekCardHtml() card when there are rows,
+  // omitted entirely when empty (by request, "no need for the
+  // 'No {thing}...' messages ... just leave it out if there are none").
   function upcomingServiceCallsHtml(rows) {
     if (!rows || rows.length === 0) return '';
-    const list = `<ul class="today-things-list">${rows.map((row) => serviceCallRowHtml(row, { dateStyle: 'upcoming', showDetails: true })).join('')}</ul>`;
-    return thisWeekCardHtml(list);
+    const groupsHtml = groupByDayKey(rows)
+      .map(({ dayKey, rows: dayRows }) => upcomingDateGroupHtml(dayKey, dayRows, upcomingServiceCallRowHtml))
+      .join('');
+    return thisWeekCardHtml(groupsHtml);
+  }
+
+  // Preserves the server's own chronological order (ascending) within and
+  // across groups -- just splits the already-sorted flat list wherever the
+  // value at `keyField` changes, rather than re-sorting. Shared by Next 7
+  // Days' own Service Calls (`dayKey`) and Deadline Tickets (`dueDayKey`)
+  // groups below -- by request, "Regarding Deadline tickets and service
+  // calls in the Next 7 Days... Group all of them as per my request about
+  // Service Calls".
+  function groupByDayKey(rows, keyField = 'dayKey') {
+    const groups = [];
+    for (const row of rows) {
+      const key = row[keyField];
+      const last = groups[groups.length - 1];
+      if (last && last.dayKey === key) last.rows.push(row);
+      else groups.push({ dayKey: key, rows: [row] });
+    }
+    return groups;
+  }
+
+  // The date pill + count, then a plain <ul> of whatever `rowRenderer`
+  // produces per row -- shared by Service Calls and Deadline Tickets
+  // below, since both now use the exact same "one date pill with a count,
+  // simplified rows underneath" shape, just over different row data.
+  function upcomingDateGroupHtml(dayKey, rows, rowRenderer) {
+    const dateHtml = `<div class="today-things-upcoming-sc-date"><span class="tt-tag tt-tag--upcoming">${escapeHtml(formatShortDate(dayKey))}</span><span class="count">(${rows.length})</span></div>`;
+    const listHtml = `<ul class="today-things-upcoming-sc-list">${rows.map(rowRenderer).join('')}</ul>`;
+    return `${dateHtml}${listHtml}`;
+  }
+
+  // Client name (plain) -- Ticket Description (the clickable part, by
+  // request: "Allow click on ticket description to open the ticket in
+  // Autotask"). Falls back to the service call's own description, then a
+  // plain "No description", when there's no linked ticket title to show --
+  // same "something always shown, never a blank" reasoning every other
+  // row on this page follows; plain (unlinked) text whenever there's no
+  // real ticketUrl to send a click to. `.today-things-upcoming-sc-link`'s
+  // own `text-decoration: none` (styles.css) is by request ("No
+  // underlining on the link") -- a real <a>, not a data-attribute+
+  // delegated-click row like Deadline Tickets' own Today/Tomorrow/Overdue
+  // rows use, since only this one piece of the row is meant to be
+  // clickable, not the whole row. Ticket status in brackets between the
+  // client name and description, by request -- `row.ticketStatus` (the
+  // linked ticket's own status) when there's a ticket, else
+  // `row.serviceCallStatus` (there's always at least that one, even with
+  // no ticket linked at all) -- same "ticket status if there's a ticket,
+  // else the service call's own" fallback showDetails' own Status line
+  // above already uses.
+  function upcomingServiceCallRowHtml(row) {
+    const descriptionLabel = row.ticketTitle || row.description || 'No description';
+    const descriptionHtml = row.ticketUrl
+      ? `<a class="today-things-upcoming-sc-link" href="${escapeHtml(row.ticketUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${escapeHtml(descriptionLabel)}</a>`
+      : escapeHtml(descriptionLabel);
+    const status = row.ticketStatus || row.serviceCallStatus;
+    return `<li><strong>${escapeHtml(row.companyName)}</strong> (${escapeHtml(status)}) -- ${descriptionHtml}</li>`;
+  }
+
+  // Deadline Tickets' own Next 7 Days row -- same shape as
+  // upcomingServiceCallRowHtml() above (client name, then the clickable
+  // ticket title, same link class/no-underline treatment), by request.
+  // Drops the Status line Today/Tomorrow/Overdue's own deadlineTicketRowHtml()
+  // still shows -- this simplified shape never had one to begin with (the
+  // request was "Client name and Ticket Description" only), and a Deadline
+  // Ticket's own `title` needs no "No description" fallback the way a
+  // Service Call's optional ticketTitle/description does -- every real one
+  // always has a title. Ticket status in brackets between the client name
+  // and description, by request, same as Service Calls' own row above --
+  // `t.status` is already the ticket's own resolved status label (see
+  // buildDeadlineTickets() in server.js), no fallback needed.
+  function upcomingDeadlineTicketRowHtml(t) {
+    const descriptionHtml = t.ticketUrl
+      ? `<a class="today-things-upcoming-sc-link" href="${escapeHtml(t.ticketUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${escapeHtml(t.title)}</a>`
+      : escapeHtml(t.title);
+    return `<li><strong>${escapeHtml(t.companyName)}</strong> (${escapeHtml(t.status)}) -- ${descriptionHtml}</li>`;
   }
 
   // Every real group of rows here is its OWN shaded-border card
@@ -579,7 +670,7 @@ export function mount(container) {
             <td>${r.term === 'annual' ? 'Annual' : 'Monthly'}</td>
             <td class="ticket-number">${formatComingSoonDays(r.daysUntilExpiry)}</td>
             <td class="${r.autoRenews ? 'cell-flag-green' : 'cell-flag-red'}">${r.autoRenews ? 'Yes' : 'No'}</td>
-            <td class="cs-invoice-cell">${r.term === 'annual' ? thisWeekInvoiceCellHtml(r) : ''}</td>
+            <td class="cs-invoice-cell">${r.term === 'annual' && r.autoRenews ? thisWeekInvoiceCellHtml(r) : ''}</td>
           </tr>
           <tr class="tt-week-subrow">
             <td colspan="5">${escapeHtml(r.name)}</td>
@@ -591,16 +682,39 @@ export function mount(container) {
     return thisWeekCardHtml(table);
   }
 
+  // Same plain "$" + 2dp toLocaleString convention Coming Soon's own
+  // formatMoney() already uses for this identical invoiceAmount field --
+  // not a shared helper (separate page packages), same established-shape-
+  // not-shared-code convention this dashboard already follows elsewhere.
+  function formatMoney(value) {
+    if (value === null || value === undefined) return '';
+    return '$' + Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
   // Invoice EXISTENCE near the renewal date (Coming Soon's own
   // findMatchingInvoice() on the server side), not genuine send/delivery
   // confirmation -- Autotask has no field for that. Annual-only, same as
   // that page -- a monthly subscription auto-bills every month with no
   // single "has THIS renewal been invoiced" question to ask, which is why
   // subscriptionsTableHtml() above never calls this for a monthly row.
+  // Kept in sync with Coming Soon's own identical invoiceCellHtml() --
+  // same underlying row fields (server.js's own buildLicensingReport(),
+  // shared via buildAllSections()), same "same established shape,
+  // different page, copied not shared" convention this file's own Service
+  // Calls row already follows elsewhere. Amount after the number, by
+  // request ("put the Invoice amount after the Invoice Number"); number
+  // itself clickable, by request ("Allow click on Invoice number to open
+  // the invoice") -- both by request on the Coming Soon page specifically,
+  // applied here too so Next 7 Days' own copy of this exact cell doesn't
+  // silently fall behind.
   function thisWeekInvoiceCellHtml(r) {
     if (!r.invoiceNumber) return '<span class="inline-subtext">No invoice found</span>';
-    if (!r.invoicePaid) return `<span class="cell-flag-red">${escapeHtml(r.invoiceNumber)}</span>`;
-    return `${escapeHtml(r.invoiceNumber)} <span class="cell-flag-green">[PAID]</span>`;
+    const numberHtml = r.invoiceUrl
+      ? `<a href="${escapeHtml(r.invoiceUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1000,height=800'); return false;">${escapeHtml(r.invoiceNumber)}</a>`
+      : escapeHtml(r.invoiceNumber);
+    const amount = r.invoiceAmount != null ? ` -- ${formatMoney(r.invoiceAmount)}` : '';
+    if (!r.invoicePaid) return `<span class="cell-flag-red">${numberHtml}${amount}</span>`;
+    return `${numberHtml}${amount} <span class="cell-flag-green">[PAID]</span>`;
   }
 
   // Same "in N days"/"Today"/"N days ago" formatting as Coming Soon's own

@@ -78,13 +78,64 @@ neither way still shows up with its Ingram-side data; it just doesn't get
 the Autotask contracted-quantity column (or, for Annual rows, the Invoice
 column -- both need a resolved company).
 
-The Invoice column (Annual rows only -- see `findMatchingInvoice()`'s own
-comment in `server.js`) shows the matched invoice's dollar amount
-(`invoiceTotal`, same real field name `@dashboard/client-financials` already
-reads off this identical Invoice entity) ahead of its number, by request --
-e.g. "$450.00 -- INV-84542". Confirmed live: can be negative for a credit
-note. No separate column for it -- it's the same invoice record the
-number/paid-status cell already describes.
+The Invoice column (Annual rows only) shows the invoice number, then its
+dollar amount after it (`invoiceTotal`, same real field name
+`@dashboard/client-financials` already reads off this identical Invoice
+entity), by request -- e.g. "INV-84542 -- $450.00". Confirmed live: can be
+negative for a credit note. No separate column for the amount -- it's the
+same invoice record the number/paid-status cell already describes.
+
+**Auto-renewing only.** The invoice lookup is skipped ENTIRELY (not run at
+all, not just hidden) for a row whose `autoRenews` is false, by request:
+"anything that is Auto-Renew = No will never have an invoice so don't
+look" -- a real business fact, not a guess on this page's part. A
+non-renewing Annual row's own cell is blank, same as a Monthly row's
+always is -- never "No invoice found" (that message is reserved for an
+Annual, auto-renewing row that genuinely has no resolvable invoice).
+
+**How the invoice is found -- a real link, not a guess.** The ORIGINAL
+version (`findMatchingInvoice()`, removed) picked the most recent
+non-voided invoice dated near the subscription's own expiry, for the whole
+COMPANY -- with no way to tell whether that invoice had anything to do
+with Microsoft licensing at all. Confirmed live this picked the WRONG
+invoice: a client with a recurring unrelated Tech Cover/Kaseya 365 bundle
+charge landing near the same date got THAT invoice shown against two
+different Microsoft subscription rows at once (same wrong invoice number
+AND dollar amount both times) -- actively dangerous on a page a reader
+might use to judge whether a real debt is paid.
+
+Fixed via `fetchInvoiceByContractServiceId()`: Autotask's plain Invoice
+entity has no contract/service link at all, and no `invoiceItems` entity
+exists either (confirmed live) -- but `BillingItems` (the charge a
+contract service generates each billing period) carries BOTH
+`contractServiceID` (the exact id `fetchCompanyContractedQty()`'s own
+`ContractServiceUnits` query already resolves per matched line) and
+`invoiceID` (which real invoice that charge ended up on). Confirmed live
+these two ids match exactly for a real contract service, and that this
+correctly fixed the live Pettener Business Services case above:
+Microsoft 365 Business Standard now resolves to its own real invoice
+(a distinct, correct one, nothing like the wrong shared invoice from
+before), while Microsoft Defender for Office 365 -- which currently has NO
+active matched contract line at all for that company -- correctly shows
+"No invoice found" rather than guessing. A row with no matched contract
+line, or no billing item/invoice found via this real link, ALWAYS shows
+"No invoice found" -- there's no heuristic fallback left to silently
+re-introduce a wrong guess.
+
+The invoice NUMBER is itself a clickable link to that invoice in Autotask
+(`getInvoiceUrl()`, the same `InvoiceViewer.mvc` URL `@dashboard/
+client-financials`' own invoice list link already uses), by request --
+opened as a real popup window, same convention every other Autotask/IT
+Glue link on this dashboard uses. Plain text when there's no `invoiceUrl`
+(older cached data, or a genuine lookup miss). An UNPAID number's own red
+(`.cell-flag-red`) needed its own CSS fix once it became a link
+(`.coming-soon-table .cs-invoice-cell .cell-flag-red a { color: inherit; }`
+in `styles.css`) -- there's no dashboard-wide `a { color }` rule at all,
+so a plain `<a>` with no color of its own would otherwise render in the
+browser's own default link color instead of inheriting the red, the exact
+same "a rule matching the element directly always beats an ancestor's rule"
+class of bug Today Things' own font-size fix already documents, just on
+`color`/`a` here instead of `font-size`/`td`.
 
 **Licenses actually in use** (the M365 tenancy itself, via
 `@dashboard/m365-environment`) is deliberately NOT wired in yet, by

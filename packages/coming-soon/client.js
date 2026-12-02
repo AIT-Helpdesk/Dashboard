@@ -317,7 +317,7 @@ export function mount(container) {
             <td style="text-align: right; padding-right: 0.2rem;">${r.contractedUnits ?? ''}</td>
             <td style="padding-left: 0; padding-right: 0;">${r.contractedUnits != null ? 'x' : ''}</td>
             <td style="padding-left: 0.2rem;">${r.contractedServiceName ? escapeHtml(r.contractedServiceName) : '<span class="inline-subtext">None contracted</span>'}</td>
-            ${isAnnual ? `<td class="cs-invoice-cell">${invoiceCellHtml(r)}</td>` : ''}
+            ${isAnnual && r.autoRenews ? `<td class="cs-invoice-cell">${invoiceCellHtml(r)}</td>` : ''}
           </tr>`
           )
           .join('')}
@@ -337,18 +337,30 @@ export function mount(container) {
     return '$' + Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
+  // Clickable invoice number -- by request ("Allow click on Invoice number
+  // to open the invoice"). Plain text (no link) when the row has no
+  // invoiceUrl -- older cached data from before this existed, or a
+  // genuine lookup miss on server.js's own getInvoiceUrl(). Real popup
+  // window, not just a new tab, same convention every other Autotask/IT
+  // Glue link on this dashboard uses (client-financials' own invoice
+  // list link included).
+  function invoiceNumberHtml(r) {
+    const label = escapeHtml(r.invoiceNumber);
+    if (!r.invoiceUrl) return label;
+    return `<a href="${escapeHtml(r.invoiceUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1000,height=800'); return false;">${label}</a>`;
+  }
+
   function invoiceCellHtml(r) {
     if (!r.invoiceNumber) return '<span class="inline-subtext">No invoice found</span>';
-    const amount = r.invoiceAmount != null ? `${formatMoney(r.invoiceAmount)} -- ` : '';
+    // Amount follows the number -- by request ("put the Invoice amount
+    // after the Invoice Number"; originally prefixed it instead).
+    const amount = r.invoiceAmount != null ? ` -- ${formatMoney(r.invoiceAmount)}` : '';
     // Not paid -- by request, the invoice number itself goes red rather
     // than just dropping the green "[PAID]" tag, so an unpaid renewal
     // invoice actually stands out at a glance instead of looking identical
-    // to a paid one minus one word. Amount prefixes the number either way
-    // -- by request ("add the Invoice amount to the Microsoft Licensing
-    // tables") -- rather than a separate column, since it's the same
-    // invoice record the number/paid status already describe.
-    if (!r.invoicePaid) return `<span class="cell-flag-red">${amount}${escapeHtml(r.invoiceNumber)}</span>`;
-    return `${amount}${escapeHtml(r.invoiceNumber)} <span class="cell-flag-green">[PAID]</span>`;
+    // to a paid one minus one word.
+    if (!r.invoicePaid) return `<span class="cell-flag-red">${invoiceNumberHtml(r)}${amount}</span>`;
+    return `${invoiceNumberHtml(r)}${amount} <span class="cell-flag-green">[PAID]</span>`;
   }
 
   if (lastDataBySection[lastSection]) render(lastDataBySection[lastSection]);

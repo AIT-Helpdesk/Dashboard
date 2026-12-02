@@ -8,6 +8,7 @@ const {
   matchesWildcard,
   todayAestKey,
   getCompanyUdfValueToNameMap,
+  getInvoiceUrl,
 } = require('@dashboard/autotask-client');
 const { getToken, fetchAllPages } = require('@dashboard/ingram-client');
 
@@ -241,59 +242,66 @@ async function fetchCompanyContractedQty(client, companyId) {
   for (const u of activeUnits) {
     const service = serviceById.get(u.serviceID);
     if (service && MS_LICENSE_NAME_PATTERN.test(service.name)) {
-      matched.push({ serviceName: service.name, units: u.units });
+      // contractServiceID carried through for fetchInvoiceByContractServiceId()
+      // below -- the real, non-guessed link to whichever invoice this
+      // specific contract line was actually billed on.
+      matched.push({ serviceName: service.name, units: u.units, contractServiceID: u.contractServiceID });
     }
   }
   return matched;
 }
 
-// All of a company's invoices (confirmed live against real data: accessed
-// via `client.financial.invoices`, NOT a top-level `client.invoices` --
-// fields include invoiceNumber, invoiceDateTime, paidDate, isVoided; no
-// direct link to a specific contract/service, so there's no way to tie one
-// invoice to one specific subscription's renewal). Annual licenses only, by
-// request -- monthly licenses auto-bill every month with no single
-// "has THIS renewal been invoiced" question to ask.
-async function fetchCompanyInvoices(client, companyId) {
-  return listAll(client.financial.invoices, [{ op: 'eq', field: 'companyID', value: companyId }]);
-}
+// Reliably links a Microsoft-licensing subscription row to the SPECIFIC
+// invoice it was actually billed on, via BillingItems -- NOT the
+// date-proximity guess this replaced (findMatchingInvoice(), removed).
+// That guess picked the nearest-dated invoice for the whole COMPANY,
+// with no way to tell whether it had anything to do with Microsoft
+// licensing at all -- confirmed live (Dec 2026) it can pick a
+// completely unrelated recurring charge (a client's own Tech
+// Cover/Kaseya 365 bundle invoice) for TWO different Microsoft
+// subscription rows at once, both showing the SAME wrong invoice/amount.
+// Autotask's plain Invoice entity itself has no contract/service link at
+// all (confirmed live: no client.financial.invoiceItems entity exists
+// either) -- but BillingItems (the generated charge a contract service
+// produces each billing period) carries BOTH contractServiceID (the
+// exact id ContractServiceUnits.contractServiceID above already resolves
+// per matched line) and invoiceID (which real invoice it ended up on),
+// confirmed live these two match exactly for a real contract service.
+async function fetchInvoiceByContractServiceId(client, contractServiceIds) {
+  if (contractServiceIds.length === 0) return new Map();
+  const items = await fetchByFieldIn(client.financial.billingItems, 'contractServiceID', contractServiceIds);
 
-// "Has an invoice been sent for this renewal" has no direct field to check
-// (see fetchCompanyInvoices' own comment) -- by request, invoice EXISTENCE
-// near the renewal date is used as the proxy instead: the most recent
-// non-voided invoice dated within a window around this subscription's own
-// expirationDate. The window is deliberately asymmetric -- an annual
-// renewal invoice is far more likely to have already gone out BEFORE the
-// expiry date than after it, so this looks back further than it looks
-// forward.
-const INVOICE_LOOKBACK_DAYS = 45;
-const INVOICE_LOOKAHEAD_DAYS = 7;
-
-// On top of the expiry-relative window above -- by request, never show an
-// invoice older than 2 calendar months from TODAY, regardless of how the
-// expiry-relative window math works out. Matters most for the "Expired
-// Recently" window (whose expirationDate is itself in the past, which
-// would otherwise let the lookback above reach further back than this) and
-// guards against ever surfacing a genuinely stale invoice as if it were
-// current.
-function twoMonthsAgoMs() {
-  const d = new Date();
-  d.setUTCMonth(d.getUTCMonth() - 2);
-  return d.getTime();
-}
-
-function findMatchingInvoice(invoices, expirationDate) {
-  const expiryMs = new Date(`${expirationDate}T00:00:00.000Z`).getTime();
-  const minMs = Math.max(expiryMs - INVOICE_LOOKBACK_DAYS * 86400000, twoMonthsAgoMs());
-  const maxMs = expiryMs + INVOICE_LOOKAHEAD_DAYS * 86400000;
-  let best = null;
-  for (const inv of invoices) {
-    if (inv.isVoided) continue;
-    const invMs = new Date(inv.invoiceDateTime).getTime();
-    if (Number.isNaN(invMs) || invMs < minMs || invMs > maxMs) continue;
-    if (!best || invMs > new Date(best.invoiceDateTime).getTime()) best = inv;
+  // Most recent billing item per contractServiceID -- a service normally
+  // gets one of these per billing period, and the latest is the closest
+  // thing to "this renewal's own invoice". itemDate is the period the
+  // charge covers (not postedDate/webServiceDate, when it happened to be
+  // processed), same "content over processing metadata" preference
+  // derivePeriodFromRows()-style logic elsewhere on this dashboard favors.
+  const latestByContractServiceId = new Map();
+  for (const item of items) {
+    if (!item.invoiceID) continue;
+    const existing = latestByContractServiceId.get(item.contractServiceID);
+    if (!existing || new Date(item.itemDate) > new Date(existing.itemDate)) {
+      latestByContractServiceId.set(item.contractServiceID, item);
+    }
   }
-  return best;
+
+  const uniqueInvoiceIds = [...new Set([...latestByContractServiceId.values()].map((i) => i.invoiceID))];
+  const invoices = uniqueInvoiceIds.length > 0 ? await fetchByFieldIn(client.financial.invoices, 'id', uniqueInvoiceIds) : [];
+  const invoiceById = new Map(invoices.map((inv) => [inv.id, inv]));
+
+  const result = new Map();
+  for (const [contractServiceId, item] of latestByContractServiceId) {
+    const invoice = invoiceById.get(item.invoiceID);
+    // A voided invoice is never shown as if it were real -- same
+    // isVoided check findMatchingInvoice() used to make. No fallback to
+    // an older billing item's own invoice here -- a voided invoice this
+    // recent almost always means a corrected one was reissued as its own
+    // separate billing item/invoice pair, which this same query already
+    // picked up as the latest one if it exists.
+    if (invoice && !invoice.isVoided) result.set(contractServiceId, invoice);
+  }
+  return result;
 }
 
 async function buildLicensingReport(windowKey, includeRenewingMonthly) {
@@ -362,23 +370,6 @@ async function buildLicensingReport(windowKey, includeRenewingMonthly) {
     contractedByCompanyId.set(companyId, await fetchCompanyContractedQty(client, companyId).catch(() => []));
   });
 
-  // Invoices too, but only for companies that actually have an ANNUAL row
-  // in this result set -- no reason to fetch a company's invoice history
-  // just because it happens to have a monthly subscription in view.
-  const uniqueAnnualCompanyIds = [
-    ...new Set(
-      rows
-        .filter((r) => r.term === 'annual')
-        .map((r) => companyByClientName.get(r.clientName))
-        .filter(Boolean)
-        .map((c) => c.id)
-    ),
-  ];
-  const invoicesByCompanyId = new Map();
-  await mapWithConcurrency(uniqueAnnualCompanyIds, 3, async (companyId) => {
-    invoicesByCompanyId.set(companyId, await fetchCompanyInvoices(client, companyId).catch(() => []));
-  });
-
   for (const row of rows) {
     const company = companyByClientName.get(row.clientName);
     row.companyId = company ? company.id : null;
@@ -387,23 +378,47 @@ async function buildLicensingReport(windowKey, includeRenewingMonthly) {
     const matchedLine = findMatchingContractedLine(contractedLines, row.name);
     row.contractedUnits = matchedLine ? matchedLine.units : null;
     row.contractedServiceName = matchedLine ? matchedLine.serviceName : null;
+    // Internal only, deleted below once the invoice lookup is done with
+    // it -- the real link to whichever invoice THIS SPECIFIC contract
+    // line was billed on (see fetchInvoiceByContractServiceId()'s own
+    // comment). A row with no matched contract line (contractedUnits ===
+    // null, "None contracted") has nothing to look an invoice up BY, so
+    // it correctly falls through to "No invoice found" below rather than
+    // guessing at the company's nearest invoice the old code used to.
+    row._contractServiceId = matchedLine ? matchedLine.contractServiceID : null;
+  }
 
-    if (row.term === 'annual' && company) {
-      const invoice = findMatchingInvoice(invoicesByCompanyId.get(company.id) || [], row.expirationDate);
-      row.invoiceNumber = invoice ? invoice.invoiceNumber : null;
-      row.invoicePaid = invoice ? !!invoice.paidDate : false;
-      // invoiceTotal -- by request, shown alongside the number/paid status
-      // in the same Invoice cell. Confirmed real field name on this same
-      // Invoice entity via client-financials/server.js's own identical
-      // usage (`inv.invoiceTotal`) -- client.financial.invoices (this
-      // file's own accessor, see fetchCompanyInvoices()'s comment) returns
-      // the exact same entity shape as client-financials' client.invoices.
-      row.invoiceAmount = invoice ? invoice.invoiceTotal : null;
-    } else {
-      row.invoiceNumber = null;
-      row.invoicePaid = false;
-      row.invoiceAmount = null;
-    }
+  // Invoices too, but only for rows that are ANNUAL, auto-renewing, and
+  // actually matched a real contract line -- no reason to look one up for
+  // a monthly row (no single "has THIS renewal been invoiced" question to
+  // ask), a row with nothing to join against, or a non-auto-renewing one
+  // (by request, "anything that is Auto-Renew = No will never have an
+  // invoice so don't look" -- a real business fact Amber confirmed, not a
+  // guess on this page's part: a subscription that isn't renewing was
+  // never going to generate a renewal invoice in the first place, so
+  // there's nothing to look up and no reason to spend a query finding
+  // that out).
+  const uniqueContractServiceIds = [
+    ...new Set(rows.filter((r) => r.term === 'annual' && r.autoRenews && r._contractServiceId != null).map((r) => r._contractServiceId)),
+  ];
+  const invoiceByContractServiceId = await fetchInvoiceByContractServiceId(client, uniqueContractServiceIds).catch(() => new Map());
+
+  for (const row of rows) {
+    const invoice = row.term === 'annual' && row.autoRenews ? invoiceByContractServiceId.get(row._contractServiceId) || null : null;
+    row.invoiceNumber = invoice ? invoice.invoiceNumber : null;
+    row.invoicePaid = invoice ? !!invoice.paidDate : false;
+    // invoiceTotal -- by request, shown alongside the number/paid status
+    // in the same Invoice cell. Confirmed real field name on this same
+    // Invoice entity via client-financials/server.js's own identical
+    // usage (`inv.invoiceTotal`).
+    row.invoiceAmount = invoice ? invoice.invoiceTotal : null;
+    // By request ("Allow click on Invoice number to open the invoice")
+    // -- same getInvoiceUrl() helper/Autotask InvoiceViewer URL shape
+    // client-financials' own invoice list link already uses. Cheap even
+    // called once per row: getWebUrl() underneath it memoizes the one
+    // real zoneInformation call for the life of the process.
+    row.invoiceUrl = invoice ? await getInvoiceUrl(invoice.id) : null;
+    delete row._contractServiceId;
   }
 
   rows.sort((a, b) => a.expirationDate.localeCompare(b.expirationDate) || a.clientName.localeCompare(b.clientName));

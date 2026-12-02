@@ -3649,6 +3649,19 @@ a.tt-tag {
 .today-things-week-card .cs-invoice-cell .cell-flag-red {
   font-weight: 400;
 }
+/* Same "a clickable link inside a colored flag doesn't inherit that color
+   on its own" fix as .coming-soon-table's own identical rule just below --
+   reapplied here for the same "no shared class" reason as the two rules
+   above. */
+.today-things-week-card .cs-invoice-cell .cell-flag-red a {
+  color: inherit;
+}
+/* No underline on the invoice number link, by request -- applies
+   regardless of paid/unpaid state (unlike the color-inherit fix above,
+   which only matters for the red/unpaid case). */
+.today-things-week-card .cs-invoice-cell a {
+  text-decoration: none;
+}
 /* Subscriptions' own Client column, by request ("Don't wrap client
    name") -- long names ("Pettener Business Services Pty Ltd (Baker
    Pettener)") were wrapping across 2 lines and making the row taller
@@ -3682,6 +3695,69 @@ a.tt-tag {
    detail under the now-bolder line above it. */
 .tt-week-subs-table tr:not(.tt-week-subrow) td {
   font-weight: 700;
+}
+
+/* Next 7 Days' own Service Calls, grouped by date -- by request ("Show
+   Service Calls grouped by Date with a count next to the date pill").
+   Each date pill sits on its own row, a little space above it to separate
+   it from the previous date's own list -- :first-child drops that gap so
+   the very first group isn't pushed away from the card's own top edge. */
+.today-things-upcoming-sc-date {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+}
+.today-things-upcoming-sc-date:first-child {
+  margin-top: 0;
+}
+/* Same look as .resource-group-header .count elsewhere on this dashboard,
+   reapplied here since this is a lighter-weight sub-grouping inside an
+   already-headerless .today-things-week-card, not a real
+   .resource-group-header bar of its own. */
+.today-things-upcoming-sc-date .count {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.9rem;
+}
+/* A self-contained list, NOT .today-things-list -- that class' own
+   padding/gap is sized for one list per card (Today/Tomorrow/Overdue);
+   this page has one of THESE per date group, several per card, so
+   reusing it would stack that same box-padding once per date instead of
+   once per card. */
+.today-things-upcoming-sc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.15rem 1rem 0.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  /* Same size/weight/color as the Subscriptions table's own Product name
+     row (.tt-week-subs-table .tt-week-subrow, styles.css), by request --
+     these <li> rows never matched .today-things-week-card td at all (that
+     rule only ever targets real <td> elements), so they were rendering at
+     the page's much larger default size and the browser's own bold
+     default for <strong>, neither of which this ancestor rule alone can
+     override -- same "a rule matching the element directly always beats
+     an ancestor's rule" class of bug this file's own font-size/color fixes
+     already document elsewhere on this page. font-size inherits down into
+     the link below fine (no browser default fights it the way color does
+     for <a>); font-weight needs its own explicit rule for <strong> below,
+     for the exact same reason. */
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+/* <strong>'s own browser-default bold is a rule that matches <strong>
+   directly -- same reason .today-things-upcoming-sc-list's own
+   font-weight (if set) wouldn't reach it on its own; needs this explicit
+   override instead, by request ("no bold"). */
+.today-things-upcoming-sc-list strong {
+  font-weight: 400;
+}
+/* The ticket description, by request ("Allow click on ticket description
+   to open the ticket in Autotask. No underlining on the link"). */
+.today-things-upcoming-sc-link {
+  text-decoration: none;
 }
 
 table {
@@ -5967,6 +6043,26 @@ td.ticket-number a:hover {
    still wants bold. */
 .coming-soon-table .cs-invoice-cell .cell-flag-red {
   font-weight: 400;
+}
+/* The invoice number is now a clickable <a> (by request, "Allow click on
+   Invoice number to open the invoice") -- without this, it would render in
+   the browser's own default link color instead of the surrounding red:
+   there's no dashboard-wide `a { color: ... }` rule at all, so a plain <a>
+   with no color of its own is the ONE thing that actually matches it
+   directly (even a lowest-priority user-agent default beats inheriting
+   from an ancestor, which only ever applies when nothing matches the
+   element itself) -- the exact same "a rule matching the element always
+   beats an ancestor's rule, !important or not" class of bug today-things'
+   own font-size fix (README.md) already documents, just on `color`/`a`
+   here instead of `font-size`/`td`. */
+.coming-soon-table .cs-invoice-cell .cell-flag-red a {
+  color: inherit;
+}
+/* No underline on the invoice number link, by request -- applies
+   regardless of paid/unpaid state (unlike the color-inherit fix above,
+   which only matters for the red/unpaid case). */
+.coming-soon-table .cs-invoice-cell a {
+  text-decoration: none;
 }
 
 .cell-flag-red {

@@ -294,6 +294,14 @@ async function buildThisWeek() {
 // Subscription beyond Next 7 Days' own window isn't.
 const P1_DEADLINE_PRIORITY_ID = 8; // "P1 - DEADLINE"
 
+// By request -- "do not show tickets with Status = 'Renewal - Make
+// Contact'". Excluded from every bucket (Today/Tomorrow/Overdue/Next 7
+// Days alike), not just Next 7 Days -- the request named a status, not a
+// day-window. Matched against the resolved LABEL (Tickets.status' own
+// picklist, same `statusLabels` map resolved below), not a raw numeric
+// code -- the request itself named the real on-screen label.
+const DEADLINE_STATUS_EXCLUDED = 'Renewal - Make Contact';
+
 async function buildDeadlineTickets(client, { todayStartISO, tomorrowStartISO, tomorrowEndISO, upcomingEndISO }) {
   const tickets = await listAll(client.tickets, [
     { op: 'notIn', field: 'status', value: CLOSED_TICKET_STATUSES },
@@ -314,6 +322,8 @@ async function buildDeadlineTickets(client, { todayStartISO, tomorrowStartISO, t
 
   const rows = [];
   for (const t of withDue) {
+    const status = statusLabels.get(t.status) || `#${t.status}`;
+    if (status === DEADLINE_STATUS_EXCLUDED) continue;
     rows.push({
       id: t.id,
       ticketNumber: t.ticketNumber,
@@ -321,7 +331,7 @@ async function buildDeadlineTickets(client, { todayStartISO, tomorrowStartISO, t
       companyName: await resolveCompanyName(client, t.companyID),
       dueDateTime: t.dueDateTime,
       dueDayKey: isoDateAest(t.dueDateTime),
-      status: statusLabels.get(t.status) || `#${t.status}`,
+      status,
       ticketUrl: await getTicketUrl(t.id),
     });
   }
