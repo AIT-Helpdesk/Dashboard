@@ -439,6 +439,60 @@ async function getCached(cache, inFlight, key, force, build) {
   return inFlight.get(key);
 }
 
+// ---------------------------------------------------------------------------
+// Every section this page's own "Show All" dropdown choice covers -- by
+// request, @dashboard/today-things's own "This Week" group (server.js
+// there) reuses this exact registry via buildAllSections() below, rather
+// than hardcoding its own domains+licensing pair: "When new items are
+// added to that Coming Soon page dropdown in the future, these should
+// automatically get included in that view." A future section added here
+// (a new SECTIONS entry alongside its own real route below) is picked up
+// by that page the next time it fetches -- no change needed on that page
+// at all. This is "automatic" only in that specific sense: a new section
+// still needs its own entry here (and its own route/SECTION_OPTIONS
+// dropdown choice, same as domains/licensing already have) -- it's the
+// one list both "Show All" (conceptually) and Today Things' "This Week"
+// draw from, not a fully independent discovery mechanism.
+// Licensing's build always passes includeRenewingMonthly: false -- the
+// same default this page's own Licensing route and "Show All" use before
+// the reader opts into the "Show Monthly Renewing Licenses" button (see
+// showsByDefault()'s own comment for why that's the sane default, not an
+// arbitrary one).
+const SECTIONS = [
+  {
+    key: 'domains',
+    label: 'Domains',
+    build: (windowKey) => getCached(domainsCache, domainsInFlight, windowKey, false, () => buildDomainsReport(windowKey)),
+  },
+  {
+    key: 'licensing',
+    label: 'Microsoft Licensing',
+    build: (windowKey) => getCached(licensingCache, licensingInFlight, `${windowKey}|false`, false, () => buildLicensingReport(windowKey, false)),
+  },
+];
+
+// Server-side equivalent of the client's own "Show All" (client.js's
+// load('all', ...)) -- that one fetches both real routes in parallel
+// itself since it already has to hit the network either way; this one
+// exists so another PAGE (Today Things) can get the exact same combined
+// result without an HTTP round trip to itself, by iterating SECTIONS
+// above instead of duplicating the domains+licensing pair.
+async function buildAllSections(windowKey) {
+  const win = WINDOWS[windowKey];
+  const results = await Promise.all(SECTIONS.map((s) => s.build(windowKey)));
+  const sections = {};
+  SECTIONS.forEach((s, i) => {
+    sections[s.key] = results[i];
+  });
+  return {
+    asOf: new Date().toISOString(),
+    window: windowKey,
+    windowLabel: win.label,
+    sections,
+    totalCount: results.reduce((sum, r) => sum + r.totalCount, 0),
+  };
+}
+
 const router = express.Router();
 
 function requireValidWindow(req, res) {
@@ -481,3 +535,11 @@ router.get('/licensing', async (req, res) => {
 });
 
 module.exports = router;
+// Named exports attached to the router function itself, same convention
+// @dashboard/rmm-filters/server.js already uses for its own
+// getRmmFilters() -- lets another page's server.js require this exact
+// file (e.g. @dashboard/coming-soon/server.js) for buildAllSections()
+// without that require also needing to be mounted as a second router.
+module.exports.WINDOWS = WINDOWS;
+module.exports.SECTIONS = SECTIONS;
+module.exports.buildAllSections = buildAllSections;

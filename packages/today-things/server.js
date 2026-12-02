@@ -12,6 +12,7 @@ const {
   isoDateAest,
   todayAestKey,
 } = require('@dashboard/autotask-client');
+const { buildAllSections: buildComingSoonSections } = require('@dashboard/coming-soon/server.js');
 
 // A real, generally-available TV Boards page -- the first section is
 // Service Calls, by request ("Let's put Service calls on this page
@@ -130,12 +131,15 @@ async function buildServiceCallRows(client, serviceCalls, { requireOpenTicket } 
 // Today's, tomorrow's, and Overdue's calls, fetched and shaped
 // separately (not merged into one list the way What's On's identical
 // today/tomorrow fetch does) -- this page renders them as genuinely
-// separate tables (a chronological + a resource-grouped view per group),
-// not one mixed list with a day tag telling them apart, so there's no
-// reason to combine them here just to split them again client-side.
-// Today and Tomorrow side by side with their own resource-grouped view,
-// then Overdue with its own pair below that -- three day-scoped groups,
-// by request.
+// separate tables, not one mixed list with a day tag telling them apart,
+// so there's no reason to combine them here just to split them again
+// client-side. Today, then Tomorrow, then Overdue, then This Week (see
+// buildThisWeek() below) -- four stacked groups, by request (This Week
+// originally went right after Today/Tomorrow, moved to last per a
+// follow-up correction). Each day-scoped group used to additionally carry
+// its own "grouped by Allocated Resource" view alongside the
+// chronological one -- removed by request ("remove the by Resource
+// views"), so each is just the one chronological list now.
 //
 // isComplete=false in every query, by request-equivalent reasoning to
 // What's On's own identical filter -- an already-finished call isn't
@@ -170,8 +174,16 @@ async function fetchTodayTomorrowOverdue() {
   const tomorrowWindowDays = isFriday ? 3 : 1; // Fri -> Sat+Sun+Mon; every other day -> just the 1 day after today
   const tomorrowEndISO = aestToUtcIso(ty, tm, td + 1 + tomorrowWindowDays);
   const overduePastStartISO = aestToUtcIso(ty, tm, td - 14);
+  // Next 7 Days' own Service Calls group, by request ("Include next 7
+  // days Service calls in the Next 7 Days section") -- everything from
+  // right where the Tomorrow window above ends through 7 days from today
+  // inclusive (today+8 exclusive), the same day-2-through-7 (or 4-through-7
+  // on a widened Friday) span client.js's own splitThisWeekRows() already
+  // carves the Domain Expiry/Subscription rows into for this exact box.
+  const upcomingStartISO = tomorrowEndISO;
+  const upcomingEndISO = aestToUtcIso(ty, tm, td + 8);
 
-  const [todayCalls, tomorrowCalls, overdueCalls] = await Promise.all([
+  const [todayCalls, tomorrowCalls, overdueCalls, upcomingCalls] = await Promise.all([
     listAll(client.serviceCalls, [
       { op: 'gte', field: 'startDateTime', value: todayStartISO },
       { op: 'lt', field: 'startDateTime', value: tomorrowStartISO },
@@ -187,23 +199,34 @@ async function fetchTodayTomorrowOverdue() {
       { op: 'lt', field: 'startDateTime', value: todayStartISO },
       { op: 'eq', field: 'isComplete', value: false },
     ]),
+    listAll(client.serviceCalls, [
+      { op: 'gte', field: 'startDateTime', value: upcomingStartISO },
+      { op: 'lt', field: 'startDateTime', value: upcomingEndISO },
+      { op: 'eq', field: 'isComplete', value: false },
+    ]),
   ]);
 
-  const [todayRows, tomorrowRows, overdueRows] = await Promise.all([
+  const [todayRows, tomorrowRows, overdueRows, upcomingRows, thisWeek, deadlineTickets] = await Promise.all([
     buildServiceCallRows(client, todayCalls),
     buildServiceCallRows(client, tomorrowCalls),
     buildServiceCallRows(client, overdueCalls, { requireOpenTicket: true }),
+    // No requireOpenTicket -- same reasoning as Today/Tomorrow (both
+    // forward-looking, not past), see that option's own comment above.
+    buildServiceCallRows(client, upcomingCalls),
+    buildThisWeek(),
+    buildDeadlineTickets(client, { todayStartISO, tomorrowStartISO, tomorrowEndISO, upcomingEndISO }),
   ]);
 
-  // Today/Tomorrow: chronological (by start time), same default order
-  // Service Calls' own page and What's On both already use. Overdue:
-  // latest first (reversed), by request-equivalent reasoning to What's
-  // On's own identical ordering for its past-incomplete group -- the most
-  // recently missed call surfaces at the top of its own table rather than
-  // the bottom.
+  // Today/Tomorrow/Next-7-Days-upcoming: chronological (by start time),
+  // same default order Service Calls' own page and What's On both already
+  // use. Overdue: latest first (reversed), by request-equivalent reasoning
+  // to What's On's own identical ordering for its past-incomplete group --
+  // the most recently missed call surfaces at the top of its own table
+  // rather than the bottom.
   todayRows.sort((a, b) => new Date(a.startDateTime) - new Date(b.startDateTime));
   tomorrowRows.sort((a, b) => new Date(a.startDateTime) - new Date(b.startDateTime));
   overdueRows.sort((a, b) => new Date(b.startDateTime) - new Date(a.startDateTime));
+  upcomingRows.sort((a, b) => new Date(a.startDateTime) - new Date(b.startDateTime));
 
   // Told to the client explicitly (rather than left to infer from how
   // many distinct dayKeys tomorrowRows happens to contain) -- a sparse
@@ -211,7 +234,119 @@ async function fetchTodayTomorrowOverdue() {
   // indistinguishable from an ordinary single-day Tomorrow table, and
   // client.js needs to know whether to show each row's own Sat/Sun/Mon
   // weekday label at all.
-  return { today: todayRows, tomorrow: tomorrowRows, tomorrowMultiDay: isFriday, overdue: overdueRows };
+  return {
+    today: todayRows,
+    tomorrow: tomorrowRows,
+    tomorrowMultiDay: isFriday,
+    overdue: overdueRows,
+    upcoming: upcomingRows,
+    thisWeek,
+    deadlineTickets,
+  };
+}
+
+// "This Week" -- Domain Expiries + Ingram Micro Subscriptions, by request
+// ("Include into this list Domain Expiries coming up and Ingram Micro
+// Subscriptions... Renewing Annuals, Terminating Annuals, and
+// Terminating Monthlys. You can use the concepts and queries for the
+// 'Show All' 7 days on the Coming Soon page for this"). Reuses THAT
+// page's own SECTIONS registry (@dashboard/coming-soon/server.js's
+// buildAllSections()) instead of hardcoding a domains+licensing pair
+// here -- by request, "When new items are added to that Coming Soon page
+// dropdown in the future, these should automatically get included in
+// that view" (see SECTIONS' own comment on that page for the real
+// mechanism/limits of "automatically"). The window is fixed at 7 days --
+// a wall display's "This Week" has one fixed meaning, unlike Coming
+// Soon's own reader-adjustable dropdown. Each section result is already
+// cached there for 20 minutes on its own (REPORT_CACHE_TTL_MS), so this
+// doesn't get its own separate cache layer here beyond the 10-minute one
+// fetchTodayTomorrowOverdue() as a whole already sits behind.
+// Failure here is caught and reported inline (thisWeek.error) rather than
+// rejecting the whole page -- a TPP or Ingram outage has nothing to do
+// with the Service Calls sections above it, and shouldn't blank out a
+// wall display over it.
+async function buildThisWeek() {
+  try {
+    return await buildComingSoonSections('7');
+  } catch (err) {
+    console.error('today-things: This Week (Coming Soon sections) failed:', err.message);
+    return { error: err.message, sections: {}, totalCount: 0 };
+  }
+}
+
+// Tickets whose priority is "P1 - DEADLINE" (picklist ID 8, confirmed
+// live the same way @dashboard/strety-autotask-sync/metrics.js's own
+// P1_DEADLINE_ID already is) -- by request ("Do you think we can get
+// Deadline tickets and include them like Service calls?" / confirmed
+// "P1 Deadline only please", NOT bundled with "P1 - CRITICAL" the way
+// that Strety metric treats the two as one combined "Urgent/Deadlines"
+// group). Bucketed by dueDateTime into the SAME four day-scoped groups
+// Service Calls already use, over the SAME boundaries that function
+// already computed (passed in rather than recomputed). Confirmed live:
+// 52 open P1-DEADLINE tickets account-wide, every one with a real
+// dueDateTime, currently none overdue -- a narrow, well-maintained list,
+// nothing like Service Calls' own "well over a thousand ancient rows"
+// problem, so Overdue here has NO lookback bound at all (unlike Service
+// Calls' own 2-week one) -- same as Strety's "EOD - Urgent/Deadlines"/
+// "EOD - Tickets Overdue" metrics, which don't bound by age either. A
+// due date beyond 7 days out (several real ones run into January) is
+// simply not shown anywhere on this page, same as a Domain Expiry or
+// Subscription beyond Next 7 Days' own window isn't.
+const P1_DEADLINE_PRIORITY_ID = 8; // "P1 - DEADLINE"
+
+async function buildDeadlineTickets(client, { todayStartISO, tomorrowStartISO, tomorrowEndISO, upcomingEndISO }) {
+  const tickets = await listAll(client.tickets, [
+    { op: 'notIn', field: 'status', value: CLOSED_TICKET_STATUSES },
+    { op: 'eq', field: 'priority', value: P1_DEADLINE_PRIORITY_ID },
+  ]);
+  // Confirmed live every real one carries a dueDateTime (52 of 52) -- the
+  // rare one that doesn't has nothing to bucket it by, so it's dropped
+  // rather than guessed at.
+  const withDue = tickets.filter((t) => t.dueDateTime);
+  const empty = { today: [], tomorrow: [], overdue: [], upcoming: [] };
+  if (withDue.length === 0) return empty;
+
+  const uniqueCompanyIds = [...new Set(withDue.map((t) => t.companyID).filter((id) => id !== null && id !== undefined))];
+  const [statusLabels] = await Promise.all([
+    getPicklistLabels(client.tickets, 'status'),
+    mapWithConcurrency(uniqueCompanyIds, 3, (id) => resolveCompanyName(client, id)),
+  ]);
+
+  const rows = [];
+  for (const t of withDue) {
+    rows.push({
+      id: t.id,
+      ticketNumber: t.ticketNumber,
+      title: t.title,
+      companyName: await resolveCompanyName(client, t.companyID),
+      dueDateTime: t.dueDateTime,
+      dueDayKey: isoDateAest(t.dueDateTime),
+      status: statusLabels.get(t.status) || `#${t.status}`,
+      ticketUrl: await getTicketUrl(t.id),
+    });
+  }
+
+  // Date objects, not raw ISO-string comparison -- same discipline every
+  // other date boundary check on this page already follows (see
+  // buildServiceCallRows()' own sort calls), since a string compare would
+  // only be safe if every value involved shared the exact same format.
+  const todayStartMs = new Date(todayStartISO).getTime();
+  const tomorrowStartMs = new Date(tomorrowStartISO).getTime();
+  const tomorrowEndMs = new Date(tomorrowEndISO).getTime();
+  const upcomingEndMs = new Date(upcomingEndISO).getTime();
+  const dueMs = (r) => new Date(r.dueDateTime).getTime();
+
+  const today = rows.filter((r) => dueMs(r) >= todayStartMs && dueMs(r) < tomorrowStartMs);
+  const tomorrow = rows.filter((r) => dueMs(r) >= tomorrowStartMs && dueMs(r) < tomorrowEndMs);
+  const overdue = rows.filter((r) => dueMs(r) < todayStartMs);
+  const upcoming = rows.filter((r) => dueMs(r) >= tomorrowEndMs && dueMs(r) < upcomingEndMs);
+
+  today.sort((a, b) => dueMs(a) - dueMs(b));
+  tomorrow.sort((a, b) => dueMs(a) - dueMs(b));
+  overdue.sort((a, b) => dueMs(b) - dueMs(a)); // latest first, same as Overdue service calls
+  upcoming.sort((a, b) => dueMs(a) - dueMs(b));
+
+  return { today, tomorrow, overdue, upcoming };
 }
 
 // Short-lived cache, same reasoning Service Calls' own REPORT_CACHE_TTL_MS
@@ -275,8 +410,8 @@ const router = express.Router();
 
 router.get('/', async (req, res) => {
   try {
-    const { today, tomorrow, tomorrowMultiDay, overdue } = await getTodayTomorrowOverdue(req.query.force === 'true');
-    res.json({ asOf: new Date().toISOString(), today, tomorrow, tomorrowMultiDay, overdue });
+    const { today, tomorrow, tomorrowMultiDay, overdue, upcoming, thisWeek, deadlineTickets } = await getTodayTomorrowOverdue(req.query.force === 'true');
+    res.json({ asOf: new Date().toISOString(), today, tomorrow, tomorrowMultiDay, overdue, upcoming, thisWeek, deadlineTickets });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: err.message });

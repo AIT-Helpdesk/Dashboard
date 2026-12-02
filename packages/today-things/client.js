@@ -3,19 +3,37 @@ export const label = "Today Things";
 
 // A TV Boards page, by request -- meant to be glanced at on a wall
 // display, not clicked through like a normal work page. Service Calls is
-// the first section ("Let's put Service calls on this page first"), more
-// to follow later. Three day-scoped groups -- Today, Tomorrow, and
-// Overdue (calls before today, still incomplete, whose ticket is still
-// open -- see server.js) -- each shown as two views side by side,
-// by request: chronological (left, the same default order Service Calls'
-// own page and What's On both already use) and grouped by Allocated
-// Resource with Unallocated first (right). Every row's own click-to-open
-// popup (Open ticket/Change Date/Time/Mark Complete/Mark as Onsite TBA/
-// Mark as Onsite Arranged) is a straight port of What's On's own Service
-// Calls section (ttDayTag()/serviceCallRowHtml()/openServiceCallMenu()
-// there) -- same cross-page calls to Service Calls' own already-live
-// routes (packages/service-calls/server.js), not a duplicated write; this
-// page has no writes of its own at all.
+// the first section ("Let's put Service calls on this page first").
+// Today, Tomorrow, and Overdue (calls before today, still incomplete,
+// whose ticket is still open -- see server.js) each show their own
+// chronological list -- same default order Service Calls' own page and
+// What's On both already use (Overdue is latest-first instead, see
+// server.js). These three used to each additionally show a second
+// "grouped by Allocated Resource" view alongside the chronological one --
+// removed by request ("remove the by Resource views"). This left
+// chronological list's own allocated-resource text is now bolded by
+// request too (see .today-things-list's own rule in styles.css). Every
+// row's own click-to-open popup (Open ticket/Change Date/Time/Mark
+// Complete/Mark as Onsite TBA/Mark as Onsite Arranged) is a straight port
+// of What's On's own Service Calls section (ttDayTag()/
+// serviceCallRowHtml()/openServiceCallMenu() there) -- same cross-page
+// calls to Service Calls' own already-live routes
+// (packages/service-calls/server.js), not a duplicated write; this page
+// has no writes of its own at all.
+//
+// A fourth group, Next 7 Days (blue pill -- originally labelled "This
+// Week", renamed by request), covers its own Service Calls (days 2-7,
+// the Autotask query right after Tomorrow's own window ends -- by
+// request, "Include next 7 days Service calls in the Next 7 Days
+// section") plus Domain Expiries + Ingram Micro Subscriptions over the
+// same fixed 7-day window, reusing Coming Soon's own queries for the
+// latter (see thisWeekColumnHtml() below and server.js's
+// buildThisWeek()) rather than a new data source of its own. Laid out as
+// its own column on the RIGHT, with Today/Tomorrow/Overdue stacked down
+// the LEFT (by request, ".today-things-left-column"/"-right-column" in
+// styles.css, an even 50/50 split) -- not a return of the old
+// chronological/by-Resource 2-up pairing those three groups used to
+// have, which was removed entirely (see above).
 
 let lastData = null; // module-scope, survives the shell's teardown/re-mount, same convention every other page here uses
 // The real ServiceCalls.status picklist (see GET /api/service-calls/statuses
@@ -74,7 +92,7 @@ export function mount(container) {
     <div class="today-things-page">
       <header class="page-header today-things-header">
         <div class="date-form">
-          <button type="button" id="refresh-button">Refresh</button>
+          <button type="button" id="refresh-button" class="button-link button-link--small refresh-button--emphasis">Refresh</button>
         </div>
       </header>
       <p id="status" class="status">Loading...</p>
@@ -94,6 +112,17 @@ export function mount(container) {
   // delegation), same convention What's On's own #tt-columns listener
   // uses for this identical row-click-opens-a-popup behaviour.
   resultsEl.addEventListener('click', (e) => {
+    const deadlineRow = e.target.closest('[data-deadline-ticket-url]');
+    if (deadlineRow) {
+      // No popup menu, unlike Service Calls -- a Deadline Ticket row has
+      // no cross-page action route behind it (these are plain Tickets,
+      // not ServiceCalls), so a click just opens the ticket directly,
+      // same window.open(...) convention Service Calls' own "Open ticket"
+      // menu item already uses.
+      e.preventDefault();
+      window.open(deadlineRow.dataset.deadlineTicketUrl, '_blank', 'noopener,noreferrer,width=1200,height=900');
+      return;
+    }
     const row = e.target.closest('[data-sc-id]');
     if (!row) return;
     e.preventDefault();
@@ -138,101 +167,160 @@ export function mount(container) {
 
   function render(data) {
     statusEl.hidden = true;
+    // A Domain Expiry/Subscription actually due TODAY or TOMORROW moves
+    // into the matching Today/Tomorrow box instead of sitting in Next 7
+    // Days, by request ("Why are there renewals for TODAY and TOMORROW in
+    // the list on the right ... PUT THE TODAY things in today, and the
+    // TOMORROW things in tomorrow") -- splitThisWeekRows() below buckets
+    // each row by its own `daysUntilExpiry`, the same Friday-widens-to-
+    // Sat/Sun/Mon window `data.tomorrowMultiDay` already describes for
+    // Tomorrow's own service calls, so a domain expiring Saturday when
+    // today is Friday lands under Tomorrow here too, consistently. Only
+    // what's left over (days 2+, or 4+ on a widened Friday) stays in Next
+    // 7 Days on the right. Today, Tomorrow, Overdue stacked down the LEFT,
+    // Next 7 Days as its own box on the RIGHT, by request ("I want all of
+    // today, then all of tomorrow, then Overdues on the left. Then Next 7
+    // days on the right."). Each of Today/Tomorrow/Overdue used to ALSO
+    // render a second "grouped by Allocated Resource" column side by side
+    // -- that was removed by request ("remove the by Resource views");
+    // this left/right split is a different, page-level 2-up layout, not a
+    // return of that one (see .today-things-columns' own comment in
+    // styles.css).
+    const thisWeekOk = data.thisWeek && !data.thisWeek.error;
+    const domainsAll = thisWeekOk && data.thisWeek.sections.domains ? data.thisWeek.sections.domains.rows : [];
+    const licensingAll = thisWeekOk && data.thisWeek.sections.licensing ? data.thisWeek.sections.licensing.rows : [];
+    const domainsSplit = splitThisWeekRows(domainsAll, data.tomorrowMultiDay);
+    const licensingSplit = splitThisWeekRows(licensingAll, data.tomorrowMultiDay);
+    // Deadline Tickets ("P1 - DEADLINE" priority, by request -- "Do you
+    // think we can get Deadline tickets and include them like Service
+    // calls?" / "P1 Deadline only please") -- already bucketed server-side
+    // (server.js's own buildDeadlineTickets()) into the exact same four
+    // day-scoped groups Service Calls use, so no client-side splitting
+    // needed here the way Domains/Subscriptions' single 7-day batch needs
+    // splitThisWeekRows() above.
+    const deadline = data.deadlineTickets || { today: [], tomorrow: [], overdue: [], upcoming: [] };
+
     resultsEl.innerHTML = `
       <div class="today-things-columns">
-        ${serviceCallColumnHtml('today', data.today)}
-        ${serviceCallColumnHtml('today', data.today, { byResource: true })}
-      </div>
-      <div class="today-things-columns">
-        ${serviceCallColumnHtml('tomorrow', data.tomorrow, { showWeekday: data.tomorrowMultiDay })}
-        ${serviceCallColumnHtml('tomorrow', data.tomorrow, { byResource: true, showWeekday: data.tomorrowMultiDay })}
-      </div>
-      <div class="today-things-columns">
-        ${serviceCallColumnHtml('overdue', data.overdue)}
-        ${serviceCallColumnHtml('overdue', data.overdue, { byResource: true })}
+        <div class="today-things-left-column">
+          ${serviceCallColumnHtml('today', data.today, {
+            extraBodyHtml: extraThisWeekHtml(domainsSplit.today, licensingSplit.today) + deadlineTicketsHtml(deadline.today, null),
+          })}
+          ${serviceCallColumnHtml('tomorrow', data.tomorrow, {
+            showWeekday: data.tomorrowMultiDay,
+            extraBodyHtml: extraThisWeekHtml(domainsSplit.tomorrow, licensingSplit.tomorrow) + deadlineTicketsHtml(deadline.tomorrow, null),
+          })}
+          ${serviceCallColumnHtml('overdue', data.overdue, { extraBodyHtml: deadlineTicketsHtml(deadline.overdue, 'overdue') })}
+        </div>
+        <div class="today-things-right-column">
+          ${thisWeekColumnHtml(data.thisWeek, data.upcoming, deadline.upcoming, domainsSplit.rest, licensingSplit.rest)}
+        </div>
       </div>
     `;
   }
 
-  // One column's card -- shared shell for both the chronological and
-  // resource-grouped views, same "empty vs. populated reads consistently"
-  // reasoning What's On's own ttColumn() follows for its three columns.
-  // Overdue's rows additionally fold their own date into the time text
-  // (showDate, derived from dayScope) -- Today's and Tomorrow's own
-  // tables are each USUALLY single-day (the header pill already says
-  // which), but Overdue spans up to 2 weeks of different dates, so its
-  // rows need their own date shown to tell them apart. Tomorrow is the
-  // one exception to "usually" -- on a Friday it widens to Saturday
-  // through Monday (see server.js's own comment), so its rows get their
-  // own short weekday label instead (showWeekday, from the caller's own
-  // `data.tomorrowMultiDay` -- server-told, not inferred from how many
-  // distinct dates happen to show up, so a sparse Friday with only one
-  // Monday call still gets labelled correctly). The chronological (left)
-  // list shows each row's full ticket/service-call detail line
-  // (showDetails); the by-Resource (right) list doesn't repeat it and
-  // additionally drops the allocation text before the description
-  // (hideAllocation) -- both by request, since the resource-group heading
-  // already says who's allocated there.
-  function serviceCallColumnHtml(dayScope, rows, { byResource = false, showWeekday = false } = {}) {
-    const showDate = dayScope === 'overdue';
-    let body;
-    if (!rows || rows.length === 0) {
-      // Empty box, no "Nothing scheduled." message, by request -- a wall
-      // display reads an empty box as "nothing here" on its own; the text
-      // was just extra noise across all three day-scopes.
-      body = '';
-    } else if (byResource) {
-      body = groupedByResourceHtml(rows, { showDate, showWeekday });
-    } else {
-      body = `<ul class="today-things-list">${rows.map((row) => serviceCallRowHtml(row, { showDate, showWeekday, showDetails: true })).join('')}</ul>`;
-    }
+  // daysUntilExpiry === 0 -> today; 1 (or 1-3 on a widened Friday, same
+  // window Tomorrow's own service calls use) -> tomorrow; everything else
+  // -> rest (shown in Next 7 Days). Coming Soon's own 7-day window never
+  // returns a negative daysUntilExpiry (its `minDays: 0`), so there's
+  // nothing here for Overdue to ever pick up.
+  function splitThisWeekRows(rows, tomorrowMultiDay) {
+    const tomorrowMaxDays = tomorrowMultiDay ? 3 : 1;
+    return {
+      today: rows.filter((r) => r.daysUntilExpiry === 0),
+      tomorrow: rows.filter((r) => r.daysUntilExpiry >= 1 && r.daysUntilExpiry <= tomorrowMaxDays),
+      rest: rows.filter((r) => r.daysUntilExpiry > tomorrowMaxDays),
+    };
+  }
+
+  // Appended below Today's/Tomorrow's own service-call list (see
+  // serviceCallColumnHtml()'s own extraBodyHtml) -- omitted entirely when
+  // empty (by request, "no need for the 'No {thing}...' messages ...
+  // just leave it out if there are none" -- the same rule now applies
+  // everywhere on this page, Next 7 Days' own cards included).
+  function extraThisWeekHtml(domainsRows, licensingRows) {
+    return `${domainsRows.length > 0 ? domainsTableHtml(domainsRows) : ''}${licensingRows.length > 0 ? subscriptionsTableHtml(licensingRows) : ''}`;
+  }
+
+  // Deadline Tickets ("P1 - DEADLINE" priority), by request ("Do you think
+  // we can get Deadline tickets and include them like Service calls?" /
+  // "P1 Deadline only please") -- already bucketed server-side
+  // (server.js's own buildDeadlineTickets()), so this just renders
+  // whichever bucket's rows it's handed. Appended below Today's/
+  // Tomorrow's/Overdue's own service-call list, same "omitted entirely
+  // when empty" reasoning extraThisWeekHtml() above already follows --
+  // wrapped in the same fit-content thisWeekCardHtml() card Domains/
+  // Subscriptions use under Today/Tomorrow, for the same "a visually
+  // distinct card for a visually distinct kind of content" reason, even
+  // though a Deadline Ticket row is list-shaped (serviceCallRowHtml()'s
+  // own shape), not tabular.
+  function deadlineTicketsHtml(rows, dateStyle) {
+    if (!rows || rows.length === 0) return '';
+    return thisWeekCardHtml(`<ul class="today-things-list">${rows.map((t) => deadlineTicketRowHtml(t, dateStyle)).join('')}</ul>`);
+  }
+
+  // Next 7 Days' own Deadline Tickets group -- omitted entirely when
+  // empty (by request, "no need for the 'No {thing}...' messages ... just
+  // leave it out if there are none"), same as every other empty group on
+  // this page.
+  function upcomingDeadlineTicketsHtml(rows) {
+    if (!rows || rows.length === 0) return '';
+    return thisWeekCardHtml(`<ul class="today-things-list">${rows.map((t) => deadlineTicketRowHtml(t, 'upcoming')).join('')}</ul>`);
+  }
+
+  // Same row shape as serviceCallRowHtml() (time/pill, bold company name,
+  // cell-subtext description line, cell-subtext detail line) -- but no
+  // allocation text (a Ticket has no resource allocation the way a
+  // ServiceCall does) and no click-to-open POPUP (just a direct open --
+  // see mount()'s own data-deadline-ticket-url click handler) since there's
+  // no cross-page action route for a plain Ticket the way Service Calls'
+  // own routes give service calls one. `dateStyle` -- same meaning as
+  // serviceCallRowHtml()'s own option: null for Today/Tomorrow (single-day,
+  // plain time), 'overdue'/'upcoming' for Overdue/Next 7 Days (colored
+  // date+time pill, since either can span several different dates).
+  function deadlineTicketRowHtml(t, dateStyle) {
+    const timeHtml = dateStyle
+      ? `<span class="tt-tag ${dateStyle === 'overdue' ? 'tt-tag--overdue' : 'tt-tag--upcoming'}">${escapeHtml(formatShortDate(t.dueDayKey))}, ${escapeHtml(formatTime(t.dueDateTime))}</span>`
+      : `<span class="tt-time">${formatTime(t.dueDateTime)}</span>`;
+    return `
+      <li class="tt-deadline-ticket-row" data-deadline-ticket-url="${escapeHtml(t.ticketUrl || '')}">
+        ${timeHtml}
+        <strong>${escapeHtml(t.companyName)}</strong>
+        <span class="cell-subtext">${escapeHtml(t.ticketNumber)} -- ${escapeHtml(t.title)}</span>
+        <span class="cell-subtext today-things-detail-line">Status: ${escapeHtml(t.status)}</span>
+      </li>`;
+  }
+
+  // One Service Calls column's card -- Overdue's rows additionally fold
+  // their own date into the time text (dateStyle, derived from dayScope)
+  // -- Today's and Tomorrow's own tables are each USUALLY single-day (the
+  // header pill already says which), but Overdue spans up to 2 weeks of
+  // different dates, so its rows need their own date shown to tell them
+  // apart. Tomorrow is the one exception to "usually" -- on a Friday it
+  // widens to Saturday through Monday (see server.js's own comment), so
+  // its rows get their own short weekday label instead (showWeekday, from
+  // the caller's own `data.tomorrowMultiDay` -- server-told, not inferred
+  // from how many distinct dates happen to show up, so a sparse Friday
+  // with only one Monday call still gets labelled correctly).
+  // `extraBodyHtml` -- Today's/Tomorrow's own matching Domain Expiry/
+  // Subscription cards (see render()'s own comment), appended below the
+  // service-call list but still inside this same box/count.
+  function serviceCallColumnHtml(dayScope, rows, { showWeekday = false, extraBodyHtml = '' } = {}) {
+    const dateStyle = dayScope === 'overdue' ? 'overdue' : null;
+    // Empty box, no "Nothing scheduled." message, by request -- a wall
+    // display reads an empty box as "nothing here" on its own; the text
+    // was just extra noise across all three day-scopes.
+    const body =
+      !rows || rows.length === 0
+        ? ''
+        : `<ul class="today-things-list">${rows.map((row) => serviceCallRowHtml(row, { dateStyle, showWeekday, showDetails: true })).join('')}</ul>`;
     const pill = DAY_SCOPE_PILLS[dayScope];
-    const titleHtml = `
-      <span class="today-things-column-title">
-        <span class="tt-tag ${pill.cls}">${escapeHtml(pill.label)}</span>
-        ${byResource ? '<span class="today-things-column-title-suffix">by Resource</span>' : ''}
-      </span>`;
+    const titleHtml = `<span class="today-things-column-title"><span class="tt-tag ${pill.cls}">${escapeHtml(pill.label)}</span></span>`;
     return `
       <div class="resource-group today-things-column">
         <div class="resource-group-header">${titleHtml}<span class="count"> (${rows ? rows.length : 0})</span></div>
-        <div class="today-things-column-body">${body}</div>
+        <div class="today-things-column-body">${body}${extraBodyHtml}</div>
       </div>`;
-  }
-
-  // Grouped by resourceNames.join(', ') -- a call with more than one
-  // resource forms its own combined-name group rather than being split
-  // across each individual resource's group, same "picking one grouping
-  // key per call, not fanning it out" simplicity every other join on this
-  // dashboard defaults to absent a specific request to do otherwise.
-  // Unallocated sorts first (by request), every named group after it
-  // alphabetically. Every real resource-name heading is blue (by request
-  // -- reverted from an earlier per-day-scope green/amber/red tint), same
-  // var(--accent) blue .text-highlight-blue uses for an allocated name
-  // everywhere else on this dashboard; "Unallocated" stays red, same
-  // #dc2626 .text-highlight-red uses for that everywhere else too.
-  function groupedByResourceHtml(rows, { showDate = false, showWeekday = false } = {}) {
-    const byGroup = new Map(); // group label -> rows[]
-    for (const row of rows) {
-      const key = row.allocated ? row.resourceNames.join(', ') : 'Unallocated';
-      if (!byGroup.has(key)) byGroup.set(key, []);
-      byGroup.get(key).push(row);
-    }
-    const groupNames = [...byGroup.keys()].sort((a, b) => {
-      if (a === 'Unallocated') return -1;
-      if (b === 'Unallocated') return 1;
-      return a.localeCompare(b);
-    });
-    return groupNames
-      .map((name) => {
-        const groupRows = byGroup.get(name);
-        const headingModifier = name === 'Unallocated' ? 'today-things-resource-group-heading--unallocated' : 'today-things-resource-group-heading--resource';
-        return `
-        <div class="today-things-resource-group">
-          <div class="today-things-resource-group-heading ${headingModifier}">${escapeHtml(name)}</div>
-          <ul class="today-things-list">${groupRows.map((row) => serviceCallRowHtml(row, { showDate, showWeekday, hideAllocation: true })).join('')}</ul>
-        </div>`;
-      })
-      .join('');
   }
 
   // Same row shape as What's On's own serviceCallRowHtml() -- blue
@@ -241,26 +329,34 @@ export function mount(container) {
   // row as the click target for the popup menu below. NO day tag on
   // Today/Tomorrow normally (unlike What's On's copy) -- those two
   // tables are each usually already split by day, so a tag would just
-  // repeat what the column heading already says. Overdue is one
-  // exception -- `showDate` shows the row's date+time together in the
-  // same red `.tt-tag--overdue` pill (instead of the plain `.tt-time`
-  // every other row uses), by request, since that table alone can span
-  // up to 2 weeks of different dates. Tomorrow-on-a-Friday is the other
+  // repeat what the column heading already says. Overdue (and Next 7
+  // Days' own Service Calls group) are the exception -- `dateStyle` shows
+  // the row's date+time together in a colored pill (instead of the plain
+  // `.tt-time` every other row uses), by request, since both can span
+  // several different dates. Tomorrow-on-a-Friday is the other
   // -- `showWeekday` prefixes the plain time with a short weekday label
   // (e.g. "Sat, 11:30 am"), by request, no pill -- that table only ever
   // spans the 3 days of one long weekend, not weeks of unrelated dates,
   // so a plain text prefix reads as "this row's own day" rather than
   // needing the same visual weight as Overdue's colored badge.
   //
-  // `hideAllocation` (by-Resource lists only, by request) drops the blue/
-  // red allocation text before the description -- the resource-group
-  // heading above already says who's allocated, so repeating it on every
-  // row is redundant there. `showDetails` (chronological lists only, by
-  // request) adds two visible lines -- Ticket Number/Title, then Service
-  // Call/Ticket Status -- previously only available on hover via the
-  // tooltip below, which stays in place (still useful for the by-Resource
-  // rows, which don't get these visible lines).
-  function serviceCallRowHtml(row, { showDate = false, showWeekday = false, hideAllocation = false, showDetails = false } = {}) {
+  // The resource name itself is bolded (by request, "bold the Resource
+  // Name") via a page-scoped CSS override on .text-highlight-blue
+  // (.today-things-list's own rule in styles.css) rather than touching
+  // that shared class -- it's explicitly NOT bold everywhere else it's
+  // used on this dashboard (see that class's own comment). `showDetails`
+  // adds two visible lines -- Ticket Number/Title, then Service Call/
+  // Ticket Status -- previously only available on hover via the tooltip
+  // below, which stays in place regardless.
+  //
+  // `dateStyle` ('overdue' | 'upcoming' | null) picks the colored pill a
+  // multi-day table's rows need to tell their own date apart -- red
+  // .tt-tag--overdue for Overdue, blue .tt-tag--upcoming (by request, for
+  // Next 7 Days' own Service Calls group -- same "plain informational
+  // blue, not the alarming overdue red, for a future call" reasoning
+  // What's On's own ttDayTag() already documents for this identical
+  // distinction).
+  function serviceCallRowHtml(row, { dateStyle = null, showWeekday = false, showDetails = false } = {}) {
     const allocation = row.allocated
       ? `<span class="text-highlight-blue">&lt;${escapeHtml(row.resourceNames.join(', '))}&gt;</span>`
       : '<span class="text-highlight-red">Unallocated</span>';
@@ -273,19 +369,16 @@ export function mount(container) {
     const tooltip = tooltipLines.join('\n');
 
     let timeHtml;
-    if (showDate) {
-      timeHtml = `<span class="tt-tag tt-tag--overdue">${escapeHtml(formatShortDate(row.dayKey))}, ${escapeHtml(formatTime(row.startDateTime))}</span>`;
+    if (dateStyle) {
+      const dateTagCls = dateStyle === 'overdue' ? 'tt-tag--overdue' : 'tt-tag--upcoming';
+      timeHtml = `<span class="tt-tag ${dateTagCls}">${escapeHtml(formatShortDate(row.dayKey))}, ${escapeHtml(formatTime(row.startDateTime))}</span>`;
     } else if (showWeekday) {
       timeHtml = `<span class="tt-time">${escapeHtml(formatWeekdayShort(row.dayKey))}, ${formatTime(row.startDateTime)}</span>`;
     } else {
       timeHtml = `<span class="tt-time">${formatTime(row.startDateTime)}</span>`;
     }
 
-    const descriptionLine = hideAllocation
-      ? row.description
-        ? `<span class="cell-subtext">${escapeHtml(row.description)}</span>`
-        : ''
-      : `<span class="cell-subtext">${allocation}${row.description ? ` -- ${escapeHtml(row.description)}` : ''}</span>`;
+    const descriptionLine = `<span class="cell-subtext">${allocation}${row.description ? ` -- ${escapeHtml(row.description)}` : ''}</span>`;
 
     // Two separate labeled lines, by request -- 1. Ticket Number: Ticket
     // Title, 2. Service Call / Ticket Status, bold labels on both. When
@@ -310,6 +403,217 @@ export function mount(container) {
         ${descriptionLine}
         ${detailLines}
       </li>`;
+  }
+
+  // ---- "This Week" -- Domain Expiries coming up + Ingram Micro
+  // Subscriptions renewing/terminating, by request ("Include into this
+  // list Domain Expiries coming up and Ingram Micro Subscriptions...
+  // Renewing Annuals, Terminating Annuals, and Terminating Monthlys. You
+  // can use the concepts and queries for the 'Show All' 7 days on the
+  // Coming Soon page for this"). data.thisWeek is server.js's own
+  // buildThisWeek() result -- the exact same combined shape Coming Soon's
+  // own "Show All" produces at a fixed 7-day window, reusing that page's
+  // SECTIONS registry so a future section added there flows through here
+  // too (see that registry's own comment for the real mechanism). The
+  // table markup below is a direct port of that page's own domainsTable()/
+  // licensingTable() (packages/coming-soon/client.js) -- not shared code,
+  // same convention this file's own serviceCallRowHtml() already follows
+  // for its own port from What's On. No "Show Monthly Renewing Licenses"
+  // button here (unlike that page) -- this is a glance-only wall display,
+  // not a page meant to be clicked through, and the default view (Annual
+  // either way, Monthly only when terminating) is exactly what was asked
+  // for. ----
+  // domainsRows/licensingRows are already the LEFTOVER rows -- render()'s
+  // own splitThisWeekRows() has already pulled anything due today/tomorrow
+  // out into those boxes, by request (see render()'s own comment). The
+  // Service Calls group (upcomingRows, server.js's own `upcoming`, by
+  // request "Include next 7 days Service calls in the Next 7 Days
+  // section") is rendered regardless of whether thisWeek itself failed --
+  // it comes straight from Autotask via the exact same reliable query as
+  // Today/Tomorrow/Overdue, nothing to do with the TPP/Ingram-backed
+  // Domains/Subscriptions data, so one failing shouldn't hide the other.
+  // The count badge is this box's own real total across both sources, not
+  // thisWeek.totalCount (which would otherwise double-count Domain
+  // Expiry/Subscription rows shown twice, once here and once under
+  // Today/Tomorrow).
+  function thisWeekColumnHtml(thisWeek, upcomingRows, deadlineUpcomingRows, domainsRows, licensingRows) {
+    // Labelled "Next 7 Days" on screen (by request, renamed from "This
+    // Week") -- internal names (thisWeek, buildThisWeek(), etc.) are left
+    // alone, since they just mirror the server's own data.thisWeek field.
+    const pill = '<span class="today-things-column-title"><span class="tt-tag tt-tag--upcoming">Next 7 Days</span></span>';
+    const serviceCallsHtml = upcomingServiceCallsHtml(upcomingRows);
+    const deadlineHtml = upcomingDeadlineTicketsHtml(deadlineUpcomingRows);
+
+    let comingSoonHtml;
+    let comingSoonCount;
+    if (!thisWeek || thisWeek.error) {
+      // A TPP/Ingram outage shouldn't blank out this whole page -- see
+      // server.js's own buildThisWeek() comment -- so this box just shows
+      // its own error for THIS portion, alongside the Service Calls/
+      // Deadline Tickets groups above (both plain Autotask queries,
+      // nothing to do with TPP/Ingram), rather than taking the whole box
+      // (or the rest of the page) down with it.
+      comingSoonHtml = `<p class="status error">Could not load Domain Expiries/Subscriptions: ${escapeHtml(thisWeek ? thisWeek.error : 'unknown error')}</p>`;
+      comingSoonCount = 0;
+    } else {
+      // Omitted entirely when empty (by request, "no need for the
+      // 'No {thing}...' messages ... just leave it out if there are
+      // none"), same as every other empty group on this page.
+      comingSoonHtml = `${domainsRows.length > 0 ? domainsTableHtml(domainsRows) : ''}${licensingRows.length > 0 ? subscriptionsTableHtml(licensingRows) : ''}`;
+      comingSoonCount = domainsRows.length + licensingRows.length;
+    }
+    const deadlineCount = deadlineUpcomingRows ? deadlineUpcomingRows.length : 0;
+    return `
+      <div class="resource-group today-things-column">
+        <div class="resource-group-header">${pill}<span class="count"> (${(upcomingRows ? upcomingRows.length : 0) + deadlineCount + comingSoonCount})</span></div>
+        <div class="today-things-column-body">${serviceCallsHtml}${deadlineHtml}${comingSoonHtml}</div>
+      </div>`;
+  }
+
+  // Next 7 Days' own Service Calls group, by request ("Include next 7
+  // days Service calls in the Next 7 Days section") -- same row shape as
+  // Today/Tomorrow/Overdue (serviceCallRowHtml(), click-to-open popup and
+  // all), `dateStyle: 'upcoming'` for the blue date+time pill since this
+  // list alone can span several different dates. No heading (same "we
+  // know what they are" reasoning Domains/Subscriptions' own headings
+  // were dropped for) -- wrapped in the same headerless thisWeekCardHtml()
+  // card when there are rows, omitted entirely when empty (by request,
+  // "no need for the 'No {thing}...' messages ... just leave it out if
+  // there are none").
+  function upcomingServiceCallsHtml(rows) {
+    if (!rows || rows.length === 0) return '';
+    const list = `<ul class="today-things-list">${rows.map((row) => serviceCallRowHtml(row, { dateStyle: 'upcoming', showDetails: true })).join('')}</ul>`;
+    return thisWeekCardHtml(list);
+  }
+
+  // Every real group of rows here is its OWN shaded-border card
+  // (.resource-group), exactly the same card look as the
+  // Today/Tomorrow/Overdue columns above it -- by request, the first
+  // version of this section used a plain unshaded heading instead, which
+  // rendered as oversized bare black text next to this page's otherwise
+  // consistently-shaded cards ("That is absolutely horrible"). It used to
+  // ALSO carry its own "Domains"/"Subscriptions" .resource-group-header
+  // bar (name + count) -- dropped entirely, by request ("Remove the
+  // Subscriptions and Domains Headings, we know what they are"): the
+  // table/placeholder text alone already says what it is. today-things-
+  // week-card (styles.css) shrinks the card + its table to fit their real
+  // content width (by request, "don't make the tables 100% width... fit
+  // the content" -- same standing dashboard-wide convention several other
+  // pages' own tables already follow, not a one-off here) and shrinks the
+  // text down to match .cell-subtext's own size (by request, "like the
+  // Service Call description text"). Callers all now omit an empty group
+  // entirely rather than passing an empty-state placeholder through it
+  // (by request, "no need for the 'No {thing}...' messages ... just
+  // leave it out if there are none") -- this function itself still just
+  // renders whatever bodyHtml it's handed, so it has no empty-state logic
+  // of its own to remove.
+  function thisWeekCardHtml(bodyHtml) {
+    return `
+      <div class="resource-group today-things-week-card">
+        ${bodyHtml}
+      </div>`;
+  }
+
+  // Autotask Client, Domain, Days only -- by request ("Domains: Display as
+  // Autotask Client, Domain, Days"), trimmed down from Coming Soon's own
+  // domainsTable() (TPP Client/Category/Expiry Date/Auto-Renews dropped).
+  // No header row at all (by request, "No column Headers") -- a
+  // glance-only wall display reading 1-13 rows doesn't need column labels
+  // repeated. Bold everywhere it appears (by request, "The domains
+  // section... everywhere that it appears... Bold please") -- scoped to
+  // this table's own class (`tt-week-domains-table`), not the shared
+  // `.today-things-week-card td` rule Subscriptions also uses. This is
+  // the SAME markup/function wherever it's called (Today/Tomorrow's own
+  // appended card as well as Next 7 Days' copy), so one class covers both
+  // without needing to know which box it's rendering into.
+  function domainsTableHtml(rows) {
+    const table = `
+      <table class="tt-week-domains-table">
+        <tbody>
+          ${rows
+            .map(
+              (r) => `
+          <tr>
+            <td>${r.autotaskClientName ? escapeHtml(r.autotaskClientName) : '<span class="inline-subtext">Not matched</span>'}</td>
+            <td>${escapeHtml(r.domainName)}</td>
+            <td class="ticket-number">${formatComingSoonDays(r.daysUntilExpiry)}</td>
+          </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>`;
+    return thisWeekCardHtml(table);
+  }
+
+  // Client, Annual or Monthly, Days, Auto-Renews, Invoice -- all in ONE
+  // row per subscription, by request. Subscription itself is NOT a column
+  // any more -- by request ("reduce the width of the Subscriptions tables
+  // by having all the data in one row except the Subscription name and
+  // put that underneath"), it's a second `<tr>` of its own, a single
+  // `<td colspan="5">` spanning the whole width right under that
+  // subscription's own data row, indented (by request, "indent the
+  // Product names on the second row") -- `.tt-week-subrow` in styles.css
+  // drops its border/top-padding so it still reads as part of the row
+  // above, not a new record. The data row's own grey text is bold (by
+  // request, "Bold the top line Grey text in subscriptions") -- scoped to
+  // this table's own class (`tt-week-subs-table`), not the shared
+  // `.today-things-week-card td` rule Domains also uses, and excluding
+  // `.tt-week-subrow` so the Product name underneath stays regular weight.
+  // Client name never wraps (by request, "Don't wrap client name") --
+  // long names like "Pettener Business Services Pty Ltd (Baker Pettener)"
+  // were wrapping across 2 lines and making the row taller than it needed
+  // to be. One flat table (not split into separate Annual/Monthly cards
+  // like Coming Soon's own licensingTable() does) -- the term itself is
+  // just another column, same rows already filtered server-side (Annual
+  // either way, Monthly only when terminating -- see Coming Soon's own
+  // showsByDefault()). No header row (by request, "No column Headers").
+  function subscriptionsTableHtml(rows) {
+    const table = `
+      <table class="tt-week-subs-table">
+        <tbody>
+          ${rows
+            .map(
+              (r) => `
+          <tr>
+            <td class="tt-week-nowrap">${escapeHtml(r.companyName || r.clientName)}</td>
+            <td>${r.term === 'annual' ? 'Annual' : 'Monthly'}</td>
+            <td class="ticket-number">${formatComingSoonDays(r.daysUntilExpiry)}</td>
+            <td class="${r.autoRenews ? 'cell-flag-green' : 'cell-flag-red'}">${r.autoRenews ? 'Yes' : 'No'}</td>
+            <td class="cs-invoice-cell">${r.term === 'annual' ? thisWeekInvoiceCellHtml(r) : ''}</td>
+          </tr>
+          <tr class="tt-week-subrow">
+            <td colspan="5">${escapeHtml(r.name)}</td>
+          </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>`;
+    return thisWeekCardHtml(table);
+  }
+
+  // Invoice EXISTENCE near the renewal date (Coming Soon's own
+  // findMatchingInvoice() on the server side), not genuine send/delivery
+  // confirmation -- Autotask has no field for that. Annual-only, same as
+  // that page -- a monthly subscription auto-bills every month with no
+  // single "has THIS renewal been invoiced" question to ask, which is why
+  // subscriptionsTableHtml() above never calls this for a monthly row.
+  function thisWeekInvoiceCellHtml(r) {
+    if (!r.invoiceNumber) return '<span class="inline-subtext">No invoice found</span>';
+    if (!r.invoicePaid) return `<span class="cell-flag-red">${escapeHtml(r.invoiceNumber)}</span>`;
+    return `${escapeHtml(r.invoiceNumber)} <span class="cell-flag-green">[PAID]</span>`;
+  }
+
+  // Same "in N days"/"Today"/"N days ago" formatting as Coming Soon's own
+  // formatDays() -- named with a ThisWeek/ComingSoon prefix here to avoid
+  // colliding with this file's own formatTime()/formatShortDate(), which
+  // format full datetimes for the Service Calls rows above, not these
+  // plain expiry dates. No equivalent formatComingSoonDate() -- by
+  // request, neither table shows the raw expiry date any more, just this
+  // relative Days figure.
+  function formatComingSoonDays(days) {
+    if (days === 0) return 'Today';
+    if (days > 0) return `in ${days} day${days === 1 ? '' : 's'}`;
+    return `${Math.abs(days)} day${Math.abs(days) === 1 ? '' : 's'} ago`;
   }
 
   // ---- Open ticket / Change Date/Time / Mark Complete / Onsite status

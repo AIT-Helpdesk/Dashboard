@@ -3359,6 +3359,18 @@ h1 {
 .tt-service-call-row:hover {
   background: var(--section-header-bg);
 }
+/* Today Things' own Deadline Ticket rows (client.js's own
+   deadlineTicketRowHtml()) -- same clickable-row look as
+   .tt-service-call-row above, as its own class rather than reusing that
+   one directly since these aren't service calls (no data-sc-id, a plain
+   ticket-open click instead -- see client.js's own
+   data-deadline-ticket-url handler). */
+.tt-deadline-ticket-row {
+  cursor: pointer;
+}
+.tt-deadline-ticket-row:hover {
+  background: var(--section-header-bg);
+}
 .tt-time {
   color: var(--muted);
   font-size: 0.85rem;
@@ -3467,15 +3479,23 @@ a.tt-tag {
   zoom: 1.5;
 }
 
-/* Today Things (TV Boards) -- Service Calls, three rows of two columns
-   each (Today, Tomorrow, Overdue -- each split into chronological +
-   grouped by Allocated Resource), by request. Same 2-column grid shape as
-   What's On's own .tt-columns (see that rule's own comment), just 2
-   columns instead of 3 -- this page has one data source so far, not
-   three. */
+/* Today Things (TV Boards) -- Today/Tomorrow/Overdue stacked down the
+   LEFT, Next 7 Days on its own on the RIGHT, by request ("I want all of
+   today, then all of tomorrow, then Overdues on the left. Then Next 7
+   days on the right"). Was a plain 2-column grid of day-scoped groups
+   earlier (each split into chronological + grouped by Allocated Resource
+   side by side) -- that pairing was removed by request ("remove the by
+   Resource views"), and this left/right split is a different, later,
+   page-level 2-up layout, not a return of it. Even 50/50 split, by
+   request -- first tried 2fr/1fr (left wider, reasoning that Service
+   Calls' own rows want more room than Next 7 Days' compact tables do),
+   but asked to make both halves the page width evenly instead. The
+   Today/Tomorrow/Overdue boxes themselves still stretch to fill however
+   wide their own column track is (ordinary block-level width, same as
+   before) -- only the track ratio itself changed here. */
 .today-things-columns {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: 1fr 1fr;
   gap: 3px;
   margin-bottom: 3px;
 }
@@ -3484,25 +3504,30 @@ a.tt-tag {
     grid-template-columns: 1fr;
   }
 }
+.today-things-left-column,
+.today-things-right-column {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
 /* Overrides .resource-group's own 1rem margin-bottom, by request (a "just
    a couple of pixels" gap between boxes) -- that margin would otherwise
-   add its own trailing space inside every grid track ON TOP OF
-   .today-things-columns' own gap/margin-bottom above, since Grid doesn't
-   collapse a child's margin the way normal block flow would. */
+   add its own trailing space inside every flex child ON TOP OF the column
+   wrappers' own `gap` above. */
 .today-things-column {
   display: flex;
   flex-direction: column;
   margin-bottom: 0;
 }
-/* This page's own column headers show a colored pill (Today/Yesterday/
-   Overdue, the same green/amber/red .tt-tag--today/--tomorrow/--overdue
-   palette What's On's own day tags use) instead of a text title, by
-   request -- background removed and padding trimmed down to just fit the
-   pill's own height, tall enough for the pill alone rather than
-   .resource-group-header's usual card-title sizing. Scoped to
-   .today-things-column, not a change to .resource-group-header itself --
-   every other page reusing that class still wants its normal
-   background/padding. */
+/* This page's own column headers show a colored pill (Today/Tomorrow/
+   Overdue -- the same green/amber/red .tt-tag--today/--tomorrow/--overdue
+   palette What's On's own day tags use -- or Next 7 Days' blue
+   .tt-tag--upcoming) instead of a text title, by request -- background
+   removed and padding trimmed down to just fit the pill's own height,
+   tall enough for the pill alone rather than .resource-group-header's
+   usual card-title sizing. Scoped to .today-things-column, not a change
+   to .resource-group-header itself -- every other page reusing that
+   class still wants its normal background/padding. */
 .today-things-column .resource-group-header {
   background: none;
   padding: 0.4rem 0.75rem;
@@ -3511,11 +3536,6 @@ a.tt-tag {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-}
-.today-things-column-title-suffix {
-  font-weight: 400;
-  color: var(--muted);
-  font-size: 0.8rem;
 }
 .today-things-column-body {
   flex: 1;
@@ -3535,47 +3555,133 @@ a.tt-tag {
   flex-direction: column;
   gap: 0.6rem;
 }
-/* One resource's own sub-group within a "by Resource" column -- a plain
-   sub-heading (smaller/muted, distinct from .resource-group-header's own
-   bigger card-title look) directly above that resource's own
-   .today-things-list, "Unallocated" sorting first (see
-   groupedByResourceHtml() in client.js). */
-.today-things-resource-group-heading {
-  padding: 0.4rem 1rem 0;
+/* The allocated resource name on this page's own rows, bolded by request
+   ("bold the Resource Name") -- scoped to .today-things-list rather than
+   touching .text-highlight-blue itself, which stays deliberately NOT bold
+   everywhere else it's used on this dashboard (see that class's own
+   comment in the .text-highlight-blue rule above). "Unallocated" needs no
+   equivalent override -- .text-highlight-red is already bold (700)
+   dashboard-wide. */
+.today-things-list .text-highlight-blue {
   font-weight: 700;
-  font-size: 0.85rem;
-  color: var(--muted);
-}
-/* A real resource name is blue, "Unallocated" is red, by request -- same
-   var(--accent) .text-highlight-blue uses for an allocated name and
-   #dc2626 .text-highlight-red uses for "Unallocated" everywhere else on
-   this dashboard, just promoted to the group heading itself here rather
-   than inline row text (see hideAllocation in client.js -- the row no
-   longer repeats it). Overrides the plain var(--muted) rule above. */
-.today-things-resource-group-heading--resource {
-  color: var(--accent);
-}
-.today-things-resource-group-heading--unallocated {
-  color: #dc2626;
-}
-.today-things-resource-group:first-child .today-things-resource-group-heading {
-  padding-top: 0.75rem;
 }
 /* The Ticket Number/Title and Service Call/Ticket Status lines, by
-   request -- shown only on the chronological (left) lists, previously
-   available only via hover tooltip. Slightly smaller than the normal
-   .cell-subtext description line above them (still that same class/color)
-   so they visually read as secondary detail, not a second description.
-   Each line's own bold label comes from a plain <strong> in the markup
-   (client.js), not a class here. */
+   request -- previously available only via hover tooltip. Slightly
+   smaller than the normal .cell-subtext description line above them
+   (still that same class/color) so they visually read as secondary
+   detail, not a second description. Each line's own bold label comes from
+   a plain <strong> in the markup (client.js), not a class here. */
 .today-things-detail-line {
   font-size: 0.72rem;
 }
-/* Hairline between one resource group and the next, same divider role
-   .tt-column-footer's own border-top plays elsewhere -- skipped on the
-   very first group (nothing above it to separate from). */
-.today-things-resource-group + .today-things-resource-group {
-  border-top: 1px solid var(--border);
+/* Next 7 Days' own Domains/Subscriptions cards (client.js's own
+   thisWeekCardHtml() -- named after the server's own data.thisWeek field,
+   not the "Next 7 Days" label it renders on screen) -- fit-content width,
+   not the dashboard-wide
+   `table { width: 100% }` default, by request ("don't make the tables
+   100% width... fit the content") -- same standing convention
+   .rmm-filters-page/.accrued-time-table/.client-match-list etc. already
+   follow elsewhere on this dashboard for this identical "short, fixed-
+   shape content" reason, not a one-off here. No header row at all (by
+   request, "No column Headers") -- client.js's own table markup never
+   renders a <thead> here, so there's no th styling to speak of. */
+.today-things-week-card {
+  width: fit-content;
+  max-width: 100%;
+  /* Overrides .resource-group's own 1rem margin-bottom, by request
+     ("loose the massive gap between [the] fit tables [and the] data") --
+     that much space below a card now made of 0.68rem rows read as a
+     huge gap before the next one. */
+  margin-bottom: 0.4rem;
+}
+.today-things-week-card table {
+  width: auto;
+  color: var(--muted);
+}
+/* 0.68rem -- the smallest text already used anywhere on this page
+   (.tt-tag's own font-size), by request ("I think these need to be
+   smaller" -- a follow-up after 0.8rem, matching .cell-subtext, still
+   read as too big once it actually took effect). Set on td itself, not
+   an ancestor, and this is the reason why: the first attempt set
+   font-size on the <table> above instead, which did nothing visible at
+   all, because the dashboard-wide `th, td { font-size: 0.9rem }` rule
+   targets td DIRECTLY -- an inherited value from an ancestor never beats
+   an explicit rule matching the element itself, no matter how much more
+   specific that ancestor rule is. color stays on the table rule
+   above (inherited), not here, so .cell-flag-green/-red's own color on an
+   Auto-Renews cell still wins over this muted default -- putting color
+   here too would outrank those (same specificity, .today-things-week-card
+   td > .cell-flag-green alone), silently greying out the Yes/No flags. */
+.today-things-week-card td {
+  padding: 0.1rem 0.5rem;
+  font-size: 0.68rem;
+}
+/* Today/Tomorrow/Overdue's own Domain Expiry/Subscription cards (the SAME
+   markup domainsTableHtml()/subscriptionsTableHtml() generate for Next 7
+   Days, just appended under a different box -- see extraThisWeekHtml() in
+   client.js) read a little bigger than Next 7 Days' own copies, by
+   request -- they sit right under full-size Service Call rows there, so
+   the smallest text on the page read as too tiny in that specific
+   context; Next 7 Days itself (the whole box uniformly compact by
+   design) keeps the 0.68rem above. Scoped to .today-things-left-column
+   (Today/Tomorrow/Overdue all live there, Next 7 Days doesn't), not a new
+   class on that shared markup, which still generates identically either
+   way. */
+.today-things-left-column .today-things-week-card td {
+  font-size: 0.72rem;
+}
+/* Domains -- bold everywhere it appears (Today/Tomorrow's own appended
+   card as well as Next 7 Days' copy, both built from the SAME
+   domainsTableHtml()), by request ("The domains section... everywhere
+   that it appears... Bold please"). Same 700 weight Subscriptions' own
+   top line already uses (.tt-week-subs-table below). */
+.tt-week-domains-table td {
+  font-weight: 700;
+}
+/* Subscriptions' own Invoice column -- same "never wraps the invoice
+   number + [PAID] tag onto a second line" and "unpaid invoice number
+   isn't bold like every other .cell-flag-red" overrides Coming Soon's own
+   .coming-soon-table .cs-invoice-cell rules already make, reapplied here
+   since this card doesn't use that class. */
+.today-things-week-card .cs-invoice-cell {
+  white-space: nowrap;
+}
+.today-things-week-card .cs-invoice-cell .cell-flag-red {
+  font-weight: 400;
+}
+/* Subscriptions' own Client column, by request ("Don't wrap client
+   name") -- long names ("Pettener Business Services Pty Ltd (Baker
+   Pettener)") were wrapping across 2 lines and making the row taller
+   than it needed to be; an overlong one now just overflows instead,
+   the accepted tradeoff of "don't wrap" the same way
+   .contract-services-table's own .col-contract already makes it
+   elsewhere on this dashboard. */
+.today-things-week-card .tt-week-nowrap {
+  white-space: nowrap;
+}
+/* The Subscription name's own second `<tr>` (client.js's own
+   subscriptionsTableHtml()), by request ("reduce the width of the
+   Subscriptions tables by having all the data in one row except the
+   Subscription name and put that underneath") -- no border/top padding,
+   so it reads as part of the data row directly above it, not a new
+   record; the NEXT subscription's own data row still gets the normal
+   `th, td { border-top }` separator. Indented past the row's own base
+   0.5rem left padding (by request, "indent the Product names on the
+   second row"), so the name reads as nested under the Client name rather
+   than flush with it. */
+.today-things-week-card .tt-week-subrow td {
+  border-top: none;
+  padding-top: 0;
+  padding-left: 1.5rem;
+}
+/* Subscriptions' own data row -- bold, by request ("Bold the top line
+   Grey text in subscriptions") -- scoped to this table's own class, not
+   the shared .today-things-week-card td rule above (which Domains also
+   uses and wasn't asked to change), and excluding .tt-week-subrow so the
+   Product name underneath stays regular weight, reading as secondary
+   detail under the now-bolder line above it. */
+.tt-week-subs-table tr:not(.tt-week-subrow) td {
+  font-weight: 700;
 }
 
 table {
