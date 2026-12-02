@@ -42,6 +42,8 @@ db.exec(`
   -- processed records" the summary page reads -- supplier/customer/
   -- description/documentDate are only ever populated on an 'ok' row (the
   -- extracted fields from extract.js); 'fail' rows instead carry reason.
+  -- kind (see migrateAddKind() below) tells a real invoice filing apart
+  -- from a copyReconcileAttachments() side-effect row.
   CREATE TABLE IF NOT EXISTS records (
     id INTEGER PRIMARY KEY,
     run_id INTEGER NOT NULL REFERENCES runs(id),
@@ -78,6 +80,21 @@ function migrateAddFinalFileUrl() {
 }
 migrateAddFinalFileUrl();
 
+// Adds `kind` to an already-existing records table -- by request, so
+// ingest.js's copyReconcileAttachments() (the Excel/CSV files it copies to
+// Reconcile/Incoming for @dashboard/supplier-reconcile, a side effect
+// entirely separate from invoice filing) can write a row here too, without
+// being mistaken for one. NULL (not 'invoice') on every row recordOutcome()
+// writes without an explicit kind -- including every row written before
+// this column existed -- so nothing already in the database needs a
+// backfill; countsByStatus() below treats NULL and 'invoice' identically.
+function migrateAddKind() {
+  const columns = db.prepare(`SELECT name FROM pragma_table_info('records')`).all();
+  if (columns.some((c) => c.name === 'kind')) return;
+  db.exec(`ALTER TABLE records ADD COLUMN kind TEXT`);
+}
+migrateAddKind();
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -107,9 +124,9 @@ function finishRun(runId, { ok, message, processedCount, filesWrittenCount, skip
 function recordOutcome(runId, rec) {
   db.prepare(
     `INSERT INTO records
-       (run_id, created_at, message_id, email_subject, attachment_name, status, final_filename, final_file_url, supplier, customer, description, document_date, reason)
+       (run_id, created_at, message_id, email_subject, attachment_name, status, final_filename, final_file_url, supplier, customer, description, document_date, reason, kind)
      VALUES
-       ($runId, $createdAt, $messageId, $emailSubject, $attachmentName, $status, $finalFilename, $finalFileUrl, $supplier, $customer, $description, $documentDate, $reason)`
+       ($runId, $createdAt, $messageId, $emailSubject, $attachmentName, $status, $finalFilename, $finalFileUrl, $supplier, $customer, $description, $documentDate, $reason, $kind)`
   ).run({
     $runId: runId,
     $createdAt: nowIso(),
@@ -124,6 +141,7 @@ function recordOutcome(runId, rec) {
     $description: rec.description || null,
     $documentDate: rec.documentDate || null,
     $reason: rec.reason || null,
+    $kind: rec.kind || null,
   });
 }
 
@@ -177,11 +195,14 @@ function listRecords({ status, limit = 300, search } = {}) {
 }
 
 // Counts per status, for the summary stat tiles -- `sinceIso` null means
-// all-time.
+// all-time. Invoice rows only (kind IS NULL/'invoice') -- by request, these
+// tiles have always meant "invoice filing health"; a reconcile-copy row
+// (kind='reconcile') still shows in the records table below, just doesn't
+// get folded into these counts and skew what they mean.
 function countsByStatus(sinceIso) {
   const rows = sinceIso
-    ? db.prepare(`SELECT status, COUNT(*) as n FROM records WHERE created_at >= ? GROUP BY status`).all(sinceIso)
-    : db.prepare(`SELECT status, COUNT(*) as n FROM records GROUP BY status`).all();
+    ? db.prepare(`SELECT status, COUNT(*) as n FROM records WHERE created_at >= ? AND (kind IS NULL OR kind = 'invoice') GROUP BY status`).all(sinceIso)
+    : db.prepare(`SELECT status, COUNT(*) as n FROM records WHERE (kind IS NULL OR kind = 'invoice') GROUP BY status`).all();
   const result = { ok: 0, fail: 0, skipped: 0 };
   for (const row of rows) result[row.status] = row.n;
   return result;

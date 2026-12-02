@@ -121,15 +121,26 @@ async function fileExtractedDocument({ extracted, receivedDateTime, buffer, cont
 // genuinely unreadable file, Azure OpenAI being down, ...) falls back to
 // the ORIGINAL attachment name -- this copy must never be blocked just
 // because naming couldn't be determined.
-async function copyReconcileAttachments({ message, attachments, driveId, existingNames }) {
+//
+// Each copy (worked or failed) is also written to db.js via
+// db.recordOutcome(..., { kind: 'reconcile' }) -- by request, the log page
+// previously had no idea these ever happened at all (console.log/error
+// only, never persisted). `kind: 'reconcile'` keeps these out of the
+// summary tiles' own ok/fail/skipped counts (db.js's own countsByStatus(),
+// unchanged meaning: invoice filing health) while still showing up in the
+// records table itself, same "real outcome, just a different kind of one"
+// reasoning the email-body fallback's EMAIL_BODY_ATTACHMENT_LABEL already
+// uses to stay visibly distinct without a wholly separate table.
+async function copyReconcileAttachments({ message, attachments, driveId, existingNames, runId }) {
   const candidates = attachments.filter((a) => !a.isInline && RECONCILE_EXTENSIONS.has(extensionOf(a.name)) && (a.size || 0) > 0);
   for (const attachment of candidates) {
     try {
       const buffer = await mailbox.downloadAttachmentBytes(message.id, attachment.id);
 
       let desiredName = attachment.name;
+      let extracted = null;
       try {
-        const extracted = await extractDocument({
+        extracted = await extractDocument({
           buffer,
           contentType: attachment.contentType,
           filename: attachment.name,
@@ -144,11 +155,32 @@ async function copyReconcileAttachments({ message, attachments, driveId, existin
       }
 
       const finalName = dedupeFilename(desiredName, existingNames);
-      await sp.uploadFile(driveId, RECONCILE_INCOMING_PATH, finalName, buffer, attachment.contentType);
+      const uploaded = await sp.uploadFile(driveId, RECONCILE_INCOMING_PATH, finalName, buffer, attachment.contentType);
       existingNames.push(finalName); // keeps the dedupe check correct across several attachments/emails in the SAME run
       console.log(`[reconcile] "${message.subject}" -- copied "${attachment.name}" -> Reconcile/Incoming/"${finalName}"`);
+      db.recordOutcome(runId, {
+        messageId: message.id,
+        emailSubject: message.subject,
+        attachmentName: attachment.name,
+        status: 'ok',
+        kind: 'reconcile',
+        finalFilename: finalName,
+        finalFileUrl: uploaded.webUrl || null,
+        supplier: extracted?.supplier || null,
+        customer: extracted?.customer || null,
+        description: extracted?.description || null,
+      });
     } catch (err) {
-      console.error(`[reconcile] "${message.subject}" -- failed to copy "${attachment.name}" to Reconcile/Incoming: ${err.response?.data?.error?.message || err.message}`);
+      const reason = err.response?.data?.error?.message || err.message;
+      console.error(`[reconcile] "${message.subject}" -- failed to copy "${attachment.name}" to Reconcile/Incoming: ${reason}`);
+      db.recordOutcome(runId, {
+        messageId: message.id,
+        emailSubject: message.subject,
+        attachmentName: attachment.name,
+        status: 'fail',
+        kind: 'reconcile',
+        reason,
+      });
     }
   }
 }
@@ -285,7 +317,7 @@ async function runIngest() {
     // Independent of everything below -- runs (and may copy a file)
     // regardless of whether this message ends up filed as an invoice,
     // skipped, or moved to ^NOT PROCESSED.
-    await copyReconcileAttachments({ message, attachments, driveId, existingNames: reconcileIncomingExistingNames });
+    await copyReconcileAttachments({ message, attachments, driveId, existingNames: reconcileIncomingExistingNames, runId });
     const qualifying = attachments.filter(
       (a) => !a.isInline && QUALIFYING_EXTENSIONS.has(extensionOf(a.name)) && (a.size || 0) >= MIN_ATTACHMENT_BYTES
     );

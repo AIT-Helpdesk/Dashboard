@@ -11,6 +11,14 @@ let lastStatusFilter = '';
 let lastSearchTerm = '';
 
 const STATUS_LABELS = { ok: 'Worked', fail: 'Failed', skipped: 'Skipped' };
+// `kind` distinguishes a real invoice filing (NULL/'invoice') from a
+// copyReconcileAttachments() side-effect row (the Excel/CSV files it also
+// copies to Reconcile/Incoming for @dashboard/supplier-reconcile) -- by
+// request, these previously didn't show up in this log at all.
+const KIND_LABELS = { reconcile: 'Reconcile Copy' };
+function kindLabel(kind) {
+  return KIND_LABELS[kind] || 'Invoice';
+}
 
 export function mount(container) {
   container.innerHTML = `
@@ -61,6 +69,7 @@ export function mount(container) {
             <tr class="shaded-row">
               <th>When (AEST)</th>
               <th>Status</th>
+              <th>Type</th>
               <th>Email Subject</th>
               <th>Attachment</th>
               <th>Result</th>
@@ -146,7 +155,7 @@ export function mount(container) {
       renderRecords(data.records);
     } catch (err) {
       tableSectionEl.hidden = false;
-      tableBodyEl.innerHTML = `<tr><td colspan="8" class="status error">Error loading records: ${escapeHtml(err.message)}</td></tr>`;
+      tableBodyEl.innerHTML = `<tr><td colspan="9" class="status error">Error loading records: ${escapeHtml(err.message)}</td></tr>`;
     }
   }
 
@@ -186,7 +195,7 @@ export function mount(container) {
     const filterBits = [lastStatusFilter ? STATUS_LABELS[lastStatusFilter] : null, lastSearchTerm.trim() ? `matching "${lastSearchTerm.trim()}"` : null].filter(Boolean);
     tableNoteEl.textContent = `Showing ${records.length} most recent record${records.length === 1 ? '' : 's'}${filterBits.length ? ` (${filterBits.join(', ')})` : ''}.`;
     if (records.length === 0) {
-      tableBodyEl.innerHTML = `<tr><td colspan="8" class="status">No records yet.</td></tr>`;
+      tableBodyEl.innerHTML = `<tr><td colspan="9" class="status">No records yet.</td></tr>`;
       return;
     }
     tableBodyEl.innerHTML = records.map(recordRowHtml).join('');
@@ -204,7 +213,12 @@ export function mount(container) {
   // real year, never a guess.
   const SUPPLIER_FOLDER_BASE = 'https://ambientitptyltd.sharepoint.com/sites/General/Shared%20Documents/Supplier%20Docs/Invoices/FILED';
   function supplierFolderUrl(r) {
-    if (!r.supplier || !r.document_date) return null;
+    // Never for a reconcile-copy row -- those land in Reconcile/Incoming,
+    // not Invoices/FILED/<supplier>/<year>, so this deep link would point
+    // at a folder the file was never actually put in. The Result column's
+    // own final_file_url link (built from the real upload response) is
+    // already correct for these regardless.
+    if (r.kind === 'reconcile' || !r.supplier || !r.document_date) return null;
     return `${SUPPLIER_FOLDER_BASE}/${encodeURIComponent(r.supplier)}/${encodeURIComponent(r.document_date.slice(0, 4))}`;
   }
 
@@ -226,6 +240,7 @@ export function mount(container) {
       <tr>
         <td>${formatAest(r.created_at)}</td>
         <td>${badge}</td>
+        <td>${escapeHtml(kindLabel(r.kind))}</td>
         <td>${escapeHtml(r.email_subject || '')}</td>
         <td>${escapeHtml(r.attachment_name || '')}</td>
         <td>${result}</td>
