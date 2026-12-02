@@ -15,11 +15,122 @@ let lastExclaimerReconcile = null;
 let lastFilesSupplier = null;
 let lastFilesData = null;
 
+// Per-column filter text for each of the 4 reconciliation tables, by
+// request ("add filters on all columns... amount and percentage columns
+// able to use > and <") -- module-scope so a filter typed in survives a
+// page remount, same lifetime as the lastXxxReconcile data it filters.
+// Keyed by each table's own COLUMNS[].key below.
+let foxitColumnFilters = {};
+let abColumnFilters = {};
+let easydmarcColumnFilters = {};
+let exclaimerColumnFilters = {};
+
 const FOXIT_SUPPLIER_NAME = 'Foxit (from Pax8)';
 const AUSSIE_BROADBAND_SUPPLIER_NAME = 'Aussie Broadband';
 const EASYDMARC_SUPPLIER_NAME = 'EasyDMARC';
 const EXCLAIMER_SUPPLIER_NAME = 'Exclaimer';
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// One entry per filterable column, in the exact on-screen column order,
+// for each of the 4 reconciliation tables -- `value` reads the plain
+// comparable value (a number for amount/percentage columns, text
+// otherwise), same "plain value, not the rendered HTML" convention
+// contact-search's own COLUMNS already uses for the same reason. A
+// column left out of a row's data (e.g. Foxit's Contract Qty / Exclaimer's
+// Contract Units when there's no Name:PAX8/exact-company match at all)
+// reads back as null, which a > / < / = filter always excludes and a
+// plain-text filter treats as empty rather than the literal word "null".
+const FOXIT_COLUMNS = [
+  { key: 'client', type: 'text', value: (r) => r.companyName },
+  { key: 'pax8Qty', type: 'number', value: (r) => r.pax8Quantity },
+  { key: 'contractQty', type: 'number', value: (r) => (r.matchedToAutotask ? r.contractQuantity : null) },
+  { key: 'cost', type: 'number', value: (r) => r.contractCost },
+  { key: 'sell', type: 'number', value: (r) => r.contractSell },
+  { key: 'diff', type: 'number', value: (r) => r.contractSell - r.contractCost },
+  { key: 'percent', type: 'number', value: (r) => r.marginPercent },
+  { key: 'changes', type: 'text', value: (r) => r.recentChanges.map((c) => `${c.ticketNumber || ''} ${c.description || ''} ${c.period || ''}`).join(' ') },
+];
+const AB_COLUMNS = [
+  { key: 'client', type: 'text', value: (r) => (r.matched ? r.companyName : r.clientNameFromCsv) },
+  { key: 'avcOvc', type: 'text', value: (r) => r.avcOvc },
+  { key: 'product', type: 'text', value: (r) => r.productName },
+  { key: 'cost', type: 'number', value: (r) => r.contractCost },
+  { key: 'sell', type: 'number', value: (r) => r.contractSell },
+  { key: 'diff', type: 'number', value: (r) => r.contractSell - r.contractCost },
+  { key: 'percent', type: 'number', value: (r) => r.marginPercent },
+];
+// EasyDMARC's own rows aren't per-circuit like the others -- see
+// easyDmarcNormalizedRows() below, which flattens its client rows AND its
+// one aggregate "missing" row into this same shape so one filter
+// framework can cover every table on the page.
+const EASYDMARC_COLUMNS = [
+  { key: 'client', type: 'text', value: (r) => r.clientName },
+  { key: 'domains', type: 'text', value: (r) => r.domains.join(' ') },
+  { key: 'cost', type: 'number', value: (r) => r.totalCost },
+];
+const EXCLAIMER_COLUMNS = [
+  { key: 'client', type: 'text', value: (r) => r.companyName || r.clientNameFromPdf },
+  { key: 'edition', type: 'text', value: (r) => r.edition },
+  { key: 'invoicedUsers', type: 'number', value: (r) => r.invoicedUsers },
+  { key: 'contractUnits', type: 'number', value: (r) => (r.matchedToAutotask ? r.contractUnits : null) },
+  { key: 'cost', type: 'number', value: (r) => r.cost },
+  { key: 'sell', type: 'number', value: (r) => r.sell },
+  { key: 'diff', type: 'number', value: (r) => r.diff },
+  { key: 'percent', type: 'number', value: (r) => r.marginPercent },
+];
+
+// A column filter box's own text, parsed against one column -- text
+// columns (and a number column with no leading operator) do the same
+// plain case-insensitive substring match contact-search's own per-column
+// filters already use; a number/percentage column ADDITIONALLY accepts a
+// leading >, <, >=, <= or = against that column's raw number (e.g.
+// ">100" or "<=-5"), by request. A row with no value at all for a number
+// column (null) never matches an operator, same reasoning as the
+// COLUMNS[].value comment above.
+const NUMERIC_FILTER_RE = /^\s*(>=|<=|>|<|=)\s*(-?\d+(?:\.\d+)?)\s*$/;
+function columnMatches(col, row, filterText) {
+  const trimmed = (filterText || '').trim();
+  if (!trimmed) return true;
+  const raw = col.value(row);
+  if (col.type === 'number') {
+    const m = trimmed.match(NUMERIC_FILTER_RE);
+    if (m) {
+      if (raw === null || raw === undefined || Number.isNaN(raw)) return false;
+      const num = Number(m[2]);
+      switch (m[1]) {
+        case '>':
+          return raw > num;
+        case '<':
+          return raw < num;
+        case '>=':
+          return raw >= num;
+        case '<=':
+          return raw <= num;
+        case '=':
+          return raw === num;
+      }
+    }
+  }
+  const text = raw === null || raw === undefined ? '' : String(raw);
+  return text.toLowerCase().includes(trimmed.toLowerCase());
+}
+
+// `alwaysShow`, when given, bypasses every column filter for a row --
+// used only by Exclaimer's own "Could not read" parse-error rows, which
+// carry none of the real columns' data and should never silently vanish
+// behind a filter someone typed for a different row.
+function applyColumnFilters(columns, rows, filters, alwaysShow) {
+  return rows.filter((row) => (alwaysShow && alwaysShow(row)) || columns.every((col) => columnMatches(col, row, filters[col.key])));
+}
+
+function filterRowHtml(tableKey, columns) {
+  return `<tr class="src-filter-row">${columns
+    .map(
+      (col) =>
+        `<th><input type="text" class="cs-column-filter-input" data-table="${tableKey}" data-filter-key="${col.key}" placeholder="${col.type === 'number' ? '>/< or text' : 'Filter...'}" /></th>`
+    )
+    .join('')}</tr>`;
+}
 
 export function mount(container) {
   container.innerHTML = `
@@ -109,7 +220,7 @@ export function mount(container) {
     <p id="upload-status" class="status" hidden></p>
 
     <h2 id="reconcile-heading">Reconcile</h2>
-    <p class="inline-subtext">Red: nothing filed yet. Orange: latest available isn't the current period. Green: latest available IS the current period. Click a supplier to reconcile its latest period (where a supplier has real reconciliation logic) and see its files below.</p>
+    <p class="inline-subtext"><span class="cell-flag-red">Red</span>: nothing filed yet.<br><span class="cell-flag-orange">Orange</span>: latest available isn't the current period.<br><span class="cell-flag-green">Green</span>: latest available IS the current period.<br>Click a supplier to reconcile its latest period (where a supplier has real reconciliation logic) and see its files below.</p>
     <div class="date-form src-supplier-buttons" id="supplier-status-buttons"></div>
     <p id="supplier-status-status" class="status" hidden></p>
 
@@ -130,6 +241,7 @@ export function mount(container) {
               <th>%</th>
               <th>Recent Changes</th>
             </tr>
+            ${filterRowHtml('foxit', FOXIT_COLUMNS)}
           </thead>
           <tbody id="foxit-table-body"></tbody>
         </table>
@@ -146,11 +258,13 @@ export function mount(container) {
             <tr class="shaded-row">
               <th>Client</th>
               <th>AVC/OVC</th>
+              <th>Product</th>
               <th>Cost</th>
               <th>Sell</th>
               <th>Diff</th>
               <th>%</th>
             </tr>
+            ${filterRowHtml('ab', AB_COLUMNS)}
           </thead>
           <tbody id="ab-table-body"></tbody>
         </table>
@@ -169,6 +283,7 @@ export function mount(container) {
               <th>Domains</th>
               <th>Cost</th>
             </tr>
+            ${filterRowHtml('easydmarc', EASYDMARC_COLUMNS)}
           </thead>
           <tbody id="easydmarc-table-body"></tbody>
         </table>
@@ -192,6 +307,7 @@ export function mount(container) {
               <th>Diff</th>
               <th>%</th>
             </tr>
+            ${filterRowHtml('exclaimer', EXCLAIMER_COLUMNS)}
           </thead>
           <tbody id="exclaimer-table-body"></tbody>
         </table>
@@ -499,6 +615,20 @@ export function mount(container) {
     return `<ul>${files.map((f) => `<li><a class="src-file-link" href="${escapeHtml(f.webUrl)}" target="_blank" rel="noopener">${escapeHtml(f.name)}</a></li>`).join('')}</ul>`;
   }
 
+  // Shared by Foxit/Aussie Broadband/EasyDMARC -- by request ("A file that
+  // is not recognised when reconciling... should be removed and dumped in
+  // the Supplier Docs/Reconcile/File Not Recognised folder"), server.js's
+  // three reconcile routes each already did that move and report which
+  // files; this just makes it visible here rather than the file silently
+  // vanishing from the list with no explanation. Exclaimer has no
+  // equivalent -- its own files are read-only from Invoice Intake's
+  // already-filed tree, never moved by this page.
+  function notRecognisedNoteHtml(data) {
+    if (!data.notRecognised || data.notRecognised.length === 0) return '';
+    const names = data.notRecognised.map((f) => escapeHtml(f.name)).join(', ');
+    return ` <span class="cell-flag-red">${data.notRecognised.length} file${data.notRecognised.length === 1 ? '' : 's'} not recognised, moved to Supplier Docs/Reconcile/File Not Recognised: ${names}.</span>`;
+  }
+
   function renderFoxitReconcile(data) {
     if (!data.period) {
       foxitNoteEl.textContent = `No "${FOXIT_SUPPLIER_NAME}" files found yet -- upload one above to see it reconciled here.`;
@@ -506,11 +636,25 @@ export function mount(container) {
       foxitTableBodyEl.innerHTML = '';
       return;
     }
-    foxitNoteEl.innerHTML = `<strong>${escapeHtml(FOXIT_SUPPLIER_NAME)}</strong> -- vs. each client's own contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.`;
+    foxitNoteEl.innerHTML = `<strong>${escapeHtml(FOXIT_SUPPLIER_NAME)}</strong> -- vs. each client's own contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.${notRecognisedNoteHtml(data)}`;
     foxitFilesEl.innerHTML = filesListHtml(data.period.files);
-    foxitTableBodyEl.innerHTML = data.rows.length
-      ? foxitTotalsRowHtml(data.rows) + data.rows.map(foxitRowHtml).join('')
-      : `<tr><td colspan="8" class="status">No client rows found in that file.</td></tr>`;
+    renderFoxitBody(data);
+  }
+
+  // Split out from renderFoxitReconcile() above so a column-filter
+  // keystroke can re-render just the rows/totals without re-fetching or
+  // touching the note/files text above the table -- same split every
+  // other reconciliation table on this page follows (see renderAbBody()
+  // etc. below).
+  function renderFoxitBody(data) {
+    if (!data.rows.length) {
+      foxitTableBodyEl.innerHTML = `<tr><td colspan="8" class="status">No client rows found in that file.</td></tr>`;
+      return;
+    }
+    const visible = applyColumnFilters(FOXIT_COLUMNS, data.rows, foxitColumnFilters);
+    foxitTableBodyEl.innerHTML = visible.length
+      ? foxitTotalsRowHtml(visible) + visible.map(foxitRowHtml).join('')
+      : `<tr><td colspan="8" class="status">No rows match the current column filters.</td></tr>`;
   }
 
   // One totals row, right under the column headers -- by request, sums
@@ -605,11 +749,21 @@ export function mount(container) {
     const noCircuitNote = data.noCircuitCount
       ? ` ${data.noCircuitCount} row${data.noCircuitCount === 1 ? '' : 's'} had no AVC/OVC at all (e.g. mobile broadband) and aren't reconciled here.`
       : '';
-    abNoteEl.innerHTML = `<strong>${escapeHtml(AUSSIE_BROADBAND_SUPPLIER_NAME)}</strong> -- matched by circuit (AVC/OVC) against every active Internet contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.${noCircuitNote}`;
+    abNoteEl.innerHTML = `<strong>${escapeHtml(AUSSIE_BROADBAND_SUPPLIER_NAME)}</strong> -- matched by circuit (AVC/OVC) against every active Internet contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+.${noCircuitNote}${notRecognisedNoteHtml(data)}`;
     abFilesEl.innerHTML = filesListHtml(data.period.files);
-    abTableBodyEl.innerHTML = data.rows.length
-      ? abTotalsRowHtml(data.rows) + data.rows.map(abRowHtml).join('')
-      : `<tr><td colspan="6" class="status">No circuits found in that file.</td></tr>`;
+    renderAbBody(data);
+  }
+
+  // Same split-from-render reasoning as renderFoxitBody() above.
+  function renderAbBody(data) {
+    if (!data.rows.length) {
+      abTableBodyEl.innerHTML = `<tr><td colspan="7" class="status">No circuits found in that file.</td></tr>`;
+      return;
+    }
+    const visible = applyColumnFilters(AB_COLUMNS, data.rows, abColumnFilters);
+    abTableBodyEl.innerHTML = visible.length
+      ? abTotalsRowHtml(visible) + visible.map(abRowHtml).join('')
+      : `<tr><td colspan="7" class="status">No rows match the current column filters.</td></tr>`;
   }
 
   // Same "one totals row under the headers" convention as Foxit's own.
@@ -621,6 +775,7 @@ export function mount(container) {
     return `
       <tr class="src-totals-row">
         <td>Total</td>
+        <td></td>
         <td></td>
         <td>${formatMoney(totalCost)}</td>
         <td>${formatMoney(totalSell)}</td>
@@ -650,6 +805,7 @@ export function mount(container) {
       <tr>
         <td>${abClientCellHtml(r)}</td>
         <td>${escapeHtml(r.avcOvc)}</td>
+        <td>${escapeHtml(r.productName || '--')}</td>
         <td>${formatMoney(r.contractCost)}</td>
         <td>${formatMoney(r.contractSell)}</td>
         <td><span class="${marginClass}">${formatMoney(diff)}</span></td>
@@ -697,24 +853,60 @@ export function mount(container) {
     const excludedNote = data.excludedNotBillable
       ? ` ${data.excludedNotBillable} domain${data.excludedNotBillable === 1 ? '' : 's'} excluded as not billable.`
       : '';
-    easydmarcNoteEl.innerHTML = `<strong>${escapeHtml(EASYDMARC_SUPPLIER_NAME)}</strong> -- each billable domain looked up in IT Glue for ${escapeHtml(data.period.monthKey || '')}, grouped by Client. Cost: $${escapeHtml(data.costPerDomain)}/domain, total ${formatMoney(data.totalCost)} across ${data.domainCount} domain${data.domainCount === 1 ? '' : 's'}.${missingNote}${excludedNote}`;
+    easydmarcNoteEl.innerHTML = `<strong>${escapeHtml(EASYDMARC_SUPPLIER_NAME)}</strong> -- each billable domain looked up in IT Glue for ${escapeHtml(data.period.monthKey || '')}, grouped by Client. Cost: $${escapeHtml(data.costPerDomain)}/domain, total ${formatMoney(data.totalCost)} across ${data.domainCount} domain${data.domainCount === 1 ? '' : 's'}.${missingNote}${excludedNote}${notRecognisedNoteHtml(data)}`;
     easydmarcFilesEl.innerHTML = filesListHtml(data.period.files);
-    const bodyRows = [...data.clients.map(easyDmarcClientRowHtml), easyDmarcMissingRowHtml(data.missing)].filter(Boolean);
-    easydmarcTableBodyEl.innerHTML = bodyRows.length
-      ? easyDmarcTotalsRowHtml(data) + bodyRows.join('')
-      : `<tr><td colspan="3" class="status">No domains found in that file.</td></tr>`;
+    renderEasyDmarcBody(data);
+  }
+
+  // EasyDMARC's own per-client rows and its one aggregate "missing" row
+  // are two different shapes (see easyDmarcClientRowHtml()/
+  // easyDmarcMissingRowHtml() below) -- flattened into this one common
+  // { clientName, domains[], totalCost, raw } shape so EASYDMARC_COLUMNS'
+  // own value() readers (and every other table's filter framework) can
+  // treat them the same way. `raw` is handed straight back to whichever
+  // of the two existing row-html functions actually renders it.
+  function easyDmarcNormalizedRows(data) {
+    const rows = data.clients.map((c) => ({ clientName: c.clientName, domains: c.domains, totalCost: c.totalCost, type: 'client', raw: c }));
+    if (data.missing.length) {
+      const totalCost = data.missing.reduce((sum, m) => sum + m.cost, 0);
+      rows.push({ clientName: 'Not found in IT Glue', domains: data.missing.map((m) => m.domain), totalCost, type: 'missing', raw: data.missing });
+    }
+    return rows;
+  }
+
+  function easyDmarcRowHtml(row) {
+    return row.type === 'client' ? easyDmarcClientRowHtml(row.raw) : easyDmarcMissingRowHtml(row.raw);
+  }
+
+  // Same split-from-render reasoning as renderFoxitBody() above.
+  function renderEasyDmarcBody(data) {
+    const allRows = easyDmarcNormalizedRows(data);
+    if (!allRows.length) {
+      easydmarcTableBodyEl.innerHTML = `<tr><td colspan="3" class="status">No domains found in that file.</td></tr>`;
+      return;
+    }
+    const visible = applyColumnFilters(EASYDMARC_COLUMNS, allRows, easydmarcColumnFilters);
+    easydmarcTableBodyEl.innerHTML = visible.length
+      ? easyDmarcTotalsRowHtml(visible) + visible.map(easyDmarcRowHtml).join('')
+      : `<tr><td colspan="3" class="status">No rows match the current column filters.</td></tr>`;
   }
 
   // Same "one totals row under the headers" convention as Foxit/Aussie
   // Broadband's own -- no Diff/% here, there's no Cost/Sell comparison
   // for EasyDMARC to begin with (see reconcile-easydmarc.js's own
-  // comment), so this is just the domain count and summed cost.
-  function easyDmarcTotalsRowHtml(data) {
+  // comment), so this is just the domain count and summed cost. Takes
+  // the (possibly column-filtered) normalized rows now, not the raw
+  // `data` object, so it reflects what's actually visible -- same
+  // "totals follow the filtered set" rule contact-search's own comment
+  // on its column filters documents.
+  function easyDmarcTotalsRowHtml(rows) {
+    const domainCount = rows.reduce((s, r) => s + r.domains.length, 0);
+    const totalCost = rows.reduce((s, r) => s + r.totalCost, 0);
     return `
       <tr class="src-totals-row">
         <td>Total</td>
-        <td>${data.domainCount} domain${data.domainCount === 1 ? '' : 's'}</td>
-        <td>${formatMoney(data.totalCost)}</td>
+        <td>${domainCount} domain${domainCount === 1 ? '' : 's'}</td>
+        <td>${formatMoney(totalCost)}</td>
       </tr>
     `;
   }
@@ -777,9 +969,22 @@ export function mount(container) {
     }
     exclaimerNoteEl.innerHTML = `<strong>${escapeHtml(EXCLAIMER_SUPPLIER_NAME)}</strong> -- each client's own invoice PDF vs. their Autotask contract for ${escapeHtml(data.period.monthKey || '')}. Target markup: ${escapeHtml(data.minMarkupPercent)}%+. An annual invoice's cost is shown as a monthly equivalent (Net Amount / Months).`;
     exclaimerFilesEl.innerHTML = filesListHtml(data.period.files);
-    exclaimerTableBodyEl.innerHTML = data.rows.length
-      ? exclaimerTotalsRowHtml(data.rows) + data.rows.map(exclaimerRowHtml).join('')
-      : `<tr><td colspan="8" class="status">No invoices found in that period.</td></tr>`;
+    renderExclaimerBody(data);
+  }
+
+  // Same split-from-render reasoning as renderFoxitBody() above. A
+  // "Could not read" parse-error row always stays visible regardless of
+  // any column filter -- see applyColumnFilters()'s own `alwaysShow`
+  // comment above.
+  function renderExclaimerBody(data) {
+    if (!data.rows.length) {
+      exclaimerTableBodyEl.innerHTML = `<tr><td colspan="8" class="status">No invoices found in that period.</td></tr>`;
+      return;
+    }
+    const visible = applyColumnFilters(EXCLAIMER_COLUMNS, data.rows, exclaimerColumnFilters, (r) => !!r.parseError);
+    exclaimerTableBodyEl.innerHTML = visible.length
+      ? exclaimerTotalsRowHtml(visible) + visible.map(exclaimerRowHtml).join('')
+      : `<tr><td colspan="8" class="status">No rows match the current column filters.</td></tr>`;
   }
 
   // Same "one totals row under the headers" convention as Foxit/Aussie
@@ -869,7 +1074,20 @@ export function mount(container) {
       lastFilesSupplier = supplier;
       lastFilesData = data;
       renderFilesSection(data);
-      filesStatusEl.hidden = true;
+      // By request ("When a Supplier button is pressed, check the
+      // Incoming folder and move new files for this supplier to their
+      // right place in Loaded/{Supplier}...") -- server.js's own
+      // sortIncomingFiles() already did the actual move before this
+      // response came back; this just says so, rather than files quietly
+      // appearing in the list below with no explanation of where they
+      // came from.
+      if (data.movedFromIncoming && data.movedFromIncoming.length > 0) {
+        filesStatusEl.hidden = false;
+        filesStatusEl.className = 'status';
+        filesStatusEl.textContent = `Moved ${data.movedFromIncoming.length} file${data.movedFromIncoming.length === 1 ? '' : 's'} from Incoming: ${data.movedFromIncoming.map((f) => f.finalName).join(', ')}.`;
+      } else {
+        filesStatusEl.hidden = true;
+      }
     } catch (err) {
       filesStatusEl.className = 'status error';
       filesStatusEl.textContent = `Error: ${err.message}`;
@@ -1027,6 +1245,26 @@ export function mount(container) {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
   }
+
+  // Wires up one table's own filter-row <input>s (see filterRowHtml()
+  // above) -- restores whatever was already typed (module-scope
+  // filterState, survives a page remount) and re-renders just that
+  // table's body on every keystroke. Called once per table, right after
+  // mount's own container.innerHTML is in place.
+  function setupColumnFilters(tableKey, filterState, renderBody) {
+    container.querySelectorAll(`.cs-column-filter-input[data-table="${tableKey}"]`).forEach((input) => {
+      const key = input.dataset.filterKey;
+      input.value = filterState[key] || '';
+      input.addEventListener('input', () => {
+        filterState[key] = input.value;
+        renderBody();
+      });
+    });
+  }
+  setupColumnFilters('foxit', foxitColumnFilters, () => lastFoxitReconcile && renderFoxitBody(lastFoxitReconcile));
+  setupColumnFilters('ab', abColumnFilters, () => lastAussieBroadbandReconcile && renderAbBody(lastAussieBroadbandReconcile));
+  setupColumnFilters('easydmarc', easydmarcColumnFilters, () => lastEasyDmarcReconcile && renderEasyDmarcBody(lastEasyDmarcReconcile));
+  setupColumnFilters('exclaimer', exclaimerColumnFilters, () => lastExclaimerReconcile && renderExclaimerBody(lastExclaimerReconcile));
 
   updateUploadButton();
 

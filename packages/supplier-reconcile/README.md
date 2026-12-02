@@ -92,6 +92,88 @@ with real reconciliation logic behind it (Foxit, Aussie Broadband) gets a
 recent one -- this is also how you reconcile a BACKLOADED historical file,
 not just the latest.
 
+## Sorting Incoming into Loaded, when a supplier button is pressed
+
+By request ("When a Supplier button is pressed, check the Incoming folder
+and move new files for this supplier to their right place in
+Loaded/{Supplier}... Fix filenames and dates as required by each supplier
+reconciliation"). Picking a supplier (`selectSupplier()` in `client.js`,
+the button row above the Files browser) calls `GET /files`, which now first
+runs `sortIncomingFiles()` over the shared `Reconcile/Incoming` landing zone
+(the same flat folder `invoice-intake/ingest.js`'s own
+`copyReconcileAttachments()` drops a copy of any Excel/CSV email attachment
+into) before listing what's in `Loaded`.
+
+`recognizeIncomingFile()` is the "is this my file" test -- it reuses the
+EXACT SAME parser that supplier's own `/…-reconcile` route already trusts
+(`parseFoxitFile`/`parseAussieBroadbandFile`/`parseEasyDmarcFile`), rather
+than a separate filename-sniffing heuristic. A parse failure just means
+"not this supplier's file" -- left alone for another supplier's own button
+press, or a human, since Incoming is shared by every supplier's own
+attachments at once. Only Foxit, Aussie Broadband, and EasyDMARC have this
+wired in (the three with a real parser at all); every other supplier
+(Access4, Netsip, a custom-typed name, ...) is a silent no-op here.
+
+**Fixing the filename and date** means determining the right `Loaded/
+<supplier>/<year>` folder and the right `"YYYY-MM "` filename prefix, same
+convention every other file in `Loaded` already follows:
+
+- **Foxit** -- content is authoritative, same self-heal
+  `/foxit-reconcile` already applies to an UPLOADED file: `derivePeriodFromRows()`
+  reads the real `end_period` off the parsed rows themselves.
+- **Aussie Broadband / EasyDMARC** -- neither export FORMAT carries a usable
+  period in its own content (`parse-aussie-broadband.js`'s own
+  `from_date`/`to_date` is a wholesale billing CYCLE, not aligned to a
+  calendar month; `parse-easydmarc.js` has no date field at all), so these
+  fall back to the Incoming file's own leading `"YYYY-MM-DD"` date --
+  `invoice-intake/filename.js`'s own `buildFilename()` convention means
+  every file it drops into Incoming already starts with a real date
+  (`periodFromFilenamePrefix()`, the same leading-date regex
+  `addFileToPeriods()` already uses for a Loaded file's own name). A file
+  recognised as belonging to one of these two suppliers but with NO such
+  date prefix at all (e.g. a human dropped it into Incoming directly,
+  bypassing Invoice Intake's own naming) is left in Incoming rather than
+  guessed at -- there's nothing safe to derive a period from.
+
+Confirmed live against the real Incoming folder (22 real files, none
+belonging to any of the three suppliers) -- every one was correctly left
+alone, no false positives.
+
+The response's own `movedFromIncoming` array (`{ name, finalName, monthKey
+}[]`) surfaces what moved on the page itself (a status line above the Files
+browser), so a newly-sorted file doesn't just silently appear in the list
+below with no explanation of where it came from.
+
+## A file that fails to parse during reconciliation
+
+By request ("A file that is not recognised when reconciling... should be
+removed and dumped in the Supplier Docs/Reconcile/File Not Recognised
+folder"; corrected from an initially-wrong "Supplier Docs/File Not
+Recognised" location). Each of Foxit's, Aussie Broadband's, and EasyDMARC's
+own `/…-reconcile` routes now wraps each file's PARSE call (not its
+download) in its own try/catch -- a file that fails to parse (wrong format,
+corrupt, a genuinely different supplier's export dropped in the wrong
+folder, ...) is moved via `moveUnrecognisedFile()` to a flat `Supplier
+Docs/Reconcile/File Not Recognised` (a sibling of `Reconcile/Loaded`/
+`Reconcile/Incoming`, no per-supplier/year structure of its own), prefixed
+with the supplier's own
+name for traceability once it's out of its original folder (e.g. "Aussie
+Broadband - some-bad-file.csv"). The rest of that period's files are still
+reconciled normally -- one bad file no longer fails the whole request. The
+response's own `notRecognised` array (`{ name, reason }[]`) surfaces this on
+the page itself (a red note next to the supplier's own summary line), rather
+than the file just silently vanishing from the period with no explanation.
+Naturally idempotent -- once moved, a file is gone from `Loaded`, so it's
+never encountered (or re-moved) again on a later reconcile.
+
+A download failure (network, permissions, a transient SharePoint error) is
+deliberately a DIFFERENT kind of problem and stays outside this try/catch --
+it still fails the whole request, same as before this existed. Exclaimer has
+no equivalent: its own files are read-only from Invoice Intake's own already-
+filed tree (see below), never uploaded, renamed, or moved by this page --
+its own per-invoice parse failures were already surfaced as their own
+failed row (see "Exclaimer reconciliation" below), unchanged.
+
 ## Foxit (from Pax8) reconciliation
 
 Matches each client via the `Name:PAX8` Companies UDF (by request, Nov

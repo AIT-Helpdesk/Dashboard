@@ -37,6 +37,23 @@ const router = express.Router();
 // always go under Loaded, never Incoming.
 const DESTINATION_ROOT = 'Supplier Docs/Reconcile/Loaded';
 
+// A flat sibling of Reconcile/Loaded and Reconcile/Incoming -- by request
+// ("A file that is not recognised when reconciling... should be removed
+// and dumped in the Supplier Docs/Reconcile/File Not Recognised folder";
+// corrected from an initially-wrong "Supplier Docs/File Not Recognised"
+// location). No per-supplier/year structure, same "flat landing zone for a
+// human to sort out" convention Reconcile/Incoming already follows -- see
+// moveUnrecognisedFile() below for how a file actually ends up here.
+const NOT_RECOGNISED_PATH = 'Supplier Docs/Reconcile/File Not Recognised';
+
+// Same path invoice-intake/ingest.js's own copyReconcileAttachments() uses
+// (a plain string constant, not imported -- see sharepoint-client.js's own
+// comment on why this package doesn't reach into invoice-intake's). A
+// flat landing zone shared by EVERY supplier's own Excel/CSV email
+// attachments -- sortIncomingFiles() below is what actually sorts a given
+// supplier's own files out of it into Loaded/<supplier>/<year>.
+const RECONCILE_INCOMING_PATH = 'Supplier Docs/Reconcile/Incoming';
+
 // The suppliers named in the original brief, kept in that order -- shown
 // first in the page's own supplier picker, ahead of anything typed since
 // (db.js's own listKnownSuppliers()). Typing any OTHER name is always
@@ -124,6 +141,162 @@ function dedupeFilename(desiredName, existingNames) {
     if (!existingLower.has(candidate.toLowerCase())) return candidate;
   }
   throw new Error(`Could not find a free filename for "${desiredName}" after 999 attempts.`);
+}
+
+// Moves a file that failed to parse during reconciliation out of
+// Loaded/<supplier>/<year> and into the flat NOT_RECOGNISED_PATH above --
+// by request, so a genuinely unreadable/wrong-format file doesn't keep
+// breaking reconciliation for the rest of its period every time it's run,
+// and isn't left sitting unexplained among good files. Prefixed with the
+// supplier's own name (the destination folder is flat, with no
+// supplier/year structure of its own, so this is the only thing that keeps
+// a file's origin visible once it's moved) -- the Year/Month is usually
+// already in the original name via monthPrefixedFilename()'s own
+// convention, so isn't re-added here. Logged either way; a failure to move
+// (the file already being gone, a transient SharePoint error, ...) is
+// swallowed, not thrown -- this is a side effect of reconciliation, and
+// must never turn a would-be-successful reconcile of every OTHER file in
+// the period into a hard failure just because the cleanup step itself
+// couldn't complete.
+async function moveUnrecognisedFile(driveId, sourceFolderPath, supplierName, fileName, reason) {
+  try {
+    const destFolderId = await sp.ensureFolderPath(driveId, NOT_RECOGNISED_PATH);
+    const existingNames = (await sp.listFolderChildren(driveId, NOT_RECOGNISED_PATH)).map((f) => f.name);
+    const desiredName = `${sanitisePathPart(supplierName)} - ${fileName}`;
+    const finalName = dedupeFilename(desiredName, existingNames);
+    await sp.moveFile(driveId, sourceFolderPath, fileName, destFolderId, finalName);
+    console.error(`Supplier Reconciliation: "${fileName}" (${supplierName}) not recognised -- moved to "${NOT_RECOGNISED_PATH}/${finalName}": ${reason}`);
+  } catch (err) {
+    console.error(`Supplier Reconciliation: "${fileName}" (${supplierName}) not recognised, but failed to move it out of the way:`, err.response?.data || err.message);
+  }
+}
+
+// Strips a leading "YYYY-MM-DD, " (invoice-intake's own buildFilename()
+// date-separator convention, see that package's filename.js -- every file
+// it drops into Reconcile/Incoming starts this way) or a plain "YYYY-MM "
+// (this package's own monthPrefixedFilename() convention, in case a file
+// was already partly normalised) before re-applying the correct "YYYY-MM "
+// prefix -- used only by sortIncomingFiles() below, never for an upload
+// through the normal form (stripMonthPrefix() above already covers that
+// simpler, single-prefix case).
+function stripLeadingDatePrefix(name) {
+  return name.replace(/^\d{4}-\d{2}-\d{2},\s*/, '').replace(/^\d{4}-\d{2}\s+/, '');
+}
+
+// Same regex addFileToPeriods() above already uses to read a "YYYY-MM"
+// period straight off a Loaded file's own name -- reused here to read the
+// same thing off an Incoming file's own leading "YYYY-MM-DD" date
+// (invoice-intake's own buildFilename() convention). This is the only
+// period signal available at all for Aussie Broadband/EasyDMARC once a
+// file is still sitting in Incoming -- neither export FORMAT carries a
+// usable period in its own content (parse-aussie-broadband.js's own
+// from_date/to_date is a wholesale billing CYCLE, not aligned to a
+// calendar month; parse-easydmarc.js has no date field at all) -- so
+// unlike Foxit (derivePeriodFromRows(), content-authoritative), these two
+// fall back to whatever date invoice-intake's own extraction already put
+// on the file.
+function periodFromFilenamePrefix(name) {
+  const m = /^(\d{4})-(\d{2})\b/.exec(name);
+  return m ? { year: m[1], month: m[2], monthKey: `${m[1]}-${m[2]}` } : null;
+}
+
+// Per-supplier "is this my file, and what period does it belong to" --
+// used only by sortIncomingFiles() below. Reuses the EXACT same parser
+// each supplier's own /…-reconcile route already trusts as the "do I
+// recognise this" test, rather than a separate filename-sniffing
+// heuristic -- a parse failure here means simply "not this supplier's
+// file", not an error (the caller treats it that way, see
+// sortIncomingFiles()). Returns `{ year, month, monthKey }` when a period
+// could be determined, or `{ year: null, month: null, monthKey: null }`
+// when the file parses but no period can be determined either way -- the
+// caller leaves that one in Incoming rather than guess where to file it.
+function recognizeIncomingFile(supplierName, buffer, originalName) {
+  if (supplierName === FOXIT_SUPPLIER_NAME) {
+    const rows = parseFoxitFile(buffer); // throws if not a real Foxit export
+    const monthKey = derivePeriodFromRows(rows);
+    return monthKey ? { year: monthKey.slice(0, 4), month: monthKey.slice(5, 7), monthKey } : { year: null, month: null, monthKey: null };
+  }
+  if (supplierName === AUSSIE_BROADBAND_SUPPLIER_NAME) {
+    parseAussieBroadbandFile(buffer); // throws if not a real Aussie Broadband/Carbon export
+    return periodFromFilenamePrefix(originalName) || { year: null, month: null, monthKey: null };
+  }
+  if (supplierName === EASYDMARC_SUPPLIER_NAME) {
+    parseEasyDmarcFile(buffer); // throws if not a real EasyDMARC export
+    return periodFromFilenamePrefix(originalName) || { year: null, month: null, monthKey: null };
+  }
+  return null; // no parser for this supplier at all -- nothing to recognise
+}
+
+// Before listing a supplier's own Loaded files (GET /files below), sort
+// any of ITS OWN files currently sitting in the shared Reconcile/Incoming
+// landing zone into Loaded/<supplier>/<year>, with a corrected filename --
+// by request ("When a Supplier button is pressed, check the Incoming
+// folder and move new files for this supplier to their right place in
+// Loaded/{Supplier}... Fix filenames and dates as required by each
+// supplier reconciliation"). Only for suppliers with a real parser (Foxit/
+// Aussie Broadband/EasyDMARC, per recognizeIncomingFile() above) -- every
+// other supplier (Access4, Netsip, a custom-typed name, ...) has no
+// parser to recognise a file by, so this is a silent no-op for them; a
+// file that belongs to one of THOSE still just sits in Incoming until a
+// human sorts it, unchanged. A file this call doesn't recognise (wrong
+// supplier, genuinely unrecognisable by ANYONE, or recognised but with no
+// determinable period) is simply left alone, never moved to
+// NOT_RECOGNISED_PATH from here -- that only ever happens to a file
+// that's ALREADY in Loaded and fails to parse there (see
+// moveUnrecognisedFile() above); a shared Incoming folder legitimately
+// holds files belonging to several different suppliers at once, so "this
+// supplier's button didn't claim it" is the normal case for most files
+// in it, not a problem to flag.
+async function sortIncomingFiles(driveId, supplierName) {
+  if (![FOXIT_SUPPLIER_NAME, AUSSIE_BROADBAND_SUPPLIER_NAME, EASYDMARC_SUPPLIER_NAME].includes(supplierName)) return [];
+
+  let incomingFiles;
+  try {
+    incomingFiles = (await sp.listFolderChildren(driveId, RECONCILE_INCOMING_PATH)).filter((f) => !f.folder && ACCEPTED_EXTENSIONS.has(extensionOf(f.name)));
+  } catch (err) {
+    if (err.response?.status === 404) return []; // Incoming doesn't exist yet -- nothing to sort
+    throw err;
+  }
+  if (incomingFiles.length === 0) return [];
+
+  const moved = [];
+  for (const file of incomingFiles) {
+    let buffer;
+    try {
+      buffer = await sp.downloadFile(driveId, RECONCILE_INCOMING_PATH, file.name);
+    } catch (err) {
+      console.error(`Supplier Reconciliation: could not download Incoming/"${file.name}" while sorting for "${supplierName}":`, err.response?.data || err.message);
+      continue;
+    }
+
+    let recognized;
+    try {
+      recognized = recognizeIncomingFile(supplierName, buffer, file.name);
+    } catch {
+      continue; // not this supplier's file -- leave it for another supplier's own button, or a human
+    }
+    if (!recognized || !recognized.monthKey) {
+      if (recognized) {
+        console.error(`Supplier Reconciliation: Incoming/"${file.name}" recognised as "${supplierName}" but has no determinable period -- left in Incoming for a human to sort.`);
+      }
+      continue;
+    }
+
+    const { year, month, monthKey } = recognized;
+    try {
+      const folderPath = supplierFolderPath(supplierName, year);
+      const destFolderId = await sp.ensureFolderPath(driveId, folderPath);
+      const existingNames = (await sp.listFolderChildren(driveId, folderPath)).map((f) => f.name);
+      const desiredName = monthPrefixedFilename(year, month, stripLeadingDatePrefix(file.name));
+      const finalName = dedupeFilename(desiredName, existingNames);
+      await sp.moveFile(driveId, RECONCILE_INCOMING_PATH, file.name, destFolderId, finalName);
+      console.log(`Supplier Reconciliation: sorted Incoming/"${file.name}" -> Loaded/${folderNameForSupplier(supplierName)}/${year}/"${finalName}" (${supplierName}, ${monthKey}).`);
+      moved.push({ name: file.name, finalName, monthKey });
+    } catch (err) {
+      console.error(`Supplier Reconciliation: recognised Incoming/"${file.name}" as "${supplierName}" (${monthKey}) but failed to move it:`, err.response?.data || err.message);
+    }
+  }
+  return moved;
 }
 
 // Prefixes "YYYY-MM " onto the uploaded filename, by request -- no
@@ -317,8 +490,20 @@ router.get('/files', async (req, res) => {
   const supplier = sanitisePathPart(req.query.supplier || '');
   if (!supplier) return res.status(400).json({ error: 'A supplier is required.' });
   try {
+    // By request -- see sortIncomingFiles()'s own comment. Its own
+    // failure (a genuine SharePoint/network problem, not just "nothing to
+    // sort") is swallowed here rather than failing the whole request --
+    // the Files browser should still show whatever's already in Loaded
+    // even when this side step couldn't run.
+    let movedFromIncoming = [];
+    try {
+      const driveId = await sp.resolveDriveId();
+      movedFromIncoming = await sortIncomingFiles(driveId, supplier);
+    } catch (err) {
+      console.error(`Supplier Reconciliation: Incoming-sort step failed for "${supplier}":`, err.response?.data || err.message);
+    }
     const periods = await listSupplierFiles(supplier);
-    res.json({ supplier, periods });
+    res.json({ supplier, periods, movedFromIncoming });
   } catch (err) {
     console.error('Supplier Reconciliation: list files failed:', err.response?.data || err.message);
     res.status(500).json({ error: `Could not list files: ${err.response?.data?.error?.message || err.message}` });
@@ -422,14 +607,27 @@ router.get('/foxit-reconcile', async (req, res) => {
     } else {
       period = periods.find((p) => p.monthKey) || null; // newest REAL period -- periods is already newest-first, 'unknown' sorts last
     }
-    if (!period) return res.json({ period: null, rows: [] });
+    if (!period) return res.json({ period: null, rows: [], notRecognised: [] });
 
     const driveId = await sp.resolveDriveId();
     const folderPath = supplierFolderPath(FOXIT_SUPPLIER_NAME, period.year);
     const csvRows = [];
-    for (const file of period.files) {
+    // A file that fails to PARSE (wrong format, corrupt, not a real Foxit
+    // export) is moved to NOT_RECOGNISED_PATH and excluded from `period`
+    // below, rather than aborting the whole period -- by request. A
+    // download failure (network, permissions, ...) is a different kind of
+    // problem and is deliberately left OUTSIDE this try/catch, so it still
+    // fails the whole request same as before.
+    const notRecognised = [];
+    for (const file of [...period.files]) {
       const buffer = await sp.downloadFile(driveId, folderPath, file.name);
-      csvRows.push(...parseFoxitFile(buffer));
+      try {
+        csvRows.push(...parseFoxitFile(buffer));
+      } catch (err) {
+        notRecognised.push({ name: file.name, reason: err.message });
+        await moveUnrecognisedFile(driveId, folderPath, FOXIT_SUPPLIER_NAME, file.name, err.message);
+        period.files = period.files.filter((f) => f.name !== file.name);
+      }
     }
 
     const { totals, costs, changes } = foxitQuantityByCompanyId(csvRows);
@@ -533,6 +731,7 @@ router.get('/foxit-reconcile', async (req, res) => {
       period: { year: period.year, month: period.month, monthKey: period.monthKey, files: period.files },
       minMarkupPercent: MIN_MARKUP_PERCENT,
       rows,
+      notRecognised,
     });
   } catch (err) {
     console.error('Supplier Reconciliation: Foxit reconcile failed:', err.response?.data || err.message);
@@ -567,17 +766,28 @@ router.get('/aussie-broadband-reconcile', async (req, res) => {
     } else {
       period = periods.find((p) => p.monthKey) || null; // newest REAL period -- periods is already newest-first, 'unknown' sorts last
     }
-    if (!period) return res.json({ period: null, rows: [] });
+    if (!period) return res.json({ period: null, rows: [], notRecognised: [] });
 
     const driveId = await sp.resolveDriveId();
     const folderPath = supplierFolderPath(AUSSIE_BROADBAND_SUPPLIER_NAME, period.year);
     const circuits = [];
     const noCircuitRows = [];
-    for (const file of period.files) {
+    // See the Foxit route's own identical comment above -- a PARSE failure
+    // (not a real Aussie Broadband/Carbon export) moves the file aside
+    // and is excluded from this period, rather than failing the whole
+    // request; a download failure stays outside this try/catch.
+    const notRecognised = [];
+    for (const file of [...period.files]) {
       const buffer = await sp.downloadFile(driveId, folderPath, file.name);
-      const parsed = parseAussieBroadbandFile(buffer);
-      circuits.push(...parsed.circuits);
-      noCircuitRows.push(...parsed.noCircuitRows);
+      try {
+        const parsed = parseAussieBroadbandFile(buffer);
+        circuits.push(...parsed.circuits);
+        noCircuitRows.push(...parsed.noCircuitRows);
+      } catch (err) {
+        notRecognised.push({ name: file.name, reason: err.message });
+        await moveUnrecognisedFile(driveId, folderPath, AUSSIE_BROADBAND_SUPPLIER_NAME, file.name, err.message);
+        period.files = period.files.filter((f) => f.name !== file.name);
+      }
     }
 
     // The same circuit could in principle appear in more than one file
@@ -605,6 +815,7 @@ router.get('/aussie-broadband-reconcile', async (req, res) => {
       // not reconciled at all for now, just counted so nothing silently
       // vanishes from view.
       noCircuitCount: noCircuitRows.length,
+      notRecognised,
     });
   } catch (err) {
     console.error('Supplier Reconciliation: Aussie Broadband reconcile failed:', err.response?.data || err.message);
@@ -634,7 +845,7 @@ router.get('/easydmarc-reconcile', async (req, res) => {
     } else {
       period = periods.find((p) => p.monthKey) || null; // newest REAL period -- periods is already newest-first, 'unknown' sorts last
     }
-    if (!period) return res.json({ period: null, clients: [], missing: [] });
+    if (!period) return res.json({ period: null, clients: [], missing: [], notRecognised: [] });
 
     const driveId = await sp.resolveDriveId();
     const folderPath = supplierFolderPath(EASYDMARC_SUPPLIER_NAME, period.year);
@@ -648,9 +859,23 @@ router.get('/easydmarc-reconcile', async (req, res) => {
     // anything, so it's excluded here rather than reconciled at $10.
     const domainsByName = new Map();
     let excludedNotBillable = 0;
-    for (const file of period.files) {
+    // See the Foxit route's own identical comment above -- a PARSE failure
+    // moves the file aside and is excluded from this period, rather than
+    // failing the whole request; a download failure stays outside this
+    // try/catch.
+    const notRecognised = [];
+    for (const file of [...period.files]) {
       const buffer = await sp.downloadFile(driveId, folderPath, file.name);
-      for (const row of parseEasyDmarcFile(buffer)) {
+      let parsedRows;
+      try {
+        parsedRows = parseEasyDmarcFile(buffer);
+      } catch (err) {
+        notRecognised.push({ name: file.name, reason: err.message });
+        await moveUnrecognisedFile(driveId, folderPath, EASYDMARC_SUPPLIER_NAME, file.name, err.message);
+        period.files = period.files.filter((f) => f.name !== file.name);
+        continue;
+      }
+      for (const row of parsedRows) {
         if (!row.billable) {
           excludedNotBillable++;
           continue;
@@ -679,6 +904,7 @@ router.get('/easydmarc-reconcile', async (req, res) => {
       excludedNotBillable,
       clients,
       missing,
+      notRecognised,
     });
   } catch (err) {
     console.error('Supplier Reconciliation: EasyDMARC reconcile failed:', err.response?.data || err.message);
