@@ -975,9 +975,44 @@ function saveRotateTimes() {
   }
 }
 let rotateTimes = loadRotateTimes();
+
+// Dashboard-wide floor/ceiling on rotation time, by request -- .env's
+// ENFORCE_ROTATE_LIMIT_LOWER/_UPPER (packages/shell/rotate-limits.js),
+// resolved server-side and fetched here. Applied inside getRotateSeconds()
+// itself, not just when an override is first set -- so a limit change takes
+// effect immediately for every page, including ones whose override was
+// saved before the limit existed, without needing to be re-set. Cached in a
+// plain module-level object rather than a Promise -- getRotateSeconds() is
+// called synchronously from many places (scheduleNextRotation(), the
+// watchdog, auto-restart), so it can't itself be async. Starts at
+// {lower:null, upper:null} (no enforcement) until the fetch resolves -- the
+// same brief "not yet known" window canShowReadmeCache's own first real use
+// already tolerates elsewhere in this file -- and stays there on a failed
+// fetch rather than breaking rotation.
+let rotateLimitsCache = { lower: null, upper: null };
+(async () => {
+  try {
+    const res = await fetch('/api/rotate-limits');
+    const data = await res.json();
+    rotateLimitsCache = {
+      lower: Number.isFinite(data.lower) ? data.lower : null,
+      upper: Number.isFinite(data.upper) ? data.upper : null,
+    };
+  } catch {
+    // Leave it at {lower:null, upper:null} -- no enforcement rather than a broken page.
+  }
+})();
+function clampToRotateLimits(seconds) {
+  const { lower, upper } = rotateLimitsCache;
+  let result = seconds;
+  if (lower !== null) result = Math.max(result, lower);
+  if (upper !== null) result = Math.min(result, upper);
+  return result;
+}
 function getRotateSeconds(pageId) {
   const override = rotateTimes[pageId];
-  return Number.isFinite(override) && override > 0 ? override : DEFAULT_ROTATE_SECONDS;
+  const base = Number.isFinite(override) && override > 0 ? override : DEFAULT_ROTATE_SECONDS;
+  return clampToRotateLimits(base);
 }
 
 // Right-click action, Rotate entries only (see the contextmenu wiring in
@@ -986,7 +1021,14 @@ function getRotateSeconds(pageId) {
 // pages' own Rename already uses this for. Blank input resets to the
 // default (removes the override rather than storing 20 explicitly) --
 // entering the default's own value (20) does the same, so there's always
-// exactly one way an unmodified page is represented in storage.
+// exactly one way an unmodified page is represented in storage. Whatever
+// number is entered is saved as-is, even outside the enforced lower/upper
+// limit -- by request, no warning/rejection here for an out-of-range entry
+// (or for the limit itself, if it's tightened later); getRotateSeconds()
+// above silently clamps it wherever it's actually used instead. A plainly
+// unusable entry (not a number, zero, or negative) is still ignored -- there's
+// no sensible duration to clamp FROM there -- just without the alert this
+// used to show.
 function setRotateTime(pageId) {
   const current = getRotateSeconds(pageId);
   const input = prompt('Rotation time in seconds for this page (blank resets to the default):', String(current));
@@ -996,10 +1038,7 @@ function setRotateTime(pageId) {
     delete rotateTimes[pageId];
   } else {
     const seconds = Number(trimmed);
-    if (!Number.isFinite(seconds) || seconds <= 0) {
-      alert('Enter a positive number of seconds.');
-      return;
-    }
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
     const rounded = Math.round(seconds);
     if (rounded === DEFAULT_ROTATE_SECONDS) delete rotateTimes[pageId];
     else rotateTimes[pageId] = rounded;

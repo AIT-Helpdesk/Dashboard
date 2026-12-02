@@ -15,6 +15,7 @@ const { exchangeCodeForTokens, BASE_URL: STRETY_BASE_URL, getPersonalClient } = 
 const stretyAutomationClient = require('@dashboard/strety-autotask-sync/client.js');
 const { registerAuthRoutes, requireAuth } = require('./auth');
 const { canShowReadmeInHelp } = require('./show-readme-permissions.js');
+const { rotateLimits } = require('./rotate-limits.js');
 const { listFavoritePageIds, addFavorite, removeFavorite } = require('./favorites-db.js');
 const { recordEvent: recordActivityEvent } = require('./activity-log-db.js');
 // Requiring this has the side effect of creating/reseeding the
@@ -648,6 +649,15 @@ app.post('/api/activity-log/track', express.json(), (req, res) => {
 // guessing from a hidden 403 on the real content route below.
 app.get('/api/help/can-show-readme', (req, res) => {
   res.json({ allowed: canShowReadmeInHelp(req) });
+});
+
+// Rotate time enforcement -- just two numbers (or null), not sensitive on
+// their own, so no gate beyond requireAuth above. See rotate-limits.js for
+// the full reasoning; app.js's setRotateTime() fetches this once and caches
+// it, same "fetched once, can't change mid-session without a restart anyway"
+// convention can-show-readme above already follows.
+app.get('/api/rotate-limits', (req, res) => {
+  res.json(rotateLimits());
 });
 
 // The actual README content -- gated here too, not just hidden client-side
