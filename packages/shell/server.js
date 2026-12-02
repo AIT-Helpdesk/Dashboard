@@ -2,6 +2,28 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '..', '..', 
 
 const path = require('path');
 const fs = require('fs');
+
+// Re-read the root .env every 15 minutes, by request -- so a value edited in
+// the file (e.g. ENFORCE_ROTATE_LIMIT_LOWER/_UPPER above, rotate-limits.js)
+// takes effect without a full server restart. dotenv's config() never
+// overwrites an already-set process.env value by default, so this needs
+// override:true to actually pick up a CHANGED value rather than just fill in
+// one that happened to be missing the first time. Every .env-backed setting
+// on this dashboard already reads process.env fresh on each use (e.g.
+// showReadmeNames(), resolveRotateLimit()) rather than caching it into a
+// local const at require time, so this alone is enough to make all of them
+// live-reloadable -- a setting read into a top-level const here instead
+// (PORT, HOST below) is the one exception, and stays fixed for the life of
+// the process regardless, same as always. Never UNSETS a key that's been
+// deleted from the file entirely -- dotenv only sets/overwrites -- a
+// genuinely retired setting still needs a real restart. `.unref()`'d so this
+// timer alone never keeps the process alive (same convention today-things'
+// own cache-warming interval already uses) -- the real Express listener does
+// that already.
+const ROOT_ENV_PATH = path.resolve(__dirname, '..', '..', '.env');
+setInterval(() => {
+  require('dotenv').config({ path: ROOT_ENV_PATH, override: true });
+}, 15 * 60 * 1000).unref();
 const express = require('express');
 const { getClient } = require('@dashboard/autotask-client');
 const { exchangeCodeForTokens, BASE_URL: STRETY_BASE_URL, getPersonalClient } = require('@dashboard/strety-client');
