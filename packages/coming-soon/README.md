@@ -78,6 +78,14 @@ neither way still shows up with its Ingram-side data; it just doesn't get
 the Autotask contracted-quantity column (or, for Annual rows, the Invoice
 column -- both need a resolved company).
 
+The Invoice column (Annual rows only -- see `findMatchingInvoice()`'s own
+comment in `server.js`) shows the matched invoice's dollar amount
+(`invoiceTotal`, same real field name `@dashboard/client-financials` already
+reads off this identical Invoice entity) ahead of its number, by request --
+e.g. "$450.00 -- INV-84542". Confirmed live: can be negative for a credit
+note. No separate column for it -- it's the same invoice record the
+number/paid-status cell already describes.
+
 **Licenses actually in use** (the M365 tenancy itself, via
 `@dashboard/m365-environment`) is deliberately NOT wired in yet, by
 request -- "Don't look up the M365 licenses at the moment, we will bring

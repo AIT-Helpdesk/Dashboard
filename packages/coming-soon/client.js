@@ -327,14 +327,28 @@ export function mount(container) {
     return groupEl;
   }
 
+  // Same plain "$" + 2dp toLocaleString convention client-financials/
+  // client.js's own formatPrice() already uses for this identical
+  // invoiceTotal field -- not a shared helper (separate page packages),
+  // same established-shape-not-shared-code convention this dashboard
+  // already follows elsewhere.
+  function formatMoney(value) {
+    if (value === null || value === undefined) return '';
+    return '$' + Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
   function invoiceCellHtml(r) {
     if (!r.invoiceNumber) return '<span class="inline-subtext">No invoice found</span>';
+    const amount = r.invoiceAmount != null ? `${formatMoney(r.invoiceAmount)} -- ` : '';
     // Not paid -- by request, the invoice number itself goes red rather
     // than just dropping the green "[PAID]" tag, so an unpaid renewal
     // invoice actually stands out at a glance instead of looking identical
-    // to a paid one minus one word.
-    if (!r.invoicePaid) return `<span class="cell-flag-red">${escapeHtml(r.invoiceNumber)}</span>`;
-    return `${escapeHtml(r.invoiceNumber)} <span class="cell-flag-green">[PAID]</span>`;
+    // to a paid one minus one word. Amount prefixes the number either way
+    // -- by request ("add the Invoice amount to the Microsoft Licensing
+    // tables") -- rather than a separate column, since it's the same
+    // invoice record the number/paid status already describe.
+    if (!r.invoicePaid) return `<span class="cell-flag-red">${amount}${escapeHtml(r.invoiceNumber)}</span>`;
+    return `${amount}${escapeHtml(r.invoiceNumber)} <span class="cell-flag-green">[PAID]</span>`;
   }
 
   if (lastDataBySection[lastSection]) render(lastDataBySection[lastSection]);

@@ -392,9 +392,17 @@ async function buildLicensingReport(windowKey, includeRenewingMonthly) {
       const invoice = findMatchingInvoice(invoicesByCompanyId.get(company.id) || [], row.expirationDate);
       row.invoiceNumber = invoice ? invoice.invoiceNumber : null;
       row.invoicePaid = invoice ? !!invoice.paidDate : false;
+      // invoiceTotal -- by request, shown alongside the number/paid status
+      // in the same Invoice cell. Confirmed real field name on this same
+      // Invoice entity via client-financials/server.js's own identical
+      // usage (`inv.invoiceTotal`) -- client.financial.invoices (this
+      // file's own accessor, see fetchCompanyInvoices()'s comment) returns
+      // the exact same entity shape as client-financials' client.invoices.
+      row.invoiceAmount = invoice ? invoice.invoiceTotal : null;
     } else {
       row.invoiceNumber = null;
       row.invoicePaid = false;
+      row.invoiceAmount = null;
     }
   }
 
