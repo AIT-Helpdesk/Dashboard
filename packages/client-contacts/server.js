@@ -113,6 +113,12 @@ router.get('/', async (req, res) => {
         email: c.emailAddress || null,
         phone: c.phone || null,
         mobilePhone: c.mobilePhone || null,
+        // Shown as their own Yes/No columns, by request -- the same two
+        // flags already used above to decide WHICH contacts to fetch
+        // (contactType), now also surfaced per-row since a "both"/"all"
+        // result can mix flagged and unflagged contacts together.
+        primaryContact: !!c.primaryContact,
+        billingContact: !!c.billingContact,
       });
     }
     rows.sort((a, b) => a.companyName.localeCompare(b.companyName) || a.lastName.localeCompare(b.lastName));

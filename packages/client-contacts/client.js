@@ -163,6 +163,8 @@ export function mount(container) {
     { header: 'Email', value: (c) => c.email },
     { header: 'Phone', value: (c) => c.phone },
     { header: 'Mobile', value: (c) => c.mobilePhone },
+    { header: 'Primary Contact', value: (c) => (c.primaryContact ? 'Yes' : 'No') },
+    { header: 'Main Billing Contact', value: (c) => (c.billingContact ? 'Yes' : 'No') },
   ];
 
   function csvField(value) {
@@ -385,7 +387,7 @@ export function mount(container) {
     const table = document.createElement('table');
     table.innerHTML = `
       <thead>
-        <tr><th>Company Name</th><th>First Name</th><th>Last Name</th><th>Email</th><th>Phone</th><th>Mobile</th></tr>
+        <tr><th>Company Name</th><th>First Name</th><th>Last Name</th><th>Email</th><th>Phone</th><th>Mobile</th><th>Primary</th><th>Billing</th></tr>
       </thead>
       <tbody>
         ${data.contacts
@@ -398,6 +400,8 @@ export function mount(container) {
             <td>${escapeHtml(c.email)}</td>
             <td class="ticket-number">${escapeHtml(c.phone)}</td>
             <td class="ticket-number">${escapeHtml(c.mobilePhone)}</td>
+            <td style="text-align: center;" class="${c.primaryContact ? 'cell-flag-green' : 'cell-flag-red'}">${c.primaryContact ? 'Yes' : 'No'}</td>
+            <td style="text-align: center;" class="${c.billingContact ? 'cell-flag-green' : 'cell-flag-red'}">${c.billingContact ? 'Yes' : 'No'}</td>
           </tr>`
           )
           .join('')}

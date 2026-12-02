@@ -28,11 +28,15 @@ Matched directly against `Contracts.contractName` (plain text, not a picklist) u
 
 ## Table columns
 
-**Company Name** (linked to the company's Detail page in Autotask, `getCompanyUrl()`), **First Name**, **Last Name**, **Email** (`Contacts.emailAddress`), **Phone** (`Contacts.phone`), **Mobile** (`Contacts.mobilePhone`). Phone/Mobile are shown as Autotask stores them, with no reformatting -- blank when the contact record has no value set.
+**Company Name** (linked to the company's Detail page in Autotask, `getCompanyUrl()`), **First Name**, **Last Name**, **Email** (`Contacts.emailAddress`), **Phone** (`Contacts.phone`), **Mobile** (`Contacts.mobilePhone`), **Primary**, **Billing**. Phone/Mobile are shown as Autotask stores them, with no reformatting -- blank when the contact record has no value set.
+
+**Primary**/**Billing** (shortened from "Primary Contact"/"Main Billing Contact", by request -- the CSV export's own header row keeps the longer names, see Export CSV below) show each row's own `Contacts.primaryContact`/`billingContact` flag directly, centered, green "Yes" / red "No" -- not just which flag was searched FOR. These matter most under "Both"/"All active contacts", where a result can mix flagged and unflagged contacts together; under "Primary contacts"/"Main billing contacts" alone every row already has that one flag true by construction, so only the OTHER column varies.
+
+**No "Set Primary"/"Set Main Billing Contact" buttons** -- also requested alongside these two columns, deliberately NOT built. Setting either flag means updating a `Contacts` record, and this page's own server.js already documents (see the comment above `module.exports`) that this tenant's Autotask API rejects every conventional update shape for Contacts specifically -- confirmed live when the earlier "Mark Inactive" feature was built, then removed for the exact same reason. Asked explicitly (Dec 2026) whether to re-test, skip, or build the buttons anyway and surface the real error -- answered "Skip the buttons". If that ever changes (different API access/permissions, Autotask fixes the gap), this is the place to revisit it.
 
 ## Export CSV
 
-The button next to Search downloads the currently-displayed result set as a CSV (same columns as the table). Client-side only, same pattern as Client Details: re-serializes `lastData` from the last successful search rather than making a new request, and shows an inline error instead of downloading an empty file if nothing's been searched yet.
+The button next to Search downloads the currently-displayed result set as a CSV (same columns as the table, though the last two keep their full "Primary Contact"/"Main Billing Contact" header text rather than the table's shortened "Primary"/"Billing" -- a CSV header isn't read at a glance the way an on-screen column heading is, so there's no reason to abbreviate it too). Client-side only, same pattern as Client Details: re-serializes `lastData` from the last successful search rather than making a new request, and shows an inline error instead of downloading an empty file if nothing's been searched yet.
 
 ## Resolve Duplicates for Mailing List
 
