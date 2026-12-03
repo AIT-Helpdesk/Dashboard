@@ -157,6 +157,14 @@ genuinely accepts both fields: `Be.Radiant Pty Ltd`'s `isActive` and
 via a fresh read-back before this feature was ever built on top of that
 mechanism.
 
+Both POST routes need `router.use(express.json())` on this router -- this
+dashboard's own shell doesn't parse JSON bodies globally, each router
+opts in itself (same convention `@dashboard/contract-checks`' own router
+already uses). Missing this on first ship produced a real live error --
+`Could not update: Body "isActive" (boolean) is required.` -- even though
+the client WAS sending a real boolean; `req.body` was simply `undefined`
+for every POST route on this router, not just one of them.
+
 After either write succeeds, the page does a full reload from the server
 (`load(true)`) rather than patching the row in place client-side -- a
 company that just went inactive (with "Show Inactive Clients" unticked)

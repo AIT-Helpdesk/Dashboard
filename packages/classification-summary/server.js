@@ -65,6 +65,15 @@ function groupByMembership(enrichedByCompanyId, memberships) {
 }
 
 const router = express.Router();
+// Needed for the two POST routes below (Set as Active/Inactive, Set
+// Market Segment) -- this dashboard's own shell doesn't parse JSON
+// bodies globally, each router opts in itself (same convention
+// @dashboard/contract-checks' own router.use(express.json()) already
+// uses). Missing this is exactly what produced the real live error
+// ('Body "isActive" (boolean) is required.' even though the client WAS
+// sending a real boolean) -- req.body was simply undefined the whole
+// time, for every POST route on this router, not just one of them.
+router.use(express.json());
 
 router.get('/', async (req, res) => {
   const dimension = req.query.dimension || 'classification';
