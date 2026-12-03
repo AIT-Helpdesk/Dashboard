@@ -1348,23 +1348,36 @@ async function recheckAutotaskBriefFindings(client, previousAutotask) {
   return { status: 'ok', breached, unassigned, waitingOnUs };
 }
 
-// Infrastructure, same definition as the drmm-morning-pulse skill's own
-// (minus ESXi hosts -- confirmed against real data earlier this session,
-// this account has none). Real bug, confirmed live: `deviceType` alone
-// (device_type.category, the hardware CHASSIS type) missed almost every
-// real server on this account -- EVERY genuine domain controller checked
-// (DC01, PMDC01, KFDC01, MO-AZ-DC01, SLP-AZ-DC01, all online, all really
-// running "Windows Server 2016/2019/2022") reports `device_type: "Main
-// System Chassis"`, never literally "Server" -- exactly the pitfall
+// Infrastructure, narrowed by request -- report outages for servers,
+// routers, switches, wireless access points, and (confirmed explicitly,
+// though not literally named in the request) Firewall/NAS too -- never
+// Unknown/unidentified devices, Datto's own literal "Other" network-
+// device catch-all, or workstations. Real bug, confirmed live: `deviceType`
+// alone (device_type.category, the hardware CHASSIS type) missed almost
+// every real server on this account -- EVERY genuine domain controller
+// checked (DC01, PMDC01, KFDC01, MO-AZ-DC01, SLP-AZ-DC01, all online, all
+// really running "Windows Server 2016/2019/2022") reports `device_type:
+// "Main System Chassis"`, never literally "Server" -- exactly the pitfall
 // drmm-morning-pulse's own docs warn about ("Windows Servers show as
 // Main System Chassis or Other"). Checking the real OS string instead
 // (contains "server", case-insensitive) is what actually finds them; the
 // device_type === 'Server' check is kept too, as a harmless fallback for
 // an account where Datto's own chassis detection DOES happen to say so.
+//
+// Confirmed live (Dec 2026, 1,516 real devices) this account's only real
+// deviceType values right now are Desktop/Laptop/Server/Printer/Datto
+// Continuity/Unknown and "Network Device (Router|Other|NAS|Firewall)" --
+// no Switch or Wireless Access Point category exists here YET, but Datto
+// reports every network-device subtype in that same "Network Device (X)"
+// shape, so excluding by name just the one real catch-all ("Other")
+// rather than allow-listing exact subtype strings means Switch/Wireless
+// Access Point will be covered automatically the moment Datto ever
+// reports one that way -- no guess here about what exact string that'd be.
 function isBriefInfraDevice(device) {
   const category = device.deviceType || '';
   const os = device.os || '';
-  return category === 'Server' || /server/i.test(os) || category.startsWith('Network Device');
+  if (category === 'Server' || /server/i.test(os)) return true;
+  return category.startsWith('Network Device') && category !== 'Network Device (Other)';
 }
 
 // 14 days -- generous on purpose: this lightweight check has no overnight-
