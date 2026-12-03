@@ -3089,9 +3089,12 @@ h1 {
    .wo-clock-tile/.wo-clock-list, styles.css below) rather than a forced
    fraction of the row, so it never carries empty padding wider than its
    digital clocks actually need. Subscriptions Expiring/Helpdesk
-   Scorecards are `1fr 1fr`, by request ("use 50% each of the remaining
-   space for cols 2 & 3") -- an even split of whatever width Time Zones
-   didn't claim. The Helpdesk Scorecards box (#scorecards-wrap) moved in
+   Scorecards are `2fr 3fr`, by request ("2/5 of the remaining space for
+   Subscriptions Expiring and 3/5 for Helpdesk Scorecards") -- `fr` units
+   are themselves a ratio of the leftover space once Time Zones' own
+   max-content width is subtracted, so 2fr/3fr IS exactly 2/5 and 3/5 of
+   what's left, no separate percentage math needed (was an even 1fr 1fr
+   split before this request). The Helpdesk Scorecards box (#scorecards-wrap) moved in
    here from .wo-top-row, by request, replacing what used to be a third
    column for My Strety Tasks -- but it's a STATIC direct child of this
    grid, not something client.js's renderTodayTomorrow() rebuilds the way
@@ -3104,7 +3107,7 @@ h1 {
    clearing/rebuilding. */
 .tt-columns {
   display: grid;
-  grid-template-columns: max-content 1fr 1fr;
+  grid-template-columns: max-content 2fr 3fr;
   gap: 1rem;
 }
 #tt-columns {
