@@ -215,8 +215,46 @@ function shapeAuditRow(row) {
 // already sets these too, but this is the actual trust boundary). A
 // missing or unsafe href drops the link but keeps the text, rather than
 // dropping the whole tag and losing content.
-const NOTES_ALLOWED_TAGS = new Set(['b', 'strong', 'i', 'em', 'u', 's', 'strike', 'ul', 'ol', 'li', 'br', 'div', 'p', 'a']);
+//
+// `span`/`font` get the same treatment, by request ("all sorts of
+// formatting like colour works on the help [field, which has no
+// sanitizer at all -- admin-only] when we paste content in but not on
+// the tracker notes [writable by any Tracker Manager, hence this
+// sanitizer existing in the first place]"). Pasted colour from
+// Word/Outlook/a webpage arrives as `<span style="color:...">` (or
+// occasionally legacy `<font color="...">`), and since neither tag was
+// in the allowlist at all, the whole wrapper -- the only place the
+// colour lived -- was being stripped on save, even though the browser's
+// own contenteditable had preserved it perfectly right up until the save
+// round-trip. Fixed the same way `a`'s href is: extract ONLY `color`/
+// `background-color` (SAFE_STYLE_PROPS below), validate each value
+// against SAFE_CSS_COLOR (hex/rgb()/rgba()/hsl()/hsla()/a plain
+// alphabetic name -- never something containing `(` outside those
+// function forms, `;`, `:`, `url`, or `expression`, which is what a CSS-
+// based injection attempt needs), and keep only what passes -- any other
+// style property, or an unsafe colour value, is dropped silently rather
+// than failing the whole paste. A `span`/`font` with nothing safe left
+// still keeps its text, just loses the colour, same "keep content, drop
+// only the unsafe part" rule the `a` branch already follows.
+const NOTES_ALLOWED_TAGS = new Set(['b', 'strong', 'i', 'em', 'u', 's', 'strike', 'ul', 'ol', 'li', 'br', 'div', 'p', 'a', 'span', 'font']);
 const SAFE_HREF_SCHEME = /^(https?:|mailto:)/i;
+const SAFE_STYLE_PROPS = new Set(['color', 'background-color']);
+const SAFE_CSS_COLOR = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9.,\s%]+\)|hsla?\([0-9.,\s%]+\)|[a-zA-Z]+)$/;
+function extractSafeNotesStyle(rawStyle) {
+  if (!rawStyle) return '';
+  return rawStyle
+    .split(';')
+    .map((decl) => {
+      const colonIdx = decl.indexOf(':');
+      if (colonIdx === -1) return null;
+      const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+      const value = decl.slice(colonIdx + 1).trim();
+      if (!SAFE_STYLE_PROPS.has(prop) || !SAFE_CSS_COLOR.test(value)) return null;
+      return `${prop}: ${value}`;
+    })
+    .filter(Boolean)
+    .join('; ');
+}
 function sanitizeNotesHtml(html) {
   if (typeof html !== 'string') return '';
   return html.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (match, tagName, attrs) => {
@@ -228,6 +266,16 @@ function sanitizeNotesHtml(html) {
       const rawHref = (hrefMatch ? hrefMatch[1] ?? hrefMatch[2] : '').replace(/&amp;/g, '&').trim();
       if (!SAFE_HREF_SCHEME.test(rawHref)) return '<a>';
       return `<a href="${rawHref.replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer">`;
+    }
+    if (tag === 'span') {
+      const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const safeStyle = extractSafeNotesStyle(styleMatch ? styleMatch[1] ?? styleMatch[2] : '');
+      return safeStyle ? `<span style="${safeStyle.replace(/"/g, '&quot;')}">` : '<span>';
+    }
+    if (tag === 'font') {
+      const colorMatch = attrs.match(/\bcolor\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const rawColor = (colorMatch ? colorMatch[1] ?? colorMatch[2] : '').trim();
+      return SAFE_CSS_COLOR.test(rawColor) ? `<font color="${rawColor.replace(/"/g, '&quot;')}">` : '<font>';
     }
     return `<${tag}>`;
   });
