@@ -95,10 +95,12 @@ export function mount(container) {
   container.innerHTML = `
     <header class="page-header">
       <h1>Clients by Classification</h1>
-      <button type="button" id="refresh-button" class="button-link button-link--small">Refresh</button>
-      <button type="button" id="export-csv-button" class="button-link button-link--small">Export CSV</button>
-      <button type="button" id="minimise-all-button" class="button-link button-link--small">Minimise All</button>
-      <button type="button" id="open-all-button" class="button-link button-link--small">Open All</button>
+      <div class="date-form">
+        <button type="button" id="refresh-button" class="button-link button-link--small">Refresh</button>
+        <button type="button" id="export-csv-button" class="button-link button-link--small">Export CSV</button>
+        <button type="button" id="minimise-all-button" class="button-link button-link--small">Minimise All</button>
+        <button type="button" id="open-all-button" class="button-link button-link--small">Open All</button>
+      </div>
     </header>
     <div id="dimension-tabs" class="rmmf-tabs rmmf-tabs--primary"></div>
     <div class="date-form">
@@ -356,7 +358,7 @@ export function mount(container) {
               <td>${escapeHtml(c.classification)}</td>
               <td>${escapeHtml(c.marketSegment)}</td>
               <td>${escapeHtml(c.primaryContactName)}</td>
-              <td>${c.contractCount}</td>
+              <td${c.contractNames && c.contractNames.length > 0 ? ` title="${escapeHtml(c.contractNames.join('\n'))}"` : ''}>${c.contractCount}</td>
             </tr>`
             )
             .join('')}

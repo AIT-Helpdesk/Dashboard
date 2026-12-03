@@ -103,9 +103,31 @@ router.get('/', async (req, res) => {
     const contracts = await fetchByFieldIn(client.contracts, 'companyID', companyIds, [
       { op: 'eq', field: 'status', value: CONTRACT_STATUS_IN_EFFECT },
     ]);
+    // The REAL count -- every active contract, T&M included -- used only
+    // for "No Contracts" (a company whose only active contract is a T&M
+    // one still genuinely HAS a contract, so it must not show up under
+    // "No Contracts") and for deciding which companies appear on the page
+    // at all. Never shown to the reader directly.
     const contractCountByCompanyId = new Map();
     for (const ct of contracts) {
       contractCountByCompanyId.set(ct.companyID, (contractCountByCompanyId.get(ct.companyID) || 0) + 1);
+    }
+
+    // The DISPLAYED count/names -- excludes any contract whose name
+    // starts with "T&M", by request ("When showing the contract count, do
+    // not count contracts whose name starts with 'T&M'"). Deliberately a
+    // SEPARATE map from contractCountByCompanyId above, not a replacement
+    // for it -- this only changes what the Contracts column itself shows
+    // (the number and its own hover tooltip), not which companies the
+    // page considers to "have a contract" for No Contracts/visibility
+    // purposes, which the request never asked to change.
+    const displayContractCountByCompanyId = new Map();
+    const contractNamesByCompanyId = new Map();
+    for (const ct of contracts) {
+      if ((ct.contractName || '').startsWith('T&M')) continue;
+      displayContractCountByCompanyId.set(ct.companyID, (displayContractCountByCompanyId.get(ct.companyID) || 0) + 1);
+      if (!contractNamesByCompanyId.has(ct.companyID)) contractNamesByCompanyId.set(ct.companyID, []);
+      contractNamesByCompanyId.get(ct.companyID).push(ct.contractName || 'Unnamed Contract');
     }
 
     // Apply the No Contracts flip BEFORE everything downstream (contacts,
@@ -150,7 +172,8 @@ router.get('/', async (req, res) => {
         marketSegment: c.marketSegmentID != null ? marketSegmentLabels.get(c.marketSegmentID) || `#${c.marketSegmentID}` : null,
         primaryContactName: contactName(primaryContactByCompanyId.get(c.id)),
         referrer: referrerOrganisation(c),
-        contractCount: contractCountByCompanyId.get(c.id) || 0,
+        contractCount: displayContractCountByCompanyId.get(c.id) || 0,
+        contractNames: contractNamesByCompanyId.get(c.id) || [],
       });
     }
     const enrichedRows = [...enrichedByCompanyId.values()];
@@ -218,6 +241,7 @@ router.get('/', async (req, res) => {
           marketSegment: c.marketSegment,
           primaryContactName: c.primaryContactName,
           contractCount: c.contractCount,
+          contractNames: c.contractNames,
         })),
       })),
     });

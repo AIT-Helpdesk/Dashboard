@@ -92,7 +92,24 @@ one contact somehow has it set (Autotask doesn't enforce uniqueness).
 
 - **Contracts** - the count of this client's own active (`status = 1`)
   Contracts -- the same contracts fetched for every dimension now (not just
-  Contract Name/Service's own grouping use of them).
+  Contract Name/Service's own grouping use of them). Hovering the count
+  shows the real contract NAMES (`contractNames`, one per line, a plain
+  native `title` tooltip), by request -- the same `contracts` fetch
+  already collected for the count, just also kept this time instead of
+  only being tallied.
+
+  **Excludes T&M contracts from what's shown** -- by request ("do not
+  count contracts whose name starts with 'T&M'"), the count/hover list
+  both skip any contract whose name starts with `T&M` (confirmed live:
+  450 of 1536 real active contracts, e.g. "T&M TC Elite Platinum", "T&M
+  Adhoc Client"). Deliberately a SEPARATE map from the real, full count
+  (`contractCountByCompanyId` vs. the displayed
+  `displayContractCountByCompanyId`) -- "No Contracts"/which companies
+  appear on the page at all is still based on the REAL count, so a
+  company whose only active contract is a T&M one still correctly counts
+  as HAVING a contract (confirmed live: "Right at Home - Kalgoorlie
+  Wheatbelt", real count 1, displayed count 0) -- only the number shown
+  changes, not who the page considers a contracted client.
 
 A "Seats" column (Microsoft/M365 contract licence count) was attempted and
 then pulled back out -- fetching `ContractServiceUnits` for the ~250 real
