@@ -165,13 +165,34 @@ already uses). Missing this on first ship produced a real live error --
 the client WAS sending a real boolean; `req.body` was simply `undefined`
 for every POST route on this router, not just one of them.
 
-After either write succeeds, the page does a full reload from the server
-(`load(true)`) rather than patching the row in place client-side -- a
-company that just went inactive (with "Show Inactive Clients" unticked)
-needs to actually disappear from the list, and one whose Market Segment
-changed needs to show up under its real NEW group, not the stale one it
-was rendered under; both are only safe to get from a real reload, not a
-guess at how the grouping should now look.
+After either write succeeds, the ONE row is patched in the cached Market
+Segment data and re-rendered -- no full server reload, by request ("don't
+do a full refresh every time an action is performed... just adjust,
+remove, update the one row if possible"). `removeCompanyFromGroups()` is
+the shared primitive both patches build on (drops a group entirely once
+it's empty, matching what a fresh fetch would show -- `groupByValue()` in
+server.js never creates an empty one either):
+
+- **Active/Inactive** (`patchCompanyActive()`) never needs to MOVE a row
+  between groups (Active/Inactive isn't a grouping dimension on any tab)
+  -- either its `isActive` flag is updated in place (still qualifies for
+  the current view), or the row is removed outright (no longer qualifies
+  with "Show Inactive Clients" unticked).
+- **Market Segment** (`patchCompanyMarketSegment()`) always moves the row,
+  since THIS tab groups by that exact field -- removed from its old
+  group, added to the matching group (or a brand new one, created on the
+  fly, if this is the first company seen in that segment this view), then
+  `data.groups` is re-sorted the same way the server itself does (count
+  desc, then name) so the ORDER stays consistent with a real fetch.
+
+Only ever patches the Market Segment tab's own cached data -- any OTHER
+tab's cached data (if already loaded this session) is left stale until
+its own Refresh, same tradeoff every cached tab already has. Verified
+against synthetic data covering all 6 real cases (update in place, remove
+with group surviving, remove with group emptied/dropped, move to an
+existing group, move to a brand-new group, re-set to the same value) --
+not just reasoned through, since this is exactly the kind of client-side
+state mutation that's easy to get subtly wrong.
 
 ## Export CSV / Minimise All / Open All
 

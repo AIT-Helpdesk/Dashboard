@@ -440,11 +440,11 @@ export function mount(container) {
   // Confirmation required, by request ("Require confirmation for Active,
   // Inactive, Market Segment") -- a real, immediate write to Autotask once
   // confirmed (server.js's own POST .../active, the same bare-collection
-  // PATCH workaround confirmed live elsewhere on this dashboard). Reloads
-  // from the server afterward rather than patching this row in place --
-  // a company that just went inactive (with "Show Inactive Clients"
-  // unticked) needs to actually DISAPPEAR from the list, which only a
-  // real reload gets right.
+  // PATCH workaround confirmed live elsewhere on this dashboard). Patches
+  // the cached data + re-renders afterward rather than a full server
+  // reload, by request ("don't do a full refresh every time... just
+  // adjust, remove, update the one row if possible") -- see
+  // patchCompanyActive()'s own comment for how.
   async function setCompanyActive(c, isActive) {
     if (!confirm(`Set "${c.companyName}" as ${isActive ? 'ACTIVE' : 'INACTIVE'} in Autotask?`)) return;
     try {
@@ -455,10 +455,58 @@ export function mount(container) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      load(true);
+      patchCompanyActive(c.id, isActive);
     } catch (err) {
       alert(`Could not update: ${err.message}`);
     }
+  }
+
+  // Removes a company from whichever group in `data` currently holds it
+  // (market segment's own cached data -- the only dimension this menu is
+  // ever opened from), dropping the group entirely if it becomes empty --
+  // matches what a fresh server fetch would show (a group with zero
+  // companies is never created there either, see groupByValue() in
+  // server.js). Returns the removed company row (not just true/false) so
+  // callers that need to re-use it (patchCompanyMarketSegment() below)
+  // don't have to look it up a second time.
+  function removeCompanyFromGroups(data, companyId) {
+    for (const g of data.groups) {
+      const idx = g.companies.findIndex((comp) => comp.id === companyId);
+      if (idx === -1) continue;
+      const [removed] = g.companies.splice(idx, 1);
+      g.count = g.companies.length;
+      if (g.companies.length === 0) data.groups = data.groups.filter((grp) => grp !== g);
+      return removed;
+    }
+    return null;
+  }
+
+  // Patches the ONE row in place, by request -- Active/Inactive is never
+  // a grouping dimension on any tab, so this never needs to MOVE a row
+  // between groups the way Market Segment does below: either the row
+  // just gets its own isActive flag updated (still qualifies for the
+  // current view), or it's removed outright (no longer qualifies under
+  // "Show Inactive Clients" unticked) -- a company that just went
+  // inactive with that box unticked needs to actually disappear, which
+  // only removing it (not just re-labelling it) gets right. Only ever
+  // touches the Market Segment tab's own cached data -- any OTHER tab's
+  // own cached data (if already loaded this session) is left stale until
+  // its own Refresh, same tradeoff every cached tab already has.
+  function patchCompanyActive(companyId, isActive) {
+    const data = lastDataByDimension.marketSegment;
+    if (!data) return;
+    if (!isActive && !data.showInactive) {
+      if (removeCompanyFromGroups(data, companyId)) data.totalCompanies -= 1;
+    } else {
+      for (const g of data.groups) {
+        const row = g.companies.find((comp) => comp.id === companyId);
+        if (row) {
+          row.isActive = isActive;
+          break;
+        }
+      }
+    }
+    if (activeDimension === 'marketSegment') render(data);
   }
 
   // "Set Market Segment" -> one option per real value (fetchMarketSegments(),
@@ -480,8 +528,11 @@ export function mount(container) {
   }
 
   // Confirmation required, same reasoning as setCompanyActive() above --
-  // reloads from the server afterward so the company shows up under its
-  // real new group, not the stale one it was rendered under.
+  // patches the cached data + re-renders rather than a full reload, by
+  // request. See patchCompanyMarketSegment()'s own comment for why this
+  // one always has to MOVE the row (not just relabel it in place) --
+  // unlike Active/Inactive, Market Segment IS the grouping dimension on
+  // this exact tab.
   async function setCompanyMarketSegment(c, segment) {
     if (!confirm(`Set "${c.companyName}"'s Market Segment to "${segment.label}"?`)) return;
     try {
@@ -492,10 +543,37 @@ export function mount(container) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      load(true);
+      patchCompanyMarketSegment(c.id, segment.label);
     } catch (err) {
       alert(`Could not update: ${err.message}`);
     }
+  }
+
+  // Moves the one row to its real new group, by request -- no full
+  // reload. This tab groups BY Market Segment itself, so a change here
+  // always means the row belongs under a DIFFERENT group box now, not
+  // just a different value shown in place; a group this company is the
+  // only member of newly moving TO (first one seen in this view) is
+  // created on the fly, same shape groupByValue() in server.js would
+  // produce. Groups are re-sorted the exact same way the server itself
+  // does (count desc, then name) afterward, so the ORDER stays consistent
+  // with what a fresh fetch would show.
+  function patchCompanyMarketSegment(companyId, newLabel) {
+    const data = lastDataByDimension.marketSegment;
+    if (!data) return;
+    const row = removeCompanyFromGroups(data, companyId);
+    if (!row) return;
+    row.marketSegment = newLabel;
+    let target = data.groups.find((g) => g.name === newLabel);
+    if (!target) {
+      target = { name: newLabel, count: 0, companies: [] };
+      data.groups.push(target);
+    }
+    target.companies.push(row);
+    target.companies.sort((a, b) => a.companyName.localeCompare(b.companyName));
+    target.count = target.companies.length;
+    data.groups.sort((a, b) => b.companies.length - a.companies.length || a.name.localeCompare(b.name));
+    if (activeDimension === 'marketSegment') render(data);
   }
 
   function escapeHtml(str) {
