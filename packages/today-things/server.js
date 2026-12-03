@@ -183,28 +183,43 @@ async function fetchTodayTomorrowOverdue() {
   const upcomingStartISO = tomorrowEndISO;
   const upcomingEndISO = aestToUtcIso(ty, tm, td + 8);
 
-  const [todayCalls, tomorrowCalls, overdueCalls, upcomingCalls] = await Promise.all([
-    listAll(client.serviceCalls, [
-      { op: 'gte', field: 'startDateTime', value: todayStartISO },
-      { op: 'lt', field: 'startDateTime', value: tomorrowStartISO },
-      { op: 'eq', field: 'isComplete', value: false },
-    ]),
-    listAll(client.serviceCalls, [
-      { op: 'gte', field: 'startDateTime', value: tomorrowStartISO },
-      { op: 'lt', field: 'startDateTime', value: tomorrowEndISO },
-      { op: 'eq', field: 'isComplete', value: false },
-    ]),
-    listAll(client.serviceCalls, [
-      { op: 'gte', field: 'startDateTime', value: overduePastStartISO },
-      { op: 'lt', field: 'startDateTime', value: todayStartISO },
-      { op: 'eq', field: 'isComplete', value: false },
-    ]),
-    listAll(client.serviceCalls, [
-      { op: 'gte', field: 'startDateTime', value: upcomingStartISO },
-      { op: 'lt', field: 'startDateTime', value: upcomingEndISO },
-      { op: 'eq', field: 'isComplete', value: false },
-    ]),
+  // ONE query across the whole overdue-through-upcoming span, not 4
+  // concurrent ones -- confirmed live (Dec 2026) that firing 4 at once
+  // here was the exact cause of a real Autotask "API Threshold exceeded"
+  // email (Entity: ServiceCall, Method: query, thread threshold of 3
+  // exceeded), since this ran unconditionally every 8 minutes, 24/7, via
+  // warmCache() below. The 4 old windows are contiguous and
+  // non-overlapping (overdue ends where today begins, today ends where
+  // tomorrow begins, tomorrow ends where upcoming begins), so one query
+  // over the full span plus a client-side split by startDateTime returns
+  // the exact same rows for the exact same 4 buckets. Comparing via
+  // Date.getTime() rather than the raw ISO strings -- Autotask's own
+  // returned startDateTime format isn't guaranteed to match
+  // aestToUtcIso()'s exact string shape byte for byte, even though both
+  // are valid ISO 8601.
+  const allCalls = await listAll(client.serviceCalls, [
+    { op: 'gte', field: 'startDateTime', value: overduePastStartISO },
+    { op: 'lt', field: 'startDateTime', value: upcomingEndISO },
+    { op: 'eq', field: 'isComplete', value: false },
   ]);
+  const todayStartMs = new Date(todayStartISO).getTime();
+  const tomorrowStartMs = new Date(tomorrowStartISO).getTime();
+  const tomorrowEndMs = new Date(tomorrowEndISO).getTime();
+  const upcomingStartMs = new Date(upcomingStartISO).getTime();
+  const upcomingEndMs = new Date(upcomingEndISO).getTime();
+  const todayCalls = allCalls.filter((c) => {
+    const t = new Date(c.startDateTime).getTime();
+    return t >= todayStartMs && t < tomorrowStartMs;
+  });
+  const tomorrowCalls = allCalls.filter((c) => {
+    const t = new Date(c.startDateTime).getTime();
+    return t >= tomorrowStartMs && t < tomorrowEndMs;
+  });
+  const overdueCalls = allCalls.filter((c) => new Date(c.startDateTime).getTime() < todayStartMs);
+  const upcomingCalls = allCalls.filter((c) => {
+    const t = new Date(c.startDateTime).getTime();
+    return t >= upcomingStartMs && t < upcomingEndMs;
+  });
 
   const [todayRows, tomorrowRows, overdueRows, upcomingRows, thisWeek, deadlineTickets] = await Promise.all([
     buildServiceCallRows(client, todayCalls),
@@ -408,7 +423,24 @@ async function getTodayTomorrowOverdue(force) {
 // still exit naturally once its own work is done, rather than hanging on
 // a timer that runs forever.
 const CACHE_WARM_INTERVAL_MS = 8 * 60 * 1000; // comfortably inside the 10-minute CACHE_TTL_MS
+// Only actually warms 5am-10pm AEST, by request -- this ran around the
+// clock before, which is what turned one over-threshold query (see the
+// single-query fix above) into a real Autotask "API Threshold exceeded"
+// email every single cycle, 24 hours a day. Same fixed +10h AEST-offset
+// technique saas-protection's own checkScheduledRefresh() already uses
+// (not the host's own TZ, and not DST-aware -- this dashboard's AEST
+// convention never observes daylight saving). Gating inside warmCache()
+// itself (not the setInterval call) so the immediate warmCache() call
+// right below, on every server start/restart, respects the window too --
+// no reason to make an exception just because it's the first call.
+const WARM_START_HOUR_AEST = 5;
+const WARM_END_HOUR_AEST = 22; // exclusive -- last active hour is 9pm-9:59pm, stops at 10pm
+function isWithinWarmWindowAest() {
+  const aestHour = new Date(Date.now() + 10 * 60 * 60 * 1000).getUTCHours();
+  return aestHour >= WARM_START_HOUR_AEST && aestHour < WARM_END_HOUR_AEST;
+}
 function warmCache() {
+  if (!isWithinWarmWindowAest()) return;
   getTodayTomorrowOverdue(true).catch((err) => {
     console.error('today-things: background cache warm failed:', err.message);
   });
