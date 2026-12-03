@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, getCompanyUrl, getPicklistLabels, fetchByFieldIn, matchesWildcard } = require('@dashboard/autotask-client');
+const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
 
 // companyType picklist codes (Autotask-wide, not org-specific config): 1 =
 // Customer, 3 = Prospect -- same "clients" definition Client Details uses.
@@ -223,6 +224,102 @@ router.get('/', async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// The real Market Segment picklist, by request -- powers the Market
+// Segment tab's own "Set the Market Segment" menu (client.js), fetched
+// once per page load (same "cache it, don't refetch per click" convention
+// Today Things' own ServiceCalls status submenu uses for its identical
+// "picklist-driven submenu" need). sortOrder is Autotask's own configured
+// display order for this picklist (confirmed live, 0-23 on this account),
+// not alphabetical -- kept as-is rather than re-sorted, so this list reads
+// the same order the real Autotask UI's own Market Segment dropdown does.
+router.get('/market-segments', async (req, res) => {
+  try {
+    const client = await getClient();
+    const res2 = await client.companies.axios.get(`${client.companies.endpoint}/entityInformation/fields`);
+    const field = (res2.data?.fields || []).find((f) => f.name === 'marketSegmentID');
+    const segments = (field?.picklistValues || [])
+      .filter((pv) => pv.isActive)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((pv) => ({ value: Number(pv.value), label: pv.label }));
+    res.json({ segments });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Click-time only, by request's own "click on client name" trigger -- never
+// pre-fetched for every row on page load (a live IT Glue lookup per
+// company, at this page's scale of hundreds of active clients, would be
+// exactly the kind of "made the page fail outright" cost this package's
+// own README already documents for the abandoned Seats column). Best-
+// effort, same non-fatal convention @dashboard/client-activity's own
+// identical lookup already uses -- a failure or no-match just means no
+// "Open in IT Glue" option for this click, not a broken menu.
+router.get('/companies/:id/itglue-url', async (req, res) => {
+  const companyName = (req.query.companyName || '').trim();
+  if (!companyName) return res.status(400).json({ error: 'Query param "companyName" is required.' });
+  try {
+    const url = await resolveOrganizationUrlByName(companyName).catch((err) => {
+      console.error('classification-summary: IT Glue organization lookup failed:', err.message);
+      return null;
+    });
+    res.json({ url });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Sets a real Companies.isActive -- by request ("Set the client as
+// Inactive (if active), set the client as Active (if inactive)"),
+// confirmed live (Dec 2026) that this tenant's Autotask API DOES accept
+// this write (unlike Contacts, which rejects every conventional update
+// shape -- see client-contacts/server.js's own comment on that). Same
+// bare-collection PATCH-with-id-in-body workaround
+// @dashboard/data-matching's own Companies UDF write already uses --
+// autotask-node's own update()/patch() sends to the wrong URL and gets a
+// real 405 back. Confirmation itself is the CLIENT's job (by request,
+// "Require confirmation for Active, Inactive, Market Segment") -- this
+// route just performs whatever it's asked, same "the page gates the
+// decision, the route just executes it" split every other write route on
+// this dashboard already follows.
+router.post('/companies/:id/active', async (req, res) => {
+  const id = Number(req.params.id);
+  const isActive = req.body?.isActive;
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'A numeric company id is required.' });
+  if (typeof isActive !== 'boolean') return res.status(400).json({ error: 'Body "isActive" (boolean) is required.' });
+  try {
+    const client = await getClient();
+    await client.companies.axios.patch(client.companies.endpoint, { id, isActive });
+    const fresh = await client.companies.get(id);
+    res.json({ ok: true, id, isActive: fresh.data.isActive });
+  } catch (err) {
+    console.error('classification-summary: failed to set company active state:', err.response?.data || err.message);
+    res.status(500).json({ error: err.response?.data?.errors?.[0] || err.message });
+  }
+});
+
+// Sets a real Companies.marketSegmentID -- by request ("Set the Market
+// Segment"), same confirmed-live write mechanism as the isActive route
+// above.
+router.post('/companies/:id/market-segment', async (req, res) => {
+  const id = Number(req.params.id);
+  const marketSegmentID = Number(req.body?.marketSegmentID);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'A numeric company id is required.' });
+  if (!Number.isInteger(marketSegmentID)) return res.status(400).json({ error: 'Body "marketSegmentID" (integer) is required.' });
+  try {
+    const client = await getClient();
+    await client.companies.axios.patch(client.companies.endpoint, { id, marketSegmentID });
+    const fresh = await client.companies.get(id);
+    const marketSegmentLabels = await getPicklistLabels(client.companies, 'marketSegmentID');
+    res.json({ ok: true, id, marketSegmentID: fresh.data.marketSegmentID, marketSegment: marketSegmentLabels.get(fresh.data.marketSegmentID) || null });
+  } catch (err) {
+    console.error('classification-summary: failed to set company market segment:', err.response?.data || err.message);
+    res.status(500).json({ error: err.response?.data?.errors?.[0] || err.message });
   }
 });
 

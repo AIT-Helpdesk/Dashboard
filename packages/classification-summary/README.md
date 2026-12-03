@@ -99,3 +99,71 @@ then pulled back out -- fetching `ContractServiceUnits` for the ~250 real
 active M365-named contracts on top of everything else this route already
 does made the page fail outright (500, no data) rather than merely slow.
 Not re-added yet; see this package's own git history for the attempt.
+
+## Market Segment tab's own Client Name menu
+
+By request -- clicking a Client Name on the **By Market Segment** tab
+ONLY (every other tab keeps the plain direct Autotask link, unchanged)
+opens a small menu (`openClientNameMenu()` in `client.js`, reusing
+`window.showNavContextMenu()` -- the exact same shared popup `app.js`'s
+own sidebar right-click, and `@dashboard/client-activity`'s own identical
+Client Name menu, already use) with four choices:
+
+- **Open in Autotask** -- the same link every tab already has.
+- **Open in IT Glue** -- a live `resolveOrganizationUrlByName()` lookup
+  (`@dashboard/itglue-client`), done ONLY at click time, never pre-fetched
+  for every row on page load (at this page's scale -- hundreds of active
+  clients -- that would be exactly the kind of cost the Seats column
+  above already proved fatal). A failed/no-match lookup just shows a
+  plain alert, same non-fatal convention `@dashboard/client-activity`'s
+  own identical lookup already uses.
+- **Set as Inactive** / **Set as Active** (whichever the company currently
+  ISN'T) -- a real `Companies.isActive` write.
+- **Set Market Segment** -- a second menu listing every real value from
+  `GET /market-segments` (`client.companies`' own `marketSegmentID`
+  picklist, cached once per page load, Autotask's own configured sort
+  order, confirmed live: 24 real values, "Accounting" = 29683399) -- a
+  real `Companies.marketSegmentID` write once one's picked.
+
+**Both writes require confirmation** (a plain `confirm()`, by request --
+same dashboard-wide convention a dozen other write actions already use,
+not a custom modal) before anything is sent. Both use the SAME
+bare-collection `PATCH /Companies` with `id` in the body workaround
+`@dashboard/data-matching`'s own Companies UDF write already established
+(`client.companies.axios.patch(client.companies.endpoint, {id, ...})`) --
+autotask-node's own `update()`/`patch()` sends to the wrong URL and gets a
+real 405. Confirmed LIVE (Dec 2026, not just trusted from Autotask's own
+field metadata -- see `@dashboard/client-contacts`' own README for why
+metadata alone was proven unreliable the hard way) that this tenant's API
+genuinely accepts both fields: `Be.Radiant Pty Ltd`'s `isActive` and
+`Absolute Books`' `marketSegmentID` were both set for real and confirmed
+via a fresh read-back before this feature was ever built on top of that
+mechanism.
+
+After either write succeeds, the page does a full reload from the server
+(`load(true)`) rather than patching the row in place client-side -- a
+company that just went inactive (with "Show Inactive Clients" unticked)
+needs to actually disappear from the list, and one whose Market Segment
+changed needs to show up under its real NEW group, not the stale one it
+was rendered under; both are only safe to get from a real reload, not a
+guess at how the grouping should now look.
+
+## Export CSV / Minimise All / Open All
+
+Page-wide (all 5 tabs, not just Market Segment), three buttons in the
+header after Refresh, by request:
+
+- **Export CSV** -- exports only the groups currently EXPANDED on screen
+  (and still passing the current wildcard search, same `matchesWildcard()`
+  filter `render()` itself already applies) for whichever tab is active --
+  "export only unminimised sections of the currently displayed tab".
+  Same columns the table itself shows, plus a leading **Group** column (the
+  export can span several expanded groups at once, so this is the only
+  thing that keeps a row's own section visible once everything's
+  flattened into one CSV). An inline status message, not a silent empty
+  file, when nothing is currently expanded. Same `csvField()`
+  comma/quote/newline escaping convention `@dashboard/client-contacts`'
+  own CSV export already uses.
+- **Minimise All** / **Open All** -- collapse/expand every group currently
+  passing the search filter for the active tab at once, rather than one
+  click per group.

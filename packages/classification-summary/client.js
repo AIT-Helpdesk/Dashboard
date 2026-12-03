@@ -30,6 +30,25 @@ let expandedByDimension = {
 
 let activeRender = null;
 
+// The real Market Segment picklist (server.js's own GET /market-segments),
+// fetched once per page load and reused for every later "Set Market
+// Segment" menu open -- same cache-once convention Today Things' own
+// ServiceCalls status submenu uses for its identical need. null until the
+// first fetch resolves.
+let cachedMarketSegments = null;
+async function fetchMarketSegments(force) {
+  if (cachedMarketSegments && !force) return cachedMarketSegments;
+  try {
+    const res = await fetch('/api/classification-summary/market-segments');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    cachedMarketSegments = data.segments;
+    return cachedMarketSegments;
+  } catch {
+    return null;
+  }
+}
+
 // "Show Inactive Clients" checkbox, default unticked -- module scope so it
 // survives a re-mount like activeDimension does. Toggling it clears every
 // dimension's cached data, since each was loaded under the old setting.
@@ -77,6 +96,9 @@ export function mount(container) {
     <header class="page-header">
       <h1>Clients by Classification</h1>
       <button type="button" id="refresh-button" class="button-link button-link--small">Refresh</button>
+      <button type="button" id="export-csv-button" class="button-link button-link--small">Export CSV</button>
+      <button type="button" id="minimise-all-button" class="button-link button-link--small">Minimise All</button>
+      <button type="button" id="open-all-button" class="button-link button-link--small">Open All</button>
     </header>
     <div id="dimension-tabs" class="rmmf-tabs rmmf-tabs--primary"></div>
     <div class="date-form">
@@ -95,6 +117,9 @@ export function mount(container) {
   `;
 
   const refreshButton = container.querySelector('#refresh-button');
+  const exportCsvButton = container.querySelector('#export-csv-button');
+  const minimiseAllButton = container.querySelector('#minimise-all-button');
+  const openAllButton = container.querySelector('#open-all-button');
   const dimensionTabsEl = container.querySelector('#dimension-tabs');
   const searchInput = container.querySelector('#search-input');
   const showInactiveInput = container.querySelector('#show-inactive-input');
@@ -146,6 +171,86 @@ export function mount(container) {
   });
 
   refreshButton.addEventListener('click', () => load(true));
+
+  // By request -- "export only unminimised sections of the currently
+  // displayed tab". Reuses the exact same filtered-by-search `groups`
+  // list render() already computes, narrowed further to just the ones
+  // currently expanded (expandedByDimension) -- a collapsed group was
+  // never actually shown, so it's not part of "what's currently
+  // displayed" either. Works the same on every tab, not just Market
+  // Segment -- a page-wide utility, unlike the client-name menu below.
+  exportCsvButton.addEventListener('click', () => {
+    const data = lastDataByDimension[activeDimension];
+    if (!data) return;
+    const term = searchInput.value;
+    const expanded = expandedByDimension[activeDimension];
+    const visibleGroups = data.groups.filter((g) => matchesWildcard(g.name, term));
+    const expandedGroups = visibleGroups.filter((g) => expanded.has(g.name));
+    if (expandedGroups.length === 0) {
+      statusEl.hidden = false;
+      statusEl.className = 'status error';
+      statusEl.textContent = 'No expanded sections to export -- open at least one group first.';
+      return;
+    }
+    downloadCsv(expandedGroups);
+  });
+
+  // By request ("a Minimise All and Open All capability") -- acts on
+  // whichever groups currently pass the search filter, same `groups`
+  // computation render() itself uses, so it stays consistent with
+  // whatever's actually on screen right now.
+  minimiseAllButton.addEventListener('click', () => {
+    expandedByDimension[activeDimension].clear();
+    const cached = lastDataByDimension[activeDimension];
+    if (cached) render(cached);
+  });
+  openAllButton.addEventListener('click', () => {
+    const cached = lastDataByDimension[activeDimension];
+    if (!cached) return;
+    const term = searchInput.value;
+    const expanded = expandedByDimension[activeDimension];
+    for (const g of cached.groups.filter((g) => matchesWildcard(g.name, term))) expanded.add(g.name);
+    render(cached);
+  });
+
+  // Delegated on resultsEl (added once, not per-row) since group bodies
+  // are rebuilt and torn down constantly as groups expand/collapse --
+  // `[data-name-menu]` only ever exists on the Market Segment tab
+  // (companyLink()'s own conditional above), so this is a silent no-op on
+  // every other tab.
+  resultsEl.addEventListener('click', (e) => {
+    const link = e.target.closest('[data-name-menu]');
+    if (!link) return;
+    e.preventDefault();
+    openClientNameMenu(e.clientX, e.clientY, Number(link.dataset.companyId));
+  });
+
+  function csvField(value) {
+    const str = value === null || value === undefined ? '' : String(value);
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  }
+
+  // "Group" leads each row -- by request the export spans every currently
+  // expanded group at once (not just one), so the group name is the only
+  // thing that keeps a row's own section visible once it's flattened into
+  // one CSV.
+  function downloadCsv(groups) {
+    const headers = ['Group', 'Client Name', 'Classification', 'Market Segment', 'Primary Contact', 'Contracts'];
+    const lines = [headers.map(csvField).join(',')];
+    for (const g of groups) {
+      for (const c of g.companies) {
+        lines.push([g.name, c.companyName, c.classification, c.marketSegment, c.primaryContactName, c.contractCount].map(csvField).join(','));
+      }
+    }
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const today = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `classification-summary-${activeDimension}-${today}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function load(force) {
     refreshButton.disabled = true;
@@ -260,12 +365,135 @@ export function mount(container) {
     `;
   }
 
+  // Market Segment tab ONLY, by request -- every other tab keeps the plain
+  // direct Autotask link unchanged below. `data-company-id` (not the full
+  // row inline) is all a delegated click handler needs -- openClientNameMenu()
+  // looks the rest up from lastDataByDimension.marketSegment at click time,
+  // same "don't duplicate data into the DOM, read it back from the one
+  // source of truth" reasoning this dashboard already follows elsewhere.
   function companyLink(c) {
     const label = escapeHtml(c.companyName);
     if (!c.companyUrl) return label;
+    if (activeDimension === 'marketSegment') {
+      return `<a data-name-menu="1" data-company-id="${c.id}" href="${escapeHtml(c.companyUrl)}">${label}</a>`;
+    }
     // Real popup window, not just a new tab -- same convention every other
     // Autotask link on this dashboard uses.
     return `<a href="${escapeHtml(c.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+  }
+
+  // Looks the clicked row back up from the one place it actually lives
+  // (lastDataByDimension.marketSegment) rather than threading the full
+  // company object through a data-* attribute -- a stale click (the group
+  // was re-rendered out from under it) just finds nothing and silently
+  // does nothing, same as any other "the thing I was about to act on is
+  // gone" case elsewhere on this dashboard.
+  function findCompanyInMarketSegmentData(companyId) {
+    const data = lastDataByDimension.marketSegment;
+    if (!data) return null;
+    for (const g of data.groups) {
+      const found = g.companies.find((comp) => comp.id === companyId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  // Market Segment tab's own client-name menu, by request -- reuses
+  // app.js's own window.showNavContextMenu() (the exact same small menu
+  // the sidebar's own right-click, and @dashboard/client-activity's own
+  // "Open in Autotask / Open in IT Glue" Client Name choice, already use)
+  // rather than building a second popup-menu implementation.
+  function openClientNameMenu(x, y, companyId) {
+    const c = findCompanyInMarketSegmentData(companyId);
+    if (!c) return;
+    window.showNavContextMenu(x, y, [
+      { label: 'Open in Autotask', onClick: () => window.open(c.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      { label: 'Open in IT Glue', onClick: () => openItGlue(c) },
+      { label: c.isActive ? 'Set as Inactive' : 'Set as Active', onClick: () => setCompanyActive(c, !c.isActive) },
+      { label: 'Set Market Segment', onClick: () => openMarketSegmentMenu(x, y, c) },
+    ]);
+  }
+
+  // Click-time only (see server.js's own comment on why this is never
+  // pre-fetched for every row). The menu itself has already closed by the
+  // time this resolves (showNavContextMenu() always closes before running
+  // the clicked action), so a not-found/failed lookup is reported as a
+  // plain alert rather than trying to reopen or update an already-gone
+  // menu.
+  async function openItGlue(c) {
+    try {
+      const res = await fetch(`/api/classification-summary/companies/${c.id}/itglue-url?companyName=${encodeURIComponent(c.companyName)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (!data.url) {
+        alert(`No IT Glue organisation found for "${c.companyName}".`);
+        return;
+      }
+      window.open(data.url, '_blank', 'noopener,noreferrer,width=1200,height=900');
+    } catch (err) {
+      alert(`Could not look up IT Glue: ${err.message}`);
+    }
+  }
+
+  // Confirmation required, by request ("Require confirmation for Active,
+  // Inactive, Market Segment") -- a real, immediate write to Autotask once
+  // confirmed (server.js's own POST .../active, the same bare-collection
+  // PATCH workaround confirmed live elsewhere on this dashboard). Reloads
+  // from the server afterward rather than patching this row in place --
+  // a company that just went inactive (with "Show Inactive Clients"
+  // unticked) needs to actually DISAPPEAR from the list, which only a
+  // real reload gets right.
+  async function setCompanyActive(c, isActive) {
+    if (!confirm(`Set "${c.companyName}" as ${isActive ? 'ACTIVE' : 'INACTIVE'} in Autotask?`)) return;
+    try {
+      const res = await fetch(`/api/classification-summary/companies/${c.id}/active`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      load(true);
+    } catch (err) {
+      alert(`Could not update: ${err.message}`);
+    }
+  }
+
+  // "Set Market Segment" -> one option per real value (fetchMarketSegments(),
+  // cached), by request -- a second, separate showNavContextMenu() call
+  // rather than a true in-place drill-down submenu (which this shared
+  // helper doesn't support) -- same net effect, no new popup-menu
+  // implementation needed.
+  async function openMarketSegmentMenu(x, y, c) {
+    const segments = await fetchMarketSegments();
+    if (!segments) {
+      alert('Could not load the Market Segment list.');
+      return;
+    }
+    window.showNavContextMenu(
+      x,
+      y,
+      segments.map((s) => ({ label: s.label, onClick: () => setCompanyMarketSegment(c, s) }))
+    );
+  }
+
+  // Confirmation required, same reasoning as setCompanyActive() above --
+  // reloads from the server afterward so the company shows up under its
+  // real new group, not the stale one it was rendered under.
+  async function setCompanyMarketSegment(c, segment) {
+    if (!confirm(`Set "${c.companyName}"'s Market Segment to "${segment.label}"?`)) return;
+    try {
+      const res = await fetch(`/api/classification-summary/companies/${c.id}/market-segment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ marketSegmentID: segment.value }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      load(true);
+    } catch (err) {
+      alert(`Could not update: ${err.message}`);
+    }
   }
 
   function escapeHtml(str) {
@@ -286,4 +514,9 @@ export function mount(container) {
   const cached = lastDataByDimension[activeDimension];
   if (cached) render(cached);
   else load();
+  // Fire-and-forget, not awaited -- primes cachedMarketSegments well
+  // before anyone actually opens the Market Segment tab's own "Set Market
+  // Segment" menu, without blocking this page's own main load. A no-op
+  // once already cached from an earlier mount this session.
+  fetchMarketSegments();
 }
