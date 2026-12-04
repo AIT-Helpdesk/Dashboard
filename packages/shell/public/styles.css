@@ -13148,6 +13148,259 @@ tr.accrued-time-yellow-row th {
 .tcess-table thead tr th:nth-child(n + 4) {
   border-top: 1px solid var(--border);
 }
+
+/* Microsoft 365 Audit Analysis -- new investigation form, the
+   investigation header strip, the upload control, and the summary-card
+   grid (spec section 9's own "summary cards for total records, unique
+   accounts, ..."). No existing dashboard page has a stat-card GRID to
+   copy (.summary elsewhere is plain text, not cards), so this is new --
+   kept deliberately plain (one value + one label per card) rather than
+   inventing icons/color coding this page was never asked for. */
+/* Existing Investigations -- short, fixed-shape rows, same "don't make
+   the table 100% width" convention as .client-match-list/
+   .accrued-time-table elsewhere on this dashboard (overrides the
+   global `table { width: 100% }` default), not a one-off here. */
+#pa-list table {
+  width: auto;
+}
+.purview-audit-new-form {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem;
+  margin-bottom: 1.5rem;
+}
+.purview-audit-new-form h2 {
+  margin-top: 0;
+}
+/* Two-column field layout, by request: Client Name / Employee Name /
+   Investigated Account stacked in the first column, Ticket Number /
+   Reporting Timezone stacked in the second -- each field its own
+   "Label: [field]" row (label beside the field, not above it), not
+   the single wrapping .date-form row this form used before (that
+   stays reserved for the Create Investigation button itself, per the
+   button-styling convention). */
+.purview-audit-new-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, max-content));
+  gap: 0.5rem 2rem;
+  margin-bottom: 1rem;
+}
+.purview-audit-new-form-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.purview-audit-new-form-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.purview-audit-new-form-row label {
+  flex: 0 0 auto;
+  width: 11rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.purview-audit-new-form-row input[type='text'],
+.purview-audit-new-form-row select {
+  flex: 0 1 16rem;
+  min-width: 0;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 0.95rem;
+}
+.purview-audit-investigation-header {
+  margin-bottom: 1rem;
+  font-size: 1.05rem;
+}
+.purview-audit-investigation-header #pa-edit-details-button {
+  margin-left: 0.6rem;
+  vertical-align: middle;
+}
+/* .rmmf-tabs--primary's own shared 0.07rem bottom margin is tuned for
+   RMM Filters' two-stacked-tab-row layout (a tab strip sitting right
+   above a SECOND tab strip) -- too tight here, where a single tab
+   strip sits right above this page's Generate/Save/Copy button row,
+   by request ("put a gap between the tabs and the buttons"). Scoped
+   to this page's own tab panel rather than touching the shared class. */
+#pa-tab-panel {
+  margin-top: 0.75rem;
+}
+#pa-inv-header-edit {
+  margin-bottom: 1rem;
+}
+/* #pa-inv-header-edit also carries .purview-audit-new-form-grid, whose
+   own `display: grid` (an author rule) overrides the browser's built-in
+   `[hidden] { display: none }` rule -- so the `hidden` attribute set on
+   it in markup, and toggled by the Edit Details button, was being
+   ignored and the edit form showed immediately alongside the display
+   line. The id+attribute selector here outranks the class alone. */
+#pa-inv-header-edit[hidden] {
+  display: none;
+}
+.purview-audit-upload-area {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+.purview-audit-summary-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.purview-audit-summary-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  text-align: center;
+}
+.purview-audit-summary-card-value {
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+.purview-audit-summary-card-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 0.25rem;
+}
+.purview-audit-finding-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 0.5rem;
+}
+.purview-audit-report-editor {
+  max-width: 760px;
+}
+.purview-audit-exec-summary {
+  display: block;
+  width: 100%;
+  min-height: 160px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  padding: 0.4rem 0;
+  margin-bottom: 0.5rem;
+  resize: vertical;
+}
+.purview-audit-exec-summary:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+}
+.purview-audit-row-editor {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.purview-audit-row-editor:last-of-type {
+  border-bottom: none;
+}
+.purview-audit-row-remove {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 0.1rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: #b00020;
+  font-weight: 700;
+  font-size: 0.85rem;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+}
+.purview-audit-row-remove:hover {
+  background: rgba(176, 0, 32, 0.1);
+  border-color: rgba(176, 0, 32, 0.35);
+}
+.purview-audit-row-fields {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.purview-audit-row-fields label {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 0.4rem;
+}
+.purview-audit-row-fields label:first-child {
+  margin-top: 0;
+}
+.purview-audit-row-fields input[type='text'],
+.purview-audit-row-fields textarea {
+  display: block;
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 0.9rem;
+  padding: 0.1rem 0;
+  resize: vertical;
+}
+.purview-audit-row-fields input[type='text'] {
+  font-weight: 600;
+}
+.purview-audit-row-fields input[type='text']:focus,
+.purview-audit-row-fields textarea:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+}
+.purview-audit-removed-section {
+  margin-top: 1.5rem;
+  padding-top: 0.75rem;
+  border-top: 2px solid var(--border);
+}
+.purview-audit-removed-section h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.purview-audit-removed-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.purview-audit-removed-item-text {
+  flex: 1 1 auto;
+}
+.purview-audit-removed-item-text strong {
+  color: var(--fg);
+}
+.purview-audit-original-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 0.4rem;
+  padding-top: 0.3rem;
+  border-top: 1px dashed var(--border);
+}
+.purview-audit-original-hint button {
+  margin-left: 0.4rem;
+}
 .tcess-table tbody tr:last-child td:nth-child(n + 4) {
   border-bottom: 1px solid var(--border);
 }

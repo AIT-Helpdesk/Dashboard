@@ -1,0 +1,160 @@
+const express = require('express');
+const db = require('../db');
+const { runDeterministicAnalysis } = require('../analysis/run-analysis');
+const { DOWNLOAD_OPERATIONS, SHARING_OPERATIONS } = require('../analysis/operations');
+
+const router = express.Router();
+router.use(express.json());
+
+function eventToJson(e) {
+  return {
+    id: e.id,
+    sourceFileId: e.source_file_id,
+    eventRecordId: e.event_record_id,
+    creationDateUtc: e.creation_date_utc,
+    creationDateLocal: e.creation_date_local,
+    userId: e.user_id,
+    operation: e.operation,
+    workload: e.workload,
+    recordType: e.record_type,
+    clientIp: e.client_ip,
+    userAgent: e.user_agent,
+    objectId: e.object_id,
+    sourceFileName: e.source_file_name,
+    sourceRelativeUrl: e.source_relative_url,
+    siteUrl: e.site_url,
+    applicationId: e.application_id,
+    deviceName: e.device_name,
+    deviceId: e.device_id,
+    sharingType: e.sharing_type,
+    targetUserOrGroupName: e.target_user_or_group_name,
+    zipFileName: e.zip_file_name,
+    correlationId: e.correlation_id,
+    isParseError: !!e.is_parse_error,
+    parseErrorMessage: e.parse_error_message,
+  };
+}
+
+router.post('/investigations/:id/analyze', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    runDeterministicAnalysis(investigationId, { runByEmail: req.session.user.email, runByName: req.session.user.name });
+    const findings = db.listFindings(investigationId);
+    db.logActivity({ investigationId, userEmail: req.session.user.email, userName: req.session.user.name, action: 'analysis_run', detail: { findingCount: findings.length } });
+    res.json({ findingCount: findings.length });
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: run analysis failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/investigations/:id/summary', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    const events = db.getEventsForInvestigation(investigationId);
+    const accounts = new Set();
+    const filesAccessed = new Set();
+    const downloadedFiles = new Set();
+    const zipFiles = new Set();
+    const ips = new Set();
+    let downloadEvents = 0;
+    let modifications = 0;
+    let sharingEvents = 0;
+    let earliest = null;
+    let latest = null;
+
+    for (const e of events) {
+      if (e.user_id) accounts.add(e.user_id);
+      if (e.object_id) filesAccessed.add(e.object_id);
+      if (e.client_ip) ips.add(e.client_ip);
+      if (DOWNLOAD_OPERATIONS.has(e.operation)) {
+        downloadEvents += 1;
+        if (e.object_id) downloadedFiles.add(e.object_id);
+      }
+      if (e.operation === 'FileModified') modifications += 1;
+      if (SHARING_OPERATIONS.has(e.operation)) sharingEvents += 1;
+      if (e.zip_file_name) zipFiles.add(e.zip_file_name);
+      if (e.creation_date_utc) {
+        if (!earliest || e.creation_date_utc < earliest) earliest = e.creation_date_utc;
+        if (!latest || e.creation_date_utc > latest) latest = e.creation_date_utc;
+      }
+    }
+
+    res.json({
+      totalRecords: events.length,
+      uniqueAccounts: accounts.size,
+      filesAccessed: filesAccessed.size,
+      downloadEvents,
+      distinctDownloadedFiles: downloadedFiles.size,
+      modifications,
+      sharingEvents,
+      bulkZipOperations: zipFiles.size,
+      uniqueOriginatingIps: ips.size,
+      earliestEventUtc: earliest,
+      latestEventUtc: latest,
+      requestedPeriodStart: investigation.requested_period_start,
+      requestedPeriodEnd: investigation.requested_period_end,
+    });
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Filterable event table (spec section 9). Filtering is done in JS over
+// the full in-memory event list rather than building a dynamic SQL WHERE
+// clause -- this feature's own event counts (hundreds to low thousands
+// per investigation, confirmed against two real samples: 318 and 1,225
+// rows) are small enough that this is simple and fast enough; revisit
+// with real SQL filtering only if a genuinely large investigation shows
+// this doesn't hold.
+router.get('/investigations/:id/events', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    let events = db.getEventsForInvestigation(investigationId);
+    const { operation, workload, account, search } = req.query;
+    if (operation) events = events.filter((e) => e.operation === operation);
+    if (workload) events = events.filter((e) => e.workload === workload);
+    if (account) events = events.filter((e) => (e.user_id || '').toLowerCase() === String(account).toLowerCase());
+    if (search) {
+      const term = String(search).toLowerCase();
+      events = events.filter((e) =>
+        [e.source_file_name, e.object_id, e.client_ip, e.user_id, e.operation].some((v) => v && String(v).toLowerCase().includes(term))
+      );
+    }
+    res.json({ events: events.map(eventToJson), totalCount: events.length });
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: list events failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/investigations/:id/findings', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    const findings = db.listFindings(investigationId);
+    res.json({
+      findings: findings.map((f) => ({
+        id: f.id,
+        category: f.category,
+        title: f.title,
+        summary: JSON.parse(f.summary_json || '{}'),
+        earliestEventUtc: f.earliest_event_utc,
+        latestEventUtc: f.latest_event_utc,
+      })),
+    });
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: list findings failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = router;

@@ -1,0 +1,20 @@
+{
+  "name": "@dashboard/purview-audit",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.js",
+  "dashboardPage": {
+    "id": "purview-audit",
+    "label": "M365 Audit Analysis",
+    "client": "client.js",
+    "server": "server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.70.0",
+    "@dashboard/autotask-client": "*",
+    "axios": "^1.7.2",
+    "express": "^4.19.2",
+    "multer": "^2.0.0",
+    "xlsx": "^0.18.5"
+  }
+}

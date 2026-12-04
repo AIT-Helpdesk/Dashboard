@@ -1,0 +1,1335 @@
+export const id = 'purview-audit';
+export const label = 'M365 Audit Analysis';
+
+// Module-scope, not inside mount() -- same "survives a shell re-mount"
+// convention every other page's client.js on this dashboard already
+// uses (e.g. classification-summary's own activeDimension/lastData*).
+let currentInvestigationId = null;
+let activeTab = 'analysis'; // 'analysis' | 'client-report' | 'internal-assessment' -- the latter two are Phase C placeholders for now
+let cachedTimezones = null;
+let activeMount = null; // stale-remount guard, same pattern classification-summary's own activeRender documents
+
+const TABS = [
+  { key: 'analysis', label: 'Analysis' },
+  { key: 'client-report', label: 'Client Report' },
+  { key: 'internal-assessment', label: 'Internal Assessment' },
+];
+
+const STATUS_LABELS = { open: 'Open', in_progress: 'In Progress', closed: 'Closed' };
+function statusLabel(status) {
+  return STATUS_LABELS[status] || status;
+}
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '--';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString('en-AU', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+async function fetchTimezones() {
+  if (cachedTimezones) return cachedTimezones;
+  try {
+    const res = await fetch('/api/purview-audit/timezones');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    cachedTimezones = data.timezones;
+    return cachedTimezones;
+  } catch {
+    return [{ value: 'Australia/Brisbane', label: 'Brisbane (AEST, no DST)' }];
+  }
+}
+
+export function mount(container) {
+  container.classList.add('purview-audit-page');
+  const thisMount = {};
+  activeMount = thisMount;
+  if (currentInvestigationId) {
+    renderInvestigation(container, thisMount, currentInvestigationId);
+  } else {
+    renderPicker(container, thisMount);
+  }
+}
+
+// ---- Investigation picker (list existing + create new) ----
+
+async function renderPicker(container, thisMount) {
+  container.innerHTML = `
+    <header class="page-header">
+      <h1>Microsoft 365 Audit Analysis</h1>
+    </header>
+    <p class="status">Loading investigations...</p>
+  `;
+  let investigations = [];
+  try {
+    const res = await fetch('/api/purview-audit/investigations');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    investigations = data.investigations;
+  } catch (err) {
+    if (activeMount !== thisMount) return;
+    container.querySelector('.status').textContent = `Could not load investigations: ${err.message}`;
+    return;
+  }
+  if (activeMount !== thisMount) return;
+
+  const timezones = await fetchTimezones();
+  if (activeMount !== thisMount) return;
+
+  container.innerHTML = `
+    <header class="page-header">
+      <h1>Microsoft 365 Audit Analysis</h1>
+    </header>
+    <div class="purview-audit-new-form">
+      <h2>New Investigation</h2>
+      <p class="status">Only Client Name is required -- fill in whatever else you know, then click Create Investigation. You'll upload the Purview CSV export(s) on the next screen, once the investigation exists; the analysed date range comes straight from what's in the file(s), not from anything typed here.</p>
+      <div class="purview-audit-new-form-grid">
+        <div class="purview-audit-new-form-col">
+          <div class="purview-audit-new-form-row">
+            <label for="pa-client-name">Client Name:</label>
+            <input type="text" id="pa-client-name" required />
+          </div>
+          <div class="purview-audit-new-form-row">
+            <label for="pa-employee-name">Employee Name (optional):</label>
+            <input type="text" id="pa-employee-name" />
+          </div>
+          <div class="purview-audit-new-form-row">
+            <label for="pa-account">Investigated Account (optional):</label>
+            <input type="text" id="pa-account" placeholder="e.g. jason@kraftur.com.au" />
+          </div>
+        </div>
+        <div class="purview-audit-new-form-col">
+          <div class="purview-audit-new-form-row">
+            <label for="pa-ticket">Ticket/Reference Number:</label>
+            <input type="text" id="pa-ticket" />
+          </div>
+          <div class="purview-audit-new-form-row">
+            <label for="pa-timezone">Reporting Timezone:</label>
+            <select id="pa-timezone">
+              ${timezones.map((tz) => `<option value="${escapeHtml(tz.value)}"${tz.value === 'Australia/Brisbane' ? ' selected' : ''}>${escapeHtml(tz.label)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="date-form">
+        <button type="button" id="pa-create-button" class="button-link button-link--small refresh-button--emphasis">Create Investigation</button>
+      </div>
+      <p id="pa-create-status" class="status" hidden></p>
+    </div>
+    <h2>Existing Investigations</h2>
+    <div id="pa-list" class="results"></div>
+  `;
+
+  const listEl = container.querySelector('#pa-list');
+  if (investigations.length === 0) {
+    listEl.innerHTML = '<p class="status">No investigations yet.</p>';
+  } else {
+    listEl.innerHTML = `
+      <table>
+        <thead><tr><th>Client</th><th>Investigated Account</th><th>Ticket</th><th>Status</th><th>Created</th><th></th></tr></thead>
+        <tbody>
+          ${investigations
+            .map(
+              (inv) => `
+            <tr>
+              <td>${escapeHtml(inv.clientName)}</td>
+              <td>${escapeHtml(inv.investigatedAccount || '--')}</td>
+              <td>${escapeHtml(inv.ticketReference || '--')}</td>
+              <td>${escapeHtml(statusLabel(inv.status))}</td>
+              <td>${formatDateTime(inv.createdAt)}</td>
+              <td><button type="button" class="button-link button-link--small" data-open-investigation="${inv.id}">Open</button></td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+    listEl.querySelectorAll('[data-open-investigation]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentInvestigationId = Number(btn.dataset.openInvestigation);
+        mount(container);
+      });
+    });
+  }
+
+  container.querySelector('#pa-create-button').addEventListener('click', async () => {
+    const statusEl = container.querySelector('#pa-create-status');
+    const clientName = container.querySelector('#pa-client-name').value.trim();
+    if (!clientName) {
+      statusEl.hidden = false;
+      statusEl.className = 'status error';
+      statusEl.textContent = 'Client Name is required.';
+      return;
+    }
+    statusEl.hidden = false;
+    statusEl.className = 'status';
+    statusEl.textContent = 'Creating...';
+    try {
+      const res = await fetch('/api/purview-audit/investigations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientName,
+          employeeName: container.querySelector('#pa-employee-name').value.trim() || null,
+          investigatedAccount: container.querySelector('#pa-account').value.trim() || null,
+          ticketReference: container.querySelector('#pa-ticket').value.trim() || null,
+          timezone: container.querySelector('#pa-timezone').value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      currentInvestigationId = data.investigationId;
+      mount(container);
+    } catch (err) {
+      statusEl.className = 'status error';
+      statusEl.textContent = `Could not create investigation: ${err.message}`;
+    }
+  });
+}
+
+// ---- Report tabs: Client Report / Internal Assessment ----
+// Generate writes a fresh AI draft; the editor is seeded from the last
+// SAVED edit if one exists, otherwise the draft -- editing then Saving
+// is the only thing that ever changes what Copy sends, mirroring
+// @dashboard/live-reports' own "edited-form-is-source-of-truth" rule.
+
+async function renderReportTab(panelEl, investigation, kind) {
+  const isClient = kind === 'client';
+  panelEl.innerHTML = `
+    <div class="date-form">
+      <button type="button" id="pa-generate-button" class="button-link button-link--small refresh-button--emphasis">Generate ${isClient ? 'Client Report' : 'Internal Assessment'}</button>
+      <button type="button" id="pa-save-button" class="button-link button-link--small">Save</button>
+      <button type="button" id="pa-copy-button" class="button-link button-link--small">Copy</button>
+    </div>
+    <p id="pa-report-status" class="status"></p>
+    <p id="pa-data-period" class="status"></p>
+    ${!isClient ? '<p class="status error">Internal Use Only -- never copy this into a client-facing document.</p>' : ''}
+    <div id="pa-report-editor" class="purview-audit-report-editor"></div>
+  `;
+
+  const statusEl = panelEl.querySelector('#pa-report-status');
+  const dataPeriodEl = panelEl.querySelector('#pa-data-period');
+  const editorEl = panelEl.querySelector('#pa-report-editor');
+
+  // Deterministic, never AI-authored or hand-edited -- always reflects
+  // whatever's actually been uploaded for this investigation, straight
+  // from the same /summary endpoint the Analysis tab's own "Available
+  // events" line uses. Shown at the top of both report tabs, and
+  // included at the top of both the on-screen view and the Copy
+  // output, so a reader always knows the real span of the underlying
+  // export(s) -- never just Claude's prose.
+  let dataPeriodText = '';
+  try {
+    const summaryRes = await fetch(`/api/purview-audit/investigations/${investigation.id}/summary`);
+    const summary = await summaryRes.json();
+    if (summaryRes.ok && summary.earliestEventUtc && summary.latestEventUtc) {
+      dataPeriodText = `Reports/Logs contained data for: ${formatDateTime(summary.earliestEventUtc)} TO ${formatDateTime(summary.latestEventUtc)}.`;
+    }
+  } catch (err) {
+    // Non-critical -- the report itself still works without this line.
+  }
+  dataPeriodEl.textContent = dataPeriodText;
+
+  let content = isClient
+    ? { executiveSummary: '', significantFindings: [], confirmedFindings: [] }
+    : { technicalObservations: [], securityConsiderations: [] };
+
+  // Each editable item carries its own frozen snapshot of what it
+  // looked like the moment it was created (AI-generated, or blank if
+  // added by hand) -- e.g. a significant finding has `heading`/`body`
+  // (live, editable) plus `_originalHeading`/`_originalBody` (written
+  // once, at creation, never touched again). "Originally: ..." /
+  // Revert compares and restores purely from an item's OWN snapshot.
+  //
+  // This replaces an earlier version that instead matched a row to
+  // the last-generated AI draft BY ARRAY POSITION. Amber caught that
+  // it was unsafe: regenerate after editing (different finding count
+  // or order) and position-matching can pair a row with a totally
+  // unrelated finding's original text -- Revert would then silently
+  // overwrite a correct edit with the wrong wording. Self-contained
+  // per-item snapshots can't suffer that failure mode: there is no
+  // cross-array lookup to get out of sync in the first place, so if
+  // the data's not there, nothing is shown or reverted -- never a
+  // guess.
+  function stampOriginal(item, fields, rawOriginal) {
+    for (const field of fields) {
+      const key = '_original' + field.charAt(0).toUpperCase() + field.slice(1);
+      if (item[key] !== undefined) continue;
+      item[key] = rawOriginal && rawOriginal[field] != null ? rawOriginal[field] : item[field] != null ? item[field] : '';
+    }
+  }
+
+  // Removed rows are a "simulated delete" (Amber's call) -- they move
+  // into parallel removed* arrays rather than being spliced away for
+  // good, so a technician can still copy them into the ticket's
+  // internal notes, or restore one if it was removed by mistake. All
+  // of this lives inside the same content blob that already
+  // round-trips through PUT .../reports/:kind, so no backend change
+  // is needed.
+  //
+  // `rawDraft`, when given, is the untouched draft_json fetched
+  // alongside an existing edited_json -- a ONE-TIME migration backfill
+  // for reports generated/edited before this feature existed, so those
+  // findings aren't stuck forever with "no original to revert to"
+  // (Amber asked for exactly this). Matched by array position, which
+  // is only safe here because draft_json and edited_json are provably
+  // from the SAME generation when their array lengths still match --
+  // never across a later regenerate, which is the exact mismatch Amber
+  // caught earlier. A length mismatch (rows added/removed since) means
+  // there's no safe way to tell which original pairs with which row,
+  // so that array is left unbackfilled rather than guessed at. Once a
+  // technician hits Save after this backfill runs, the recovered
+  // originals are permanently part of edited_json -- this path never
+  // needs to run again for that investigation.
+  function prepareContent(rawDraft) {
+    const sameLength = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length;
+    if (isClient) {
+      content.removedSignificantFindings = content.removedSignificantFindings || [];
+      content.significantFindings = content.significantFindings || [];
+      const sfOk = rawDraft && sameLength(rawDraft.significantFindings, content.significantFindings);
+      content.significantFindings.forEach((f, i) => stampOriginal(f, ['heading', 'body'], sfOk ? rawDraft.significantFindings[i] : null));
+      // confirmedFindings predates this feature as a plain array of
+      // strings -- normalized to {text, _originalText} so it can carry
+      // its own snapshot the same way every other field does.
+      const toCfItem = (item) => (typeof item === 'string' ? { text: item } : item);
+      content.confirmedFindings = (content.confirmedFindings || []).map(toCfItem);
+      content.removedConfirmedFindings = (content.removedConfirmedFindings || []).map(toCfItem);
+      const cfOk = rawDraft && sameLength(rawDraft.confirmedFindings, content.confirmedFindings);
+      content.confirmedFindings.forEach((c, i) => {
+        const raw = cfOk ? rawDraft.confirmedFindings[i] : null;
+        stampOriginal(c, ['text'], raw != null ? { text: typeof raw === 'string' ? raw : raw.text } : null);
+      });
+      // A scalar field has no "which position" ambiguity, so backfilling
+      // it from the draft is always safe whenever a draft exists at all.
+      if (content._originalExecutiveSummary === undefined) {
+        content._originalExecutiveSummary = rawDraft && rawDraft.executiveSummary != null ? rawDraft.executiveSummary : content.executiveSummary || '';
+      }
+    } else {
+      content.removedTechnicalObservations = content.removedTechnicalObservations || [];
+      content.removedSecurityConsiderations = content.removedSecurityConsiderations || [];
+      content.technicalObservations = content.technicalObservations || [];
+      content.securityConsiderations = content.securityConsiderations || [];
+      const toOk = rawDraft && sameLength(rawDraft.technicalObservations, content.technicalObservations);
+      content.technicalObservations.forEach((o, i) =>
+        stampOriginal(o, ['observation', 'technicalSignificance', 'limitation'], toOk ? rawDraft.technicalObservations[i] : null)
+      );
+      const scOk = rawDraft && sameLength(rawDraft.securityConsiderations, content.securityConsiderations);
+      content.securityConsiderations.forEach((s, i) => stampOriginal(s, ['topic', 'body'], scOk ? rawDraft.securityConsiderations[i] : null));
+    }
+  }
+  prepareContent();
+
+  statusEl.textContent = 'Loading...';
+  try {
+    const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/reports/${kind}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (data.report && (data.report.edited || data.report.draft)) {
+      content = data.report.edited || data.report.draft;
+      prepareContent(data.report.draft);
+      statusEl.textContent = data.report.lastEditedAt
+        ? `Last edited ${formatDateTime(data.report.lastEditedAt)} by ${data.report.lastEditedByName || 'someone'}.`
+        : `Generated ${formatDateTime(data.report.generatedAt)} -- not yet saved.`;
+    } else {
+      statusEl.textContent = 'Not generated yet -- run analysis on the Analysis tab first, then click Generate.';
+    }
+  } catch (err) {
+    statusEl.className = 'status error';
+    statusEl.textContent = `Could not load: ${err.message}`;
+  }
+
+  // Reads a field's frozen original back off its row's data-orig-*
+  // attribute -- undefined (attribute absent) means "no original
+  // known for this row", never a guessed value.
+  function origAttr(row, field) {
+    const key = 'orig' + field.charAt(0).toUpperCase() + field.slice(1);
+    return row.dataset[key];
+  }
+
+  function readFromDom() {
+    if (isClient) {
+      content.executiveSummary = editorEl.querySelector('#pa-exec-summary')?.value || '';
+      content.significantFindings = [...editorEl.querySelectorAll('[data-sf-row]')].map((row) => {
+        const item = { heading: row.querySelector('[data-field="heading"]').value, body: row.querySelector('[data-field="body"]').value };
+        if (origAttr(row, 'heading') !== undefined) item._originalHeading = origAttr(row, 'heading');
+        if (origAttr(row, 'body') !== undefined) item._originalBody = origAttr(row, 'body');
+        return item;
+      });
+      content.confirmedFindings = [...editorEl.querySelectorAll('[data-cf-row]')].map((row) => {
+        const item = { text: row.querySelector('input').value };
+        if (origAttr(row, 'text') !== undefined) item._originalText = origAttr(row, 'text');
+        return item;
+      });
+    } else {
+      content.technicalObservations = [...editorEl.querySelectorAll('[data-to-row]')].map((row) => {
+        const item = {
+          observation: row.querySelector('[data-field="observation"]').value,
+          technicalSignificance: row.querySelector('[data-field="technicalSignificance"]').value,
+          limitation: row.querySelector('[data-field="limitation"]').value,
+        };
+        if (origAttr(row, 'observation') !== undefined) item._originalObservation = origAttr(row, 'observation');
+        if (origAttr(row, 'technicalSignificance') !== undefined) item._originalTechnicalSignificance = origAttr(row, 'technicalSignificance');
+        if (origAttr(row, 'limitation') !== undefined) item._originalLimitation = origAttr(row, 'limitation');
+        return item;
+      });
+      content.securityConsiderations = [...editorEl.querySelectorAll('[data-sc-row]')].map((row) => {
+        const item = { topic: row.querySelector('[data-field="topic"]').value, body: row.querySelector('[data-field="body"]').value };
+        if (origAttr(row, 'topic') !== undefined) item._originalTopic = origAttr(row, 'topic');
+        if (origAttr(row, 'body') !== undefined) item._originalBody = origAttr(row, 'body');
+        return item;
+      });
+    }
+  }
+
+  // Renders the row attribute that carries a field's frozen original
+  // forward through the next readFromDom() -- omitted entirely when
+  // there is no original for this field (never falls back to a guess).
+  function origDataAttr(field, value) {
+    return value !== undefined ? ` data-orig-${field.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())}="${escapeHtml(value)}"` : '';
+  }
+
+  // Builds the "Removed Findings" section shared by both tabs -- the
+  // X button never actually deletes anything (Amber's call: "only
+  // simulate a delete"), it just moves the row here so a technician
+  // can still grab it for the ticket's internal notes, or restore it.
+  function renderRemovedSection() {
+    const groups = isClient
+      ? [
+          { items: content.removedSignificantFindings, kind: 'sf', render: (f) => `<strong>${escapeHtml(f.heading)}:</strong> ${escapeHtml(f.body)}` },
+          { items: content.removedConfirmedFindings, kind: 'cf', render: (c) => escapeHtml(c.text) },
+        ]
+      : [
+          {
+            items: content.removedTechnicalObservations,
+            kind: 'to',
+            render: (o) => `<strong>Observation:</strong> ${escapeHtml(o.observation)} <strong>Significance:</strong> ${escapeHtml(o.technicalSignificance)} <strong>Limitation:</strong> ${escapeHtml(o.limitation)}`,
+          },
+          { items: content.removedSecurityConsiderations, kind: 'sc', render: (s) => `<strong>${escapeHtml(s.topic)}:</strong> ${escapeHtml(s.body)}` },
+        ];
+    const total = groups.reduce((sum, g) => sum + g.items.length, 0);
+    if (total === 0) return '';
+    return `
+      <div class="purview-audit-removed-section">
+        <h3>Removed Findings <button type="button" id="pa-copy-removed" class="button-link button-link--small">Copy Removed Findings</button></h3>
+        <p class="status">Not deleted -- kept here so you can still paste them into the ticket's internal notes if useful.</p>
+        ${groups
+          .map((g) =>
+            g.items
+              .map(
+                (item, i) => `
+          <div class="purview-audit-removed-item">
+            <div class="purview-audit-removed-item-text">${g.render(item)}</div>
+            <button type="button" class="button-link button-link--small" data-restore="${g.kind}" data-restore-index="${i}">Restore</button>
+          </div>`
+              )
+              .join('')
+          )
+          .join('')}
+      </div>`;
+  }
+
+  function removedFindingsPlainText() {
+    const lines = [];
+    if (isClient) {
+      for (const f of content.removedSignificantFindings) lines.push(`${f.heading}: ${f.body}`);
+      for (const c of content.removedConfirmedFindings) lines.push(c.text);
+    } else {
+      for (const o of content.removedTechnicalObservations) {
+        lines.push(`Observation: ${o.observation}`, `Technical significance: ${o.technicalSignificance}`, `Limitation: ${o.limitation}`, '');
+      }
+      for (const s of content.removedSecurityConsiderations) lines.push(`${s.topic}: ${s.body}`);
+    }
+    return lines.join('\n');
+  }
+
+  function wireRemovedSection() {
+    const copyBtn = editorEl.querySelector('#pa-copy-removed');
+    if (!copyBtn) return;
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(removedFindingsPlainText());
+        const original = copyBtn.textContent;
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          copyBtn.textContent = original;
+        }, 1200);
+      } catch (err) {
+        alert(`Could not copy: ${err.message}`);
+      }
+    });
+    editorEl.querySelectorAll('[data-restore]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        readFromDom();
+        const index = Number(btn.dataset.restoreIndex);
+        const restoreMap = isClient
+          ? { sf: ['removedSignificantFindings', 'significantFindings'], cf: ['removedConfirmedFindings', 'confirmedFindings'] }
+          : { to: ['removedTechnicalObservations', 'technicalObservations'], sc: ['removedSecurityConsiderations', 'securityConsiderations'] };
+        const [fromKey, toKey] = restoreMap[btn.dataset.restore];
+        const [item] = content[fromKey].splice(index, 1);
+        content[toKey].push(item);
+        renderEditor();
+      })
+    );
+  }
+
+  function renderEditor() {
+    if (isClient) {
+      const execChanged = content._originalExecutiveSummary !== undefined && content._originalExecutiveSummary !== (content.executiveSummary || '');
+      editorEl.innerHTML = `
+        <h3>Executive Summary</h3>
+        <textarea id="pa-exec-summary" class="purview-audit-exec-summary" rows="8">${escapeHtml(content.executiveSummary || '')}</textarea>
+        ${execChanged ? `<div class="purview-audit-original-hint">Originally: ${escapeHtml(content._originalExecutiveSummary)} <button type="button" class="button-link button-link--small" id="pa-revert-exec">Revert</button></div>` : ''}
+        <h3>Significant Findings</h3>
+        ${(content.significantFindings || [])
+          .map((f, i) => {
+            const changed = f._originalHeading !== undefined && (f._originalHeading !== f.heading || (f._originalBody || '') !== (f.body || ''));
+            const hint = changed
+              ? `<div class="purview-audit-original-hint">Originally: <strong>${escapeHtml(f._originalHeading)}:</strong> ${escapeHtml(f._originalBody)} <button type="button" class="button-link button-link--small" data-revert-sf="${i}">Revert</button></div>`
+              : '';
+            return `
+          <div data-sf-row data-index="${i}"${origDataAttr('heading', f._originalHeading)}${origDataAttr('body', f._originalBody)} class="purview-audit-row-editor">
+            <button type="button" class="purview-audit-row-remove" data-remove-sf="${i}" title="Remove this finding" aria-label="Remove this finding">&times;</button>
+            <div class="purview-audit-row-fields">
+              <input type="text" data-field="heading" value="${escapeHtml(f.heading)}" placeholder="Heading" />
+              <textarea data-field="body" rows="2">${escapeHtml(f.body || '')}</textarea>
+              ${hint}
+            </div>
+          </div>`;
+          })
+          .join('')}
+        <button type="button" id="pa-add-sf" class="button-link button-link--small">Add Finding</button>
+        <h3>Confirmed Findings</h3>
+        ${(content.confirmedFindings || [])
+          .map((c, i) => {
+            const changed = c._originalText !== undefined && c._originalText !== c.text;
+            const hint = changed
+              ? `<div class="purview-audit-original-hint">Originally: ${escapeHtml(c._originalText)} <button type="button" class="button-link button-link--small" data-revert-cf="${i}">Revert</button></div>`
+              : '';
+            return `
+          <div data-cf-row data-index="${i}"${origDataAttr('text', c._originalText)} class="purview-audit-row-editor">
+            <button type="button" class="purview-audit-row-remove" data-remove-cf="${i}" title="Remove this item" aria-label="Remove this item">&times;</button>
+            <div class="purview-audit-row-fields">
+              <input type="text" value="${escapeHtml(c.text)}" />
+              ${hint}
+            </div>
+          </div>`;
+          })
+          .join('')}
+        <button type="button" id="pa-add-cf" class="button-link button-link--small">Add Confirmed Finding</button>
+        ${renderRemovedSection()}
+      `;
+      const revertExecBtn = editorEl.querySelector('#pa-revert-exec');
+      if (revertExecBtn) {
+        revertExecBtn.addEventListener('click', () => {
+          readFromDom();
+          content.executiveSummary = content._originalExecutiveSummary;
+          renderEditor();
+        });
+      }
+      editorEl.querySelector('#pa-add-sf').addEventListener('click', () => {
+        readFromDom();
+        content.significantFindings.push({ heading: '', body: '', _originalHeading: '', _originalBody: '' });
+        renderEditor();
+      });
+      editorEl.querySelectorAll('[data-remove-sf]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const [removed] = content.significantFindings.splice(Number(btn.dataset.removeSf), 1);
+          content.removedSignificantFindings.push(removed);
+          renderEditor();
+        })
+      );
+      editorEl.querySelectorAll('[data-revert-sf]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const f = content.significantFindings[Number(btn.dataset.revertSf)];
+          if (f._originalHeading !== undefined) {
+            f.heading = f._originalHeading;
+            f.body = f._originalBody;
+          }
+          renderEditor();
+        })
+      );
+      editorEl.querySelector('#pa-add-cf').addEventListener('click', () => {
+        readFromDom();
+        content.confirmedFindings.push({ text: '', _originalText: '' });
+        renderEditor();
+      });
+      editorEl.querySelectorAll('[data-remove-cf]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const idx = Number(btn.dataset.removeCf);
+          const [removed] = content.confirmedFindings.splice(idx, 1);
+          content.removedConfirmedFindings.push(removed);
+          renderEditor();
+        })
+      );
+      editorEl.querySelectorAll('[data-revert-cf]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const c = content.confirmedFindings[Number(btn.dataset.revertCf)];
+          if (c._originalText !== undefined) c.text = c._originalText;
+          renderEditor();
+        })
+      );
+      wireRemovedSection();
+    } else {
+      editorEl.innerHTML = `
+        <h3>A. Technical Observations</h3>
+        ${(content.technicalObservations || [])
+          .map((o, i) => {
+            const changed =
+              o._originalObservation !== undefined &&
+              (o._originalObservation !== o.observation || o._originalTechnicalSignificance !== o.technicalSignificance || o._originalLimitation !== o.limitation);
+            const hint = changed
+              ? `<div class="purview-audit-original-hint">Originally: <strong>Observation:</strong> ${escapeHtml(o._originalObservation)} <strong>Significance:</strong> ${escapeHtml(o._originalTechnicalSignificance)} <strong>Limitation:</strong> ${escapeHtml(o._originalLimitation)} <button type="button" class="button-link button-link--small" data-revert-to="${i}">Revert</button></div>`
+              : '';
+            return `
+          <div data-to-row data-index="${i}"${origDataAttr('observation', o._originalObservation)}${origDataAttr('technicalSignificance', o._originalTechnicalSignificance)}${origDataAttr('limitation', o._originalLimitation)} class="purview-audit-row-editor">
+            <button type="button" class="purview-audit-row-remove" data-remove-to="${i}" title="Remove this observation" aria-label="Remove this observation">&times;</button>
+            <div class="purview-audit-row-fields">
+              <label>Observation</label><textarea data-field="observation" rows="2">${escapeHtml(o.observation || '')}</textarea>
+              <label>Technical Significance</label><textarea data-field="technicalSignificance" rows="2">${escapeHtml(o.technicalSignificance || '')}</textarea>
+              <label>Limitation</label><textarea data-field="limitation" rows="2">${escapeHtml(o.limitation || '')}</textarea>
+              ${hint}
+            </div>
+          </div>`;
+          })
+          .join('')}
+        <button type="button" id="pa-add-to" class="button-link button-link--small">Add Observation</button>
+        <h3>B. Security Considerations</h3>
+        ${(content.securityConsiderations || [])
+          .map((s, i) => {
+            const changed = s._originalTopic !== undefined && (s._originalTopic !== s.topic || (s._originalBody || '') !== (s.body || ''));
+            const hint = changed
+              ? `<div class="purview-audit-original-hint">Originally: <strong>${escapeHtml(s._originalTopic)}:</strong> ${escapeHtml(s._originalBody)} <button type="button" class="button-link button-link--small" data-revert-sc="${i}">Revert</button></div>`
+              : '';
+            return `
+          <div data-sc-row data-index="${i}"${origDataAttr('topic', s._originalTopic)}${origDataAttr('body', s._originalBody)} class="purview-audit-row-editor">
+            <button type="button" class="purview-audit-row-remove" data-remove-sc="${i}" title="Remove this item" aria-label="Remove this item">&times;</button>
+            <div class="purview-audit-row-fields">
+              <input type="text" data-field="topic" value="${escapeHtml(s.topic)}" placeholder="Topic" />
+              <textarea data-field="body" rows="2">${escapeHtml(s.body || '')}</textarea>
+              ${hint}
+            </div>
+          </div>`;
+          })
+          .join('')}
+        <button type="button" id="pa-add-sc" class="button-link button-link--small">Add Consideration</button>
+        ${renderRemovedSection()}
+      `;
+      editorEl.querySelector('#pa-add-to').addEventListener('click', () => {
+        readFromDom();
+        content.technicalObservations.push({ observation: '', technicalSignificance: '', limitation: '', _originalObservation: '', _originalTechnicalSignificance: '', _originalLimitation: '' });
+        renderEditor();
+      });
+      editorEl.querySelectorAll('[data-remove-to]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const [removed] = content.technicalObservations.splice(Number(btn.dataset.removeTo), 1);
+          content.removedTechnicalObservations.push(removed);
+          renderEditor();
+        })
+      );
+      editorEl.querySelectorAll('[data-revert-to]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const o = content.technicalObservations[Number(btn.dataset.revertTo)];
+          if (o._originalObservation !== undefined) {
+            o.observation = o._originalObservation;
+            o.technicalSignificance = o._originalTechnicalSignificance;
+            o.limitation = o._originalLimitation;
+          }
+          renderEditor();
+        })
+      );
+      editorEl.querySelector('#pa-add-sc').addEventListener('click', () => {
+        readFromDom();
+        content.securityConsiderations.push({ topic: '', body: '', _originalTopic: '', _originalBody: '' });
+        renderEditor();
+      });
+      editorEl.querySelectorAll('[data-remove-sc]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const [removed] = content.securityConsiderations.splice(Number(btn.dataset.removeSc), 1);
+          content.removedSecurityConsiderations.push(removed);
+          renderEditor();
+        })
+      );
+      editorEl.querySelectorAll('[data-revert-sc]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          readFromDom();
+          const s = content.securityConsiderations[Number(btn.dataset.revertSc)];
+          if (s._originalTopic !== undefined) {
+            s.topic = s._originalTopic;
+            s.body = s._originalBody;
+          }
+          renderEditor();
+        })
+      );
+      wireRemovedSection();
+    }
+  }
+  renderEditor();
+
+  panelEl.querySelector('#pa-generate-button').addEventListener('click', async () => {
+    statusEl.className = 'status';
+    statusEl.textContent = 'Generating...';
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/reports/${kind}/generate`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      content = data.draft;
+      prepareContent();
+      renderEditor();
+      statusEl.textContent = 'Generated -- review and edit below, then Save.';
+    } catch (err) {
+      statusEl.className = 'status error';
+      statusEl.textContent = `Generate failed: ${err.message}`;
+    }
+  });
+
+  panelEl.querySelector('#pa-save-button').addEventListener('click', async () => {
+    readFromDom();
+    statusEl.className = 'status';
+    statusEl.textContent = 'Saving...';
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/reports/${kind}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      statusEl.textContent = 'Saved.';
+    } catch (err) {
+      statusEl.className = 'status error';
+      statusEl.textContent = `Save failed: ${err.message}`;
+    }
+  });
+
+  panelEl.querySelector('#pa-copy-button').addEventListener('click', async () => {
+    readFromDom();
+    const { plainText, html } = isClient
+      ? buildClientReportCopy(investigation, content, dataPeriodText)
+      : buildInternalAssessmentCopy(investigation, content, dataPeriodText);
+    try {
+      const validateRes = await fetch(`/api/purview-audit/investigations/${investigation.id}/reports/${kind}/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: plainText }),
+      });
+      const { hits } = await validateRes.json();
+      if (hits && hits.length > 0) {
+        const proceed = confirm(`This text contains wording the spec says to avoid (${hits.join(', ')}). Copy anyway?`);
+        if (!proceed) return;
+      }
+      await copyRichText(plainText, html);
+      const btn = panelEl.querySelector('#pa-copy-button');
+      const original = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        btn.textContent = original;
+      }, 1200);
+    } catch (err) {
+      alert(`Could not copy: ${err.message}`);
+    }
+  });
+}
+
+// Writes both a plain-text and an inline-styled HTML representation to
+// the clipboard -- copied locally from @dashboard/saas-protection/client.js's
+// own copyRichText() (no shared package exports this, by the same
+// convention saas-protection/whats-on already follow). Falls back to
+// writeText() on a browser with no ClipboardItem support.
+async function copyRichText(plainText, html) {
+  if (window.ClipboardItem && navigator.clipboard.write) {
+    const item = new ClipboardItem({
+      'text/plain': new Blob([plainText], { type: 'text/plain' }),
+      'text/html': new Blob([html], { type: 'text/html' }),
+    });
+    await navigator.clipboard.write([item]);
+  } else {
+    await navigator.clipboard.writeText(plainText);
+  }
+}
+
+function buildClientReportCopy(investigation, content, dataPeriodText) {
+  const lines = ['Microsoft 365 User Activity Report', `Client: ${investigation.clientName}`];
+  if (investigation.investigatedAccount) lines.push(`Account: ${investigation.investigatedAccount}`);
+  lines.push(`Timezone: ${investigation.timezone}`);
+  if (dataPeriodText) lines.push(dataPeriodText);
+  lines.push('', 'Executive Summary', content.executiveSummary || '', '');
+  if (content.significantFindings && content.significantFindings.length > 0) {
+    lines.push('Significant Findings');
+    for (const f of content.significantFindings) lines.push(`${f.heading}: ${f.body}`);
+    lines.push('');
+  }
+  if (content.confirmedFindings && content.confirmedFindings.length > 0) {
+    lines.push('Confirmed Findings');
+    content.confirmedFindings.forEach((f, i) => lines.push(`${i + 1}. ${f.text}`));
+    lines.push('');
+  }
+  lines.push(`Source Information: Based on Microsoft Purview audit records supplied on ${new Date().toLocaleDateString('en-AU')}.`);
+  const plainText = lines.join('\n');
+
+  // Matches the look of a reference report Amber supplied (bold field
+  // labels, a blue section heading, each finding's heading on its own
+  // bold line above its body rather than colon-joined inline) -- visual
+  // restyle only, by request; the heading/body data itself is unchanged.
+  // rem/em-based margins below were silently ignored by Outlook's
+  // Word-based rendering engine the same way max-width was (confirmed
+  // live) -- pt is a unit Word's own engine natively understands, so
+  // every margin here is pt, sized off the 10pt body text.
+  const sectionHeadingStyle = 'color:#1a5fa0; font-size:1.15em; margin:28pt 0 6pt;';
+  const bodyParaStyle = 'margin:0 0 10pt;';
+  const html = [
+    '<table role="presentation" width="650" cellpadding="0" cellspacing="0" border="0" style="width:650px; max-width:650px; font-family:Arial,sans-serif; font-size:10pt; line-height:1.5;"><tr><td style="word-wrap:break-word; overflow-wrap:break-word;">',
+    '<h2 style="margin-bottom:0;">Microsoft 365 User Activity Report</h2>',
+    `<p style="margin-top:2pt; color:#555;"><strong>Client:</strong> ${escapeHtml(investigation.clientName)}${investigation.investigatedAccount ? ` &mdash; <strong>Account:</strong> ${escapeHtml(investigation.investigatedAccount)}` : ''} &mdash; <strong>Timezone:</strong> ${escapeHtml(investigation.timezone)}</p>`,
+    dataPeriodText ? `<p style="color:#555;">${escapeHtml(dataPeriodText)}</p>` : '',
+    `<h3 style="${sectionHeadingStyle}">Executive Summary</h3><p style="${bodyParaStyle}">${escapeHtml(content.executiveSummary || '')}</p>`,
+    content.significantFindings && content.significantFindings.length > 0
+      ? `<h3 style="${sectionHeadingStyle}">Significant Findings</h3>${content.significantFindings
+          .map((f) => `<p style="font-weight:bold; margin:0 0 3pt;">${escapeHtml(f.heading)}</p><p style="${bodyParaStyle}">${escapeHtml(f.body)}</p>`)
+          .join('')}`
+      : '',
+    content.confirmedFindings && content.confirmedFindings.length > 0
+      ? `<h3 style="${sectionHeadingStyle}">Confirmed Findings</h3><ol>${content.confirmedFindings.map((f) => `<li style="margin-bottom:4pt;">${escapeHtml(f.text)}</li>`).join('')}</ol>`
+      : '',
+    `<p style="color:#777; font-size:0.85em; margin-top:14pt;">Source Information: Based on Microsoft Purview audit records supplied on ${new Date().toLocaleDateString('en-AU')}.</p>`,
+    '</td></tr></table>',
+  ].join('');
+  return { plainText, html };
+}
+
+function buildInternalAssessmentCopy(investigation, content, dataPeriodText) {
+  const lines = ['INTERNAL USE ONLY -- Technical Assessment', `Client: ${investigation.clientName}`];
+  if (dataPeriodText) lines.push(dataPeriodText);
+  lines.push('');
+  if (content.technicalObservations && content.technicalObservations.length > 0) {
+    lines.push('A. Technical Observations');
+    for (const o of content.technicalObservations) {
+      lines.push(`Observation: ${o.observation}`, `Technical significance: ${o.technicalSignificance}`, `Limitation: ${o.limitation}`, '');
+    }
+  }
+  if (content.securityConsiderations && content.securityConsiderations.length > 0) {
+    lines.push('B. Security Considerations');
+    for (const s of content.securityConsiderations) lines.push(`${s.topic}: ${s.body}`);
+  }
+  const plainText = lines.join('\n');
+
+  const html = [
+    '<table role="presentation" width="650" cellpadding="0" cellspacing="0" border="0" style="width:650px; max-width:650px; font-family:Arial,sans-serif; font-size:10pt;"><tr><td style="word-wrap:break-word; overflow-wrap:break-word;">',
+    '<h2 style="color:#b00020;">INTERNAL USE ONLY &ndash; Technical Assessment</h2>',
+    `<p style="color:#555;">Client: ${escapeHtml(investigation.clientName)}</p>`,
+    dataPeriodText ? `<p style="color:#555;">${escapeHtml(dataPeriodText)}</p>` : '',
+    content.technicalObservations && content.technicalObservations.length > 0
+      ? `<h3>A. Technical Observations</h3>${content.technicalObservations
+          .map((o) => `<p><strong>Observation:</strong> ${escapeHtml(o.observation)}<br/><strong>Technical significance:</strong> ${escapeHtml(o.technicalSignificance)}<br/><strong>Limitation:</strong> ${escapeHtml(o.limitation)}</p>`)
+          .join('')}`
+      : '',
+    content.securityConsiderations && content.securityConsiderations.length > 0
+      ? `<h3>B. Security Considerations</h3>${content.securityConsiderations.map((s) => `<p><strong>${escapeHtml(s.topic)}:</strong> ${escapeHtml(s.body)}</p>`).join('')}`
+      : '',
+    '</td></tr></table>',
+  ].join('');
+  return { plainText, html };
+}
+
+// ---- One investigation: tabs + Analysis tab ----
+
+async function renderInvestigation(container, thisMount, investigationId) {
+  container.innerHTML = `<p class="status">Loading investigation...</p>`;
+  let investigation, sourceFiles;
+  try {
+    const res = await fetch(`/api/purview-audit/investigations/${investigationId}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    investigation = data.investigation;
+    sourceFiles = data.sourceFiles;
+  } catch (err) {
+    if (activeMount !== thisMount) return;
+    container.innerHTML = `<p class="status error">Could not load investigation: ${escapeHtml(err.message)}</p>`;
+    return;
+  }
+  if (activeMount !== thisMount) return;
+
+  container.innerHTML = `
+    <header class="page-header">
+      <h1>Microsoft 365 Audit Analysis</h1>
+      <div class="date-form">
+        <button type="button" id="pa-back-button" class="button-link button-link--small">&larr; All Investigations</button>
+      </div>
+    </header>
+    <div class="purview-audit-investigation-header" id="pa-inv-header-display">
+      <strong>${escapeHtml(investigation.clientName)}</strong>
+      ${investigation.employeeName ? ` -- ${escapeHtml(investigation.employeeName)}` : ''}
+      ${investigation.investigatedAccount ? ` <span class="muted">(${escapeHtml(investigation.investigatedAccount)})</span>` : ''}
+      ${investigation.ticketReference ? ` -- <span class="muted">${escapeHtml(investigation.ticketReference)}</span>` : ''}
+      <span class="muted"> -- ${escapeHtml(investigation.timezone)} -- Status: ${escapeHtml(statusLabel(investigation.status))}</span>
+      <button type="button" id="pa-edit-details-button" class="button-link button-link--small">Edit Details</button>
+    </div>
+    <div class="purview-audit-new-form-grid" id="pa-inv-header-edit" hidden>
+      <div class="purview-audit-new-form-col">
+        <div class="purview-audit-new-form-row">
+          <label for="pa-edit-employee-name">Employee Name:</label>
+          <input type="text" id="pa-edit-employee-name" value="${escapeHtml(investigation.employeeName || '')}" />
+        </div>
+        <div class="purview-audit-new-form-row">
+          <label for="pa-edit-account">Investigated Account:</label>
+          <input type="text" id="pa-edit-account" value="${escapeHtml(investigation.investigatedAccount || '')}" />
+        </div>
+      </div>
+      <div class="purview-audit-new-form-col">
+        <div class="purview-audit-new-form-row">
+          <label for="pa-edit-ticket">Ticket/Reference Number:</label>
+          <input type="text" id="pa-edit-ticket" value="${escapeHtml(investigation.ticketReference || '')}" />
+        </div>
+        <div class="purview-audit-new-form-row">
+          <label for="pa-edit-status">Status:</label>
+          <select id="pa-edit-status">
+            ${Object.entries(STATUS_LABELS)
+              .map(([value, label]) => `<option value="${value}"${value === investigation.status ? ' selected' : ''}>${escapeHtml(label)}</option>`)
+              .join('')}
+          </select>
+        </div>
+      </div>
+      <div class="date-form">
+        <button type="button" id="pa-inv-save-button" class="button-link button-link--small refresh-button--emphasis">Save</button>
+        <button type="button" id="pa-inv-cancel-button" class="button-link button-link--small">Cancel</button>
+      </div>
+      <p id="pa-inv-edit-status" class="status" hidden></p>
+    </div>
+    <div id="pa-tabs" class="rmmf-tabs rmmf-tabs--primary"></div>
+    <div id="pa-tab-panel"></div>
+  `;
+
+  container.querySelector('#pa-back-button').addEventListener('click', () => {
+    currentInvestigationId = null;
+    mount(container);
+  });
+
+  const headerDisplayEl = container.querySelector('#pa-inv-header-display');
+  const headerEditEl = container.querySelector('#pa-inv-header-edit');
+  container.querySelector('#pa-edit-details-button').addEventListener('click', () => {
+    headerDisplayEl.hidden = true;
+    headerEditEl.hidden = false;
+  });
+  container.querySelector('#pa-inv-cancel-button').addEventListener('click', () => {
+    headerEditEl.hidden = true;
+    headerDisplayEl.hidden = false;
+  });
+  container.querySelector('#pa-inv-save-button').addEventListener('click', async () => {
+    const editStatusEl = container.querySelector('#pa-inv-edit-status');
+    editStatusEl.hidden = false;
+    editStatusEl.className = 'status';
+    editStatusEl.textContent = 'Saving...';
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigationId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employeeName: container.querySelector('#pa-edit-employee-name').value.trim() || null,
+          investigatedAccount: container.querySelector('#pa-edit-account').value.trim() || null,
+          ticketReference: container.querySelector('#pa-edit-ticket').value.trim() || null,
+          status: container.querySelector('#pa-edit-status').value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      renderInvestigation(container, thisMount, investigationId);
+    } catch (err) {
+      editStatusEl.className = 'status error';
+      editStatusEl.textContent = `Could not save: ${err.message}`;
+    }
+  });
+
+  const tabsEl = container.querySelector('#pa-tabs');
+  function renderTabs() {
+    tabsEl.innerHTML = TABS.map((t) => `<button type="button" class="rmmf-tab${t.key === activeTab ? ' rmmf-tab--active' : ''}" data-tab="${t.key}">${escapeHtml(t.label)}</button>`).join('');
+    tabsEl.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.tab;
+        renderTabs();
+        renderTabPanel();
+      });
+    });
+  }
+
+  const panelEl = container.querySelector('#pa-tab-panel');
+  function renderTabPanel() {
+    if (activeTab === 'analysis') {
+      renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles, () => renderInvestigation(container, thisMount, investigationId));
+    } else if (activeTab === 'client-report') {
+      renderReportTab(panelEl, investigation, 'client');
+    } else if (activeTab === 'internal-assessment') {
+      renderReportTab(panelEl, investigation, 'internal');
+    }
+  }
+
+  renderTabs();
+  renderTabPanel();
+}
+
+// ---- Analysis tab: upload, source files, summary cards, event table, evidence modal ----
+
+async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles, reload) {
+  panelEl.innerHTML = `
+    <div class="purview-audit-upload-area">
+      <label for="pa-upload-input" class="button-link button-link--small">Upload Purview CSV Export(s)</label>
+      <input type="file" id="pa-upload-input" accept=".csv" multiple hidden />
+      <span id="pa-upload-status" class="status"></span>
+    </div>
+    <div id="pa-source-files"></div>
+    <div id="pa-summary" class="summary"></div>
+    <div class="date-form">
+      <button type="button" id="pa-run-analysis-button" class="button-link button-link--small refresh-button--emphasis">Run Analysis</button>
+      <span id="pa-analysis-status" class="status"></span>
+    </div>
+    <div id="pa-findings-area"></div>
+    <div id="pa-events-area"></div>
+  `;
+
+  const sourceFilesEl = panelEl.querySelector('#pa-source-files');
+  function renderSourceFiles() {
+    if (!sourceFiles || sourceFiles.length === 0) {
+      sourceFilesEl.innerHTML = '<p class="status">No files uploaded yet.</p>';
+      return;
+    }
+    sourceFilesEl.innerHTML = `
+      <table>
+        <thead><tr><th>File</th><th>Rows</th><th>Uploaded</th><th>Warnings</th><th>Original</th></tr></thead>
+        <tbody>
+          ${sourceFiles
+            .map(
+              (f) => `
+            <tr>
+              <td>${escapeHtml(f.filename)}</td>
+              <td>${f.rowCount}</td>
+              <td>${formatDateTime(f.uploadedAt)}</td>
+              <td>${f.parseWarnings.length > 0 ? `<span class="cell-flag-red">${f.parseWarnings.length}</span>` : '0'}</td>
+              <td>${f.sharePointWebUrl ? `<a href="${escapeHtml(f.sharePointWebUrl)}" target="_blank" rel="noopener noreferrer">Open</a>` : '--'}</td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+  renderSourceFiles();
+
+  const uploadInput = panelEl.querySelector('#pa-upload-input');
+  const uploadStatusEl = panelEl.querySelector('#pa-upload-status');
+  uploadInput.addEventListener('change', async () => {
+    const files = [...uploadInput.files];
+    if (files.length === 0) return;
+    uploadStatusEl.textContent = `Uploading ${files.length} file(s)...`;
+    const formData = new FormData();
+    for (const f of files) formData.append('files', f);
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/upload`, { method: 'POST', body: formData });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      const totalInserted = data.results.reduce((sum, r) => sum + r.eventsInserted, 0);
+      const totalWarnings = data.results.reduce((sum, r) => sum + r.warnings.length, 0);
+      uploadStatusEl.textContent = `Done -- ${totalInserted} event(s) inserted${totalWarnings ? `, ${totalWarnings} warning(s)` : ''}${data.fileErrors.length ? `, ${data.fileErrors.length} file(s) failed` : ''}.`;
+      reload();
+    } catch (err) {
+      uploadStatusEl.className = 'status error';
+      uploadStatusEl.textContent = `Upload failed: ${err.message}`;
+    }
+  });
+
+  const summaryEl = panelEl.querySelector('#pa-summary');
+  const eventsAreaEl = panelEl.querySelector('#pa-events-area');
+  if (!sourceFiles || sourceFiles.length === 0) {
+    summaryEl.hidden = true;
+    eventsAreaEl.innerHTML = '';
+    return;
+  }
+
+  summaryEl.innerHTML = '<p class="status">Loading summary...</p>';
+  eventsAreaEl.innerHTML = '<p class="status">Loading events...</p>';
+
+  let summary, eventsData;
+  try {
+    const [summaryRes, eventsRes] = await Promise.all([
+      fetch(`/api/purview-audit/investigations/${investigation.id}/summary`),
+      fetch(`/api/purview-audit/investigations/${investigation.id}/events`),
+    ]);
+    summary = await summaryRes.json();
+    if (!summaryRes.ok) throw new Error(summary.error || `Request failed (${summaryRes.status})`);
+    eventsData = await eventsRes.json();
+    if (!eventsRes.ok) throw new Error(eventsData.error || `Request failed (${eventsRes.status})`);
+  } catch (err) {
+    summaryEl.innerHTML = `<p class="status error">Could not load analysis: ${escapeHtml(err.message)}</p>`;
+    eventsAreaEl.innerHTML = '';
+    return;
+  }
+
+  const CARDS = [
+    ['Total Records', summary.totalRecords],
+    ['Unique Accounts', summary.uniqueAccounts],
+    ['Files Accessed', summary.filesAccessed],
+    ['Download Events', summary.downloadEvents],
+    ['Distinct Downloaded Files', summary.distinctDownloadedFiles],
+    ['Modifications', summary.modifications],
+    ['Sharing Events', summary.sharingEvents],
+    ['Bulk ZIP Operations', summary.bulkZipOperations],
+    ['Unique Originating IPs', summary.uniqueOriginatingIps],
+  ];
+  summaryEl.innerHTML = `
+    <div class="purview-audit-summary-cards">
+      ${CARDS.map(([label2, value]) => `<div class="purview-audit-summary-card"><div class="purview-audit-summary-card-value">${value}</div><div class="purview-audit-summary-card-label">${escapeHtml(label2)}</div></div>`).join('')}
+    </div>
+    <p class="status">
+      ${summary.requestedPeriodStart || summary.requestedPeriodEnd ? `Requested period: ${summary.requestedPeriodStart ? formatDateTime(summary.requestedPeriodStart) : 'not specified'} &ndash; ${summary.requestedPeriodEnd ? formatDateTime(summary.requestedPeriodEnd) : 'not specified'}<br/>` : ''}
+      Available events: ${formatDateTime(summary.earliestEventUtc)} &ndash; ${formatDateTime(summary.latestEventUtc)}
+    </p>
+  `;
+
+  renderEventsTable(eventsAreaEl, investigation, eventsData.events);
+
+  const findingsAreaEl = panelEl.querySelector('#pa-findings-area');
+  const analysisStatusEl = panelEl.querySelector('#pa-analysis-status');
+  async function loadFindings() {
+    findingsAreaEl.innerHTML = '<p class="status">Loading findings...</p>';
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/findings`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      renderFindings(findingsAreaEl, investigation.id, data.findings);
+    } catch (err) {
+      findingsAreaEl.innerHTML = `<p class="status error">Could not load findings: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+  panelEl.querySelector('#pa-run-analysis-button').addEventListener('click', async () => {
+    analysisStatusEl.className = 'status';
+    analysisStatusEl.textContent = 'Running analysis...';
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/analyze`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      analysisStatusEl.textContent = `Done -- ${data.findingCount} finding(s). You can now Generate the reports on the other tabs.`;
+      loadFindings();
+    } catch (err) {
+      analysisStatusEl.className = 'status error';
+      analysisStatusEl.textContent = `Analysis failed: ${err.message}`;
+    }
+  });
+  loadFindings();
+}
+
+function findingCategoryLabel(category) {
+  const labels = {
+    concentrated_download: 'Concentrated Download Activity',
+    bulk_zip: 'Bulk ZIP Download',
+    repeated_access: 'Repeated Access',
+    sharing_activity: 'Sharing Activity',
+    document_category: 'Document Category',
+    auth_device: 'Sign-in / Device',
+    exchange_activity: 'Exchange Activity',
+    teams_activity: 'Teams Activity',
+  };
+  return labels[category] || category;
+}
+
+function renderFindings(findingsAreaEl, investigationId, findings) {
+  if (!findings || findings.length === 0) {
+    findingsAreaEl.innerHTML = '<p class="status">No findings yet -- click Run Analysis above.</p>';
+    return;
+  }
+  findingsAreaEl.innerHTML = `
+    <h3>Activity Clusters Identified (${findings.length})</h3>
+    <div class="results">
+      ${findings
+        .map(
+          (f) => `
+        <div class="purview-audit-finding-card">
+          <div><strong>${escapeHtml(findingCategoryLabel(f.category))}</strong> -- ${escapeHtml(f.title)}</div>
+          <button type="button" class="button-link button-link--small" data-view-finding-evidence="${f.id}">View Evidence</button>
+        </div>`
+        )
+        .join('')}
+    </div>
+  `;
+  findingsAreaEl.querySelectorAll('[data-view-finding-evidence]').forEach((btn) => {
+    btn.addEventListener('click', () => openFindingEvidenceModal(investigationId, Number(btn.dataset.viewFindingEvidence)));
+  });
+}
+
+async function openFindingEvidenceModal(investigationId, findingId) {
+  const overlay = document.createElement('div');
+  overlay.className = 'history-modal-overlay';
+  overlay.innerHTML = `
+    <div class="history-modal-panel">
+      <div class="history-modal-panel-header">
+        <span>Finding Evidence</span>
+        <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="history-modal-body"><p class="status">Loading...</p></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKeydown);
+  };
+  function onKeydown(e) {
+    if (e.key === 'Escape') close();
+  }
+  document.addEventListener('keydown', onKeydown);
+  overlay.querySelector('.history-modal-close').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const bodyEl = overlay.querySelector('.history-modal-body');
+  try {
+    const res = await fetch(`/api/purview-audit/investigations/${investigationId}/findings/${findingId}/evidence`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    bodyEl.innerHTML = `
+      <p><strong>${escapeHtml(findingCategoryLabel(data.finding.category))}</strong> -- ${escapeHtml(data.finding.title)}</p>
+      <pre>${escapeHtml(JSON.stringify(data.finding.summary, null, 2))}</pre>
+      <h4>Underlying events (${data.events.length})</h4>
+      <div class="results">
+        <table>
+          <thead><tr><th>Time (local)</th><th>Account</th><th>Operation</th><th>File/Object</th><th>IP</th></tr></thead>
+          <tbody>
+            ${data.events
+              .map(
+                (e) => `
+              <tr>
+                <td>${escapeHtml(e.creationDateLocal || e.creationDateUtc || '--')}</td>
+                <td>${escapeHtml(e.userId)}</td>
+                <td>${escapeHtml(e.operation)}</td>
+                <td>${escapeHtml(e.sourceFileName || e.objectId || '--')}</td>
+                <td>${escapeHtml(e.clientIp)}</td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } catch (err) {
+    bodyEl.innerHTML = `<p class="status error">Could not load this finding's evidence: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function renderEventsTable(eventsAreaEl, investigation, events) {
+  eventsAreaEl.innerHTML = `
+    <h3>Events (${events.length})</h3>
+    <div class="results">
+      <table>
+        <thead><tr><th>Time (local)</th><th>Account</th><th>Operation</th><th>Workload</th><th>File/Object</th><th>IP</th><th></th></tr></thead>
+        <tbody>
+          ${events
+            .map(
+              (e) => `
+            <tr${e.isParseError ? ' class="cell-flag-red"' : ''}>
+              <td>${escapeHtml(e.creationDateLocal || e.creationDateUtc || '--')}</td>
+              <td>${escapeHtml(e.userId)}</td>
+              <td>${escapeHtml(e.operation)}</td>
+              <td>${escapeHtml(e.workload)}</td>
+              <td>${escapeHtml(e.sourceFileName || e.objectId || '--')}</td>
+              <td>${escapeHtml(e.clientIp)}</td>
+              <td><button type="button" class="button-link button-link--small" data-view-evidence="${e.id}">View</button></td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+  eventsAreaEl.querySelectorAll('[data-view-evidence]').forEach((btn) => {
+    btn.addEventListener('click', () => openEvidenceModal(investigation.id, Number(btn.dataset.viewEvidence)));
+  });
+}
+
+// ---- Evidence modal ----
+
+async function openEvidenceModal(investigationId, eventId) {
+  const overlay = document.createElement('div');
+  overlay.className = 'history-modal-overlay';
+  overlay.innerHTML = `
+    <div class="history-modal-panel">
+      <div class="history-modal-panel-header">
+        <span>Event Evidence</span>
+        <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="history-modal-body"><p class="status">Loading...</p></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKeydown);
+  };
+  function onKeydown(e) {
+    if (e.key === 'Escape') close();
+  }
+  document.addEventListener('keydown', onKeydown);
+  overlay.querySelector('.history-modal-close').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const bodyEl = overlay.querySelector('.history-modal-body');
+  try {
+    const res = await fetch(`/api/purview-audit/investigations/${investigationId}/events/${eventId}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    const e = data.event;
+    // Every value rendered via escapeHtml()/textContent, never innerHTML
+    // from event content -- spec section 12's own untrusted-content
+    // handling (a crafted filename/field value in a real Purview export
+    // is still just data here, never markup).
+    bodyEl.innerHTML = `
+      <table>
+        <tbody>
+          <tr><th>Time (UTC)</th><td>${escapeHtml(e.creationDateUtc)}</td></tr>
+          <tr><th>Time (local)</th><td>${escapeHtml(e.creationDateLocal)}</td></tr>
+          <tr><th>Account</th><td>${escapeHtml(e.userId)}</td></tr>
+          <tr><th>Operation</th><td>${escapeHtml(e.operation)}</td></tr>
+          <tr><th>Workload</th><td>${escapeHtml(e.workload)}</td></tr>
+          <tr><th>Record Type</th><td>${escapeHtml(e.recordType)}</td></tr>
+          <tr><th>Client IP</th><td>${escapeHtml(e.clientIp)}</td></tr>
+          <tr><th>User Agent</th><td>${escapeHtml(e.userAgent)}</td></tr>
+          <tr><th>Object</th><td>${escapeHtml(e.objectId)}</td></tr>
+          <tr><th>Source File</th><td>${escapeHtml(e.sourceFileName)}</td></tr>
+          <tr><th>Site URL</th><td>${escapeHtml(e.siteUrl)}</td></tr>
+          <tr><th>Device</th><td>${escapeHtml(e.deviceName)}</td></tr>
+          <tr><th>Sharing/Permission</th><td>${escapeHtml(e.sharingType)}</td></tr>
+          <tr><th>ZIP File</th><td>${escapeHtml(e.zipFileName)}</td></tr>
+          <tr><th>Correlation Id</th><td>${escapeHtml(e.correlationId)}</td></tr>
+        </tbody>
+      </table>
+      ${e.isParseError ? `<p class="status error">Parse issue: ${escapeHtml(e.parseErrorMessage)}</p>` : ''}
+      <details>
+        <summary>Raw CSV row</summary>
+        <pre>${escapeHtml(JSON.stringify(e.rawRow, null, 2))}</pre>
+      </details>
+      <details>
+        <summary>Raw AuditData JSON</summary>
+        <pre>${escapeHtml(JSON.stringify(e.auditData, null, 2))}</pre>
+      </details>
+      <details>
+        <summary>Other extracted fields</summary>
+        <pre>${escapeHtml(JSON.stringify(e.extraFields, null, 2))}</pre>
+      </details>
+    `;
+  } catch (err) {
+    bodyEl.innerHTML = `<p class="status error">Could not load this event: ${escapeHtml(err.message)}</p>`;
+  }
+}

@@ -224,3 +224,11 @@ packages/vicyber-reports/data.db-wal
 packages/supplier-reconcile/data.db
 packages/supplier-reconcile/data.db-shm
 packages/supplier-reconcile/data.db-wal
+
+# Purview Audit Dashboard's own SQLite database (db.js) -- real
+# investigation data (uploaded audit exports, parsed events, findings,
+# generated/edited reports), not source, same "live operational data
+# never committed" reasoning as every other data.db in this section.
+packages/purview-audit/data.db
+packages/purview-audit/data.db-shm
+packages/purview-audit/data.db-wal
