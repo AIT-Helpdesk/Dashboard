@@ -179,10 +179,100 @@ async function buildInstalledServices(company, { includeBillableSeatCount = true
   };
 }
 
+// --- One service at a time, for Client Summary's own progressive pill row -
+// Split out of buildInstalledServices() above (which is untouched -- TC
+// Elite Services still gets one bulk Promise.all call per company, which is
+// what IT needs for its dozens-of-companies-at-once page) so Client
+// Summary's own page can fetch each vendor independently and show that
+// pill as soon as it answers, rather than the whole row waiting on the
+// slowest vendor -- by request, after a real case where SaaS Alerts alone
+// could take 60-70+ seconds. See client-summary/client.js's own
+// renderInstalledServiceBadges() for the client-side half of this.
+//
+// Most of these vendor files (autoelevate.js/huntress.js/rewst.js/inky.js/
+// datto-edr.js) set no axios timeout of their own at all (only
+// @dashboard/saasalerts-client does) -- left that way deliberately there,
+// since buildInstalledServices()'s own Promise.all already has no overall
+// timeout either and nothing broke it until the SaaS Alerts case above.
+// Here, each individual check genuinely needs its own bound, since a hung
+// vendor would otherwise leave that ONE pill "loading" forever -- same 20s
+// window @dashboard/saasalerts-client's own comment already settled on.
+const SERVICE_CHECK_TIMEOUT_MS = 20000;
+
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+// Returns `{ result }` on success (same per-key shape buildInstalledServices()
+// bundles into its own return object) or `{ timedOut: true, error }` on a
+// timeout or any other failure -- by request, a failed check is "unknown",
+// never a 500, so the client renders the same grey pill "not configured"
+// already uses, not a red "not installed" (which would be actively wrong)
+// or a broken page.
+async function checkInstalledService(key, company) {
+  const run = async () => {
+    switch (key) {
+      case 'saasAlerts':
+        return { installed: (await findSaasAlertsCustomerId(company.id)) !== null };
+      case 'saasProtection': {
+        const match = await findSaasProtectionMatch(company);
+        if (!match) return { installed: false };
+        const billableSeatCount = await saasProtectionRouter.getBillableSeatCount(match.customerId);
+        return { installed: true, billableSeatCount, backupPercentage: match.backupPercentage };
+      }
+      case 'inky': {
+        if (!hasInkyCredentials()) return { status: 'not-configured' };
+        const inkyMatch = await findInkyMatch(company.companyName);
+        return { status: 'ok', installed: inkyMatch !== null, inkyTeamLabel: inkyMatch ? inkyMatch.team_label : null };
+      }
+      case 'dattoEdr': {
+        if (!hasDattoEdrCredentials()) return { status: 'not-configured' };
+        const matches = await findLocationMatches(company.companyName);
+        return { status: 'ok', installed: matches.length > 0, locationCount: matches.length };
+      }
+      case 'autoElevate': {
+        if (!hasAutoElevateCredentials()) return { status: 'not-configured' };
+        const match = await findAutoElevateMatch(company.companyName);
+        return { status: 'ok', installed: match !== null };
+      }
+      case 'huntress': {
+        if (!hasHuntressCredentials()) return { status: 'not-configured' };
+        const match = await findHuntressMatch(company.companyName);
+        if (match.status === 'ambiguous') return { status: 'ambiguous', candidateCount: match.candidateCount };
+        return { status: 'ok', installed: match.status === 'matched', agentsCount: match.status === 'matched' ? match.organization.agents_count : null };
+      }
+      case 'rewst': {
+        if (!hasRewstCredentials()) return { status: 'not-configured' };
+        const match = await findRewstMatch(company.companyName);
+        return { status: 'ok', installed: match !== null, rewstCompanyName: match ? match.company_name : null };
+      }
+      default:
+        throw new Error(`Unknown service check "${key}".`);
+    }
+  };
+  try {
+    return { result: await withTimeout(run(), SERVICE_CHECK_TIMEOUT_MS) };
+  } catch (err) {
+    return { timedOut: true, error: err.message };
+  }
+}
+
 // getSaasAlertsCustomers() is also exported (not just the two functions
 // above) -- Live Reports reuses it directly for a NAME match against this
 // same 5-min-cached list (it has no Autotask company/id to resolve from,
 // only a Datto RMM site name -- see live-reports/server.js's own
 // buildSaasAlertsSummary() comment), rather than re-fetching the same
 // whole-account customer list a third way.
-module.exports = { findSaasAlertsCustomerId, buildInstalledServices, getSaasAlertsCustomers };
+module.exports = { findSaasAlertsCustomerId, buildInstalledServices, checkInstalledService, getSaasAlertsCustomers };

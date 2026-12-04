@@ -4113,6 +4113,35 @@ table {
 .client-summary-compact-table table {
   width: auto;
 }
+/* The "TPP" row in Client Name Matching opens its IT Glue domains, by
+   request (Dec 2026) -- only this one row gets the pointer/hover
+   treatment, not every UDF row. */
+.client-summary-tpp-row {
+  cursor: pointer;
+}
+.client-summary-tpp-row:hover {
+  background: var(--card);
+}
+.client-summary-domains-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.client-summary-domains-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0;
+}
+.client-summary-domain-primary-tick {
+  color: #16a34a;
+  font-weight: 700;
+  width: 1em;
+  text-align: center;
+}
+.client-summary-domain-primary-spacer {
+  width: 1em;
+}
 
 th, td {
   text-align: left;
@@ -5242,6 +5271,16 @@ td.ticket-number {
   margin: 1.5rem 0 0.75rem;
 }
 
+/* Security Alerts no longer auto-loads (confirmed the slowest section on
+   this page) -- just this period-picker + "Show Summary" button row sits
+   below its heading until clicked. */
+.client-summary-security-alerts-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
 /* Client Summary's own header name link -- no underline, by request (the
    popup-window onclick behaviour already signals it's clickable, same as
    every other link on this page, so the underline was just visual noise
@@ -5270,6 +5309,16 @@ td.ticket-number {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin: 0.75rem 0 1.25rem;
+}
+/* The 7 vendor pills arrive progressively, one at a time, as each of
+   client.js's own fetchServiceItem() calls resolves -- this sits in the
+   same flex row as a plain text placeholder until the last one lands,
+   by request ("show a message ... followed by each coloured pill once
+   available"). Sized/aligned to sit level with the pills next to it
+   rather than the browser's default (larger) body text size. */
+.client-summary-service-checks-loading {
+  align-self: center;
+  font-size: 0.8rem;
 }
 .client-summary-service-badge {
   display: inline-block;
@@ -8466,6 +8515,190 @@ tbody tr[draggable="true"] {
 
 .pgr-delivery-form {
   margin-bottom: 1rem;
+}
+
+/* Helpdesk Mailbox -- a read-only Inbox listing. Table width is 100%
+   (an explicit per-page override of this dashboard's usual width:auto
+   default for new tables, by request -- "use more page width if
+   available") so the Subject column (the one column with no fixed
+   width below) gets whatever extra room the page has. */
+.hdm-table-wrap {
+  overflow-x: auto;
+}
+.hdm-table {
+  width: 100%;
+}
+.hdm-nowrap {
+  white-space: nowrap;
+}
+.hdm-col-center {
+  text-align: center;
+}
+.hdm-col-subject {
+  white-space: normal;
+  min-width: 20ch;
+}
+.hdm-header-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 0 0 0.5rem;
+}
+/* Single-glyph, not text labels -- High/Low importance as Outlook-style
+   icons: a red "!" for High, a blue inverted "!" (an upside-down "!",
+   literally U+00A1) for Low, by request. */
+.hdm-importance {
+  font-weight: 700;
+  font-size: 1.05rem;
+  line-height: 1;
+}
+.hdm-importance-high {
+  color: #dc2626;
+}
+.hdm-importance-low {
+  color: var(--accent);
+}
+.hdm-attachments {
+  cursor: default;
+  border-bottom: 1px dotted var(--muted);
+}
+.hdm-category {
+  display: inline-block;
+  background: var(--surface-alt, #eef2f7);
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.4rem;
+  font-size: 0.8rem;
+  margin: 0 0.15rem 0.15rem 0;
+  white-space: nowrap;
+  font-weight: 500;
+}
+/* An Outlook-like flag glyph (a flag on a pole) for "flagged", a green
+   tick for "complete" -- by request. */
+.hdm-flag {
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.hdm-col-move {
+  white-space: nowrap;
+}
+/* Bigger than the browser default, by request ("a little bit bigger so
+   that it's easier to tick") -- applies to both the per-row checkbox and
+   the header's "select all". */
+.hdm-row-select,
+.hdm-select-all {
+  width: 1.1rem;
+  height: 1.1rem;
+  cursor: pointer;
+}
+/* Bulk-select row above the table, by request ("place a checkbox before
+   the Move buttons so that we can tick several and perform one action
+   to move") -- the count cell and the buttons cell are deliberately
+   separate (see client.js's own comment on buildTableGroup()): the
+   buttons cell holds nothing but a .hdm-move-buttons div, identical to
+   every per-row Move cell, so the column lines up; the count cell is
+   right-aligned so it still reads as sitting right before the buttons. */
+.hdm-bulk-row th {
+  text-transform: none;
+  letter-spacing: normal;
+  border-top: none;
+  white-space: nowrap;
+}
+.hdm-bulk-bar-count {
+  text-align: right;
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+/* Tighter rows, by request ("like other pages") -- same compact-table
+   sizing convention as .contract-services-table/.chk-tce-table elsewhere,
+   overriding the dashboard-wide th/td default (0.5rem 1rem / 0.9rem). */
+.hdm-table th,
+.hdm-table td {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+}
+/* A visible box around the whole button group, by request ("put a big
+   box around all of the Move tags") -- a light card-coloured background
+   so the group reads as one unit, rather than four buttons floating
+   loose in the cell. */
+.hdm-move-buttons {
+  display: flex;
+  gap: 0.3rem;
+  flex-wrap: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.3rem 0.45rem;
+  background: var(--card);
+}
+.hdm-move-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 0.15rem 0.55rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  color: white;
+  white-space: nowrap;
+}
+.hdm-move-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* Lightened a shade from the original solid colours, by request. */
+.hdm-move-btn--green {
+  background: #22c55e;
+}
+.hdm-move-btn--orange {
+  background: #fb923c;
+}
+.hdm-move-btn--blue {
+  background: #60a5fa;
+}
+.hdm-move-btn--yellow {
+  background: #fde047;
+  color: #1a1a1a;
+}
+
+/* Tiny click-anchored confirm popup for a move action, by request ("so
+   the mouse doesn't have to move") -- same position:fixed/z-index/
+   border/shadow recipe as .nav-context-menu elsewhere on this dashboard,
+   just with its own text+button content instead of a list of actions. */
+.hdm-move-confirm-popup {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  padding: 0.5rem 0.6rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.hdm-move-confirm-text strong {
+  color: var(--fg);
+}
+/* No background/colour of its own -- always paired with one of the
+   .hdm-move-btn--* classes above (client.js's own showMoveConfirmPopup())
+   so the popup's Move button matches the destination button that opened
+   it, by request. Declared with no colour here so that class is what
+   actually wins, not this rule's own cascade position. */
+.hdm-move-confirm-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.hdm-flag-flagged {
+  color: #dc2626;
+}
+.hdm-flag-complete {
+  color: #16a34a;
 }
 .pgr-form-body {
   padding: 0.75rem 1rem 1rem;

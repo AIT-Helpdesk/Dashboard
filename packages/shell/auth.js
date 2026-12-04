@@ -38,6 +38,21 @@ const scopes = ['openid', 'profile', 'email', 'User.Read', 'Calendars.ReadWrite'
 // silent-token request is invalid.
 const graphScopes = ['User.Read', 'Calendars.ReadWrite'];
 
+// Deliberately NOT adding Mail.Read here for the Helpdesk Mailbox page
+// (considered, then reverted, Dec 2026): a DELEGATED Graph permission can't
+// be scoped to one mailbox -- it grants the app a token that can read
+// whatever mailbox the SIGNED-IN user personally has Exchange permission
+// on, which is never just the one shared mailbox a page wants. Adding it
+// here would mean every technician's sign-in hands this shared app a token
+// that can also read their own personal inbox, and any other shared
+// mailbox they happen to have Full Access to -- a real widening of this
+// one credential's blast radius, not a narrow grant. packages/helpdesk-
+// mailbox instead gets its OWN app-only Entra app registration (Mail.Read
+// APPLICATION permission + an Exchange Application Access Policy
+// restricting it to exactly that one mailbox, same shape as Invoice
+// Intake's) -- the only mechanism that can actually enforce "only this one
+// mailbox," independent of what any individual technician can reach.
+
 // Derived from the CURRENT request's own Host header, not a single fixed
 // env var -- this app is reachable at more than one address at once
 // (localhost:3000 directly, and the real dashboard domain via Caddy), and

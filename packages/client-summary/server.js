@@ -14,8 +14,8 @@ const {
   excludeMonitoringAlerts,
 } = require('@dashboard/autotask-client');
 const { get: saasAlertsGet } = require('@dashboard/saasalerts-client');
-const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
-const { findSaasAlertsCustomerId, buildInstalledServices } = require('./installed-services.js');
+const { resolveOrganizationUrlByName, resolveOrganization, getDomains, getPrimaryDomainForOrganization } = require('@dashboard/itglue-client');
+const { findSaasAlertsCustomerId, buildInstalledServices, checkInstalledService } = require('./installed-services.js');
 
 // Company-level UDFs to surface next to Primary/Billing Contact, by request.
 // Confirmed against real data (Companies/178): these live on
@@ -282,17 +282,32 @@ const SIZE_CAP = 10000; // see Security Alerts' server.js for the undocumented c
 // shared with Installed Services (and now TC Elite Services) -- same
 // mappedToPSA id match as before, just no longer duplicated here.
 
-function oneMonthAgoDateKey(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 2, d)).toISOString().slice(0, 10);
+// Replaces the old fixed "1 month back" -- by request, this section no
+// longer auto-loads at all (it was confirmed the slowest part of the page,
+// see server.js's own Promise.all comment below), shown instead behind a
+// "Show Summary" button with a period picker, default 7 days.
+function startDateKeyForPeriod(todayKey, period) {
+  const [y, m, d] = todayKey.split('-').map(Number);
+  switch (period) {
+    case 'today':
+      return new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10);
+    case '7days':
+      return new Date(Date.UTC(y, m - 1, d - 7)).toISOString().slice(0, 10);
+    case '1month':
+      return new Date(Date.UTC(y, m - 2, d)).toISOString().slice(0, 10);
+    case '1year':
+      return new Date(Date.UTC(y - 1, m - 1, d)).toISOString().slice(0, 10);
+    default:
+      throw new Error(`Unknown period "${period}".`);
+  }
 }
 
-async function buildSecurityAlertsSummary(company) {
+async function buildSecurityAlertsSummary(company, period) {
   const saasCustomerId = await findSaasAlertsCustomerId(company.id);
   if (!saasCustomerId) return { monitored: false };
 
   const todayKey = todayAestKey();
-  const startKey = oneMonthAgoDateKey(todayKey);
+  const startKey = startDateKeyForPeriod(todayKey, period);
   const [sy, sm, sd] = startKey.split('-').map(Number);
   const [ey, em, ed] = todayKey.split('-').map(Number);
   const startISO = aestToUtcIso(sy, sm, sd);
@@ -359,11 +374,16 @@ router.get('/', async (req, res) => {
     const billingContact = contacts.find((c) => c.billingContact === true) || null;
     const classification = classificationLabels.get(company.classification) || null;
 
-    const [activeContracts, installedServices, recentTickets, securityAlerts, itGlueOrgUrl] = await Promise.all([
+    // Neither Installed Services (the vendor-check pill row) nor Security
+    // Alerts is in this Promise.all -- by request, the rest of the page
+    // shouldn't wait on either. Installed Services is fetched by the client
+    // right after this response, one vendor at a time (GET /service-check
+    // below). Security Alerts -- confirmed the single slowest section on
+    // this page, see GET /security-alerts's own comment -- no longer loads
+    // automatically at all; it's behind its own "Show Summary" button.
+    const [activeContracts, recentTickets, itGlueOrgUrl] = await Promise.all([
       buildActiveContracts(client, company, classification),
-      buildInstalledServices(company),
       buildRecentTickets(client, company),
-      buildSecurityAlertsSummary(company),
       // Powers the Client Name's own "Open in Autotask / Open in IT
       // Glue" choice, by request. Best-effort -- a lookup failure (or no
       // exact-name match in IT Glue) just means the name stays a plain
@@ -402,13 +422,124 @@ router.get('/', async (req, res) => {
       contactUdfs: CONTACT_UDF_NAMES.map((name) => ({ name, value: getCompanyUdf(company, name) })),
       nameMatchingUdfs: buildNameMatchingUdfs(company),
       activeContracts,
-      installedServices,
       recentTickets,
-      securityAlerts,
     });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+const SERVICE_CHECK_KEYS = new Set(['saasAlerts', 'saasProtection', 'inky', 'dattoEdr', 'autoElevate', 'huntress', 'rewst']);
+
+// One vendor's own "is this client using it" check, called independently by
+// client.js for each of the seven pills -- see this route's own comment
+// above the GET / handler's Promise.all, and checkInstalledService()'s own
+// comment in installed-services.js. `{ timedOut: true }` (a vendor that
+// didn't answer in time, or any other failure) is a normal 200 response, by
+// request ("deem the result as unknown and colour the pill grey") -- never
+// a 500, since one slow vendor shouldn't look like this page is broken.
+router.get('/service-check', async (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const service = req.query.service;
+  if (!companyId) return res.status(400).json({ error: 'Query param "companyId" is required.' });
+  if (!SERVICE_CHECK_KEYS.has(service)) {
+    return res.status(400).json({ error: `service must be one of: ${[...SERVICE_CHECK_KEYS].join(', ')}.` });
+  }
+  try {
+    const client = await getClient();
+    const companyRes = await client.companies.get(companyId);
+    if (!companyRes.data) return res.status(404).json({ error: 'Company not found.' });
+    res.json(await checkInstalledService(service, companyRes.data));
+  } catch (err) {
+    console.error(`client-summary: service check "${service}" failed:`, err.message);
+    res.json({ timedOut: true, error: err.message });
+  }
+});
+
+const SECURITY_ALERTS_PERIODS = new Set(['today', '7days', '1month', '1year']);
+
+// Confirmed the single slowest section on this page -- SaaS Alerts' own API
+// has a documented real case of taking 60-70+ seconds, and this section made
+// several FRESH, uncached calls to it on every single page load (unlike
+// Installed Services' own SaaS Alerts customer-list check, which is 5-min
+// cached). By request, this no longer auto-loads at all -- it's a "Show
+// Summary" button with a period picker (today/7 days/1 month/1 year,
+// default 7 days), and this is only ever called when that button is
+// clicked. A failure here is a plain error response, not a best-effort
+// fallback -- unlike the old auto-loading version, a failure can no longer
+// take the rest of the page down with it, so there's no need to hide it.
+router.get('/security-alerts', async (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const period = req.query.period || '7days';
+  if (!companyId) return res.status(400).json({ error: 'Query param "companyId" is required.' });
+  if (!SECURITY_ALERTS_PERIODS.has(period)) {
+    return res.status(400).json({ error: `period must be one of: ${[...SECURITY_ALERTS_PERIODS].join(', ')}.` });
+  }
+  try {
+    const client = await getClient();
+    const companyRes = await client.companies.get(companyId);
+    if (!companyRes.data) return res.status(404).json({ error: 'Company not found.' });
+    res.json(await buildSecurityAlertsSummary(companyRes.data, period));
+  } catch (err) {
+    console.error('client-summary: security alerts summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// This company's IT Glue domains, with whichever one (if any) is tagged
+// Primary -- by request (Dec 2026), reached by clicking "TPP" in this
+// page's own Client Name Matching table. The "Name:TPP" UDF's own VALUE
+// (a TPP Wholesale account-reference code, e.g. "YOU-1439") is unrelated
+// to this lookup -- it's keyed on the company's NAME instead, same as
+// this page's existing "Open in IT Glue" resolution above. "IT Glue's
+// Domain Tracker" (the feature this was originally asked for) is this
+// codebase's own name for IT Glue's native Domains feature -- there is
+// no Flexible Asset Type by that name (confirmed live, Dec 2026); Primary
+// status is tracked separately via a real "Primary Domain" Flexible
+// Asset, which getPrimaryDomainForOrganization() already reads.
+// A small, deliberately INCOMPLETE list of the two-label public suffixes
+// this MSP's own (Australian) clients actually use -- not a real Public
+// Suffix List implementation (no such library/dependency exists here,
+// and guessing at the full real list is worse than a short, honest,
+// documented one). Anything not on this list falls back to "last label
+// is the whole suffix" (e.g. "example.com" needs 2 labels to be apex),
+// which is correct for the large majority of real domains anyway. By
+// request (Dec 2026): "don't show subdomains" in the IT Glue domains
+// popup -- e.g. "mail.example.com.au" is hidden, "example.com.au" is kept.
+const TWO_LABEL_SUFFIXES = new Set([
+  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au', 'asn.au', 'id.au',
+  'co.uk', 'org.uk', 'me.uk', 'ltd.uk',
+  'co.nz', 'org.nz', 'net.nz',
+]);
+function isApexDomain(name) {
+  const labels = (name || '').toLowerCase().split('.').filter(Boolean);
+  if (labels.length <= 1) return true; // malformed/single-label -- nothing to compare, don't hide it
+  const lastTwo = labels.slice(-2).join('.');
+  const requiredLabels = TWO_LABEL_SUFFIXES.has(lastTwo) ? 3 : 2;
+  return labels.length <= requiredLabels;
+}
+
+router.get('/itglue-domains', async (req, res) => {
+  const companyId = Number(req.query.companyId);
+  if (!companyId) return res.status(400).json({ error: 'Query param "companyId" is required.' });
+  try {
+    const client = await getClient();
+    const companyRes = await client.companies.get(companyId);
+    if (!companyRes.data) return res.status(404).json({ error: 'Company not found.' });
+    const resolved = await resolveOrganization(companyRes.data.companyName);
+    if (resolved.status === 'not-found') return res.json({ status: 'not-found', domains: [] });
+    if (resolved.status === 'ambiguous') return res.json({ status: 'ambiguous', domains: [] });
+    const org = resolved.organization;
+    const [rawDomains, primary] = await Promise.all([getDomains(org.id), getPrimaryDomainForOrganization(org.id)]);
+    const domains = rawDomains.filter((d) => isApexDomain(d.name));
+    res.json({
+      status: 'ok',
+      domains: domains.map((d) => ({ id: d.id, name: d.name, isPrimary: primary ? String(primary.id) === String(d.id) : false })),
+    });
+  } catch (err) {
+    console.error('client-summary: IT Glue domains lookup failed:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.errors?.[0]?.detail || err.message });
   }
 });
 

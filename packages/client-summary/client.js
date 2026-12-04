@@ -152,12 +152,12 @@ export function mount(container) {
     resultsEl.innerHTML = '';
 
     resultsEl.appendChild(renderHeader(data));
-    resultsEl.appendChild(renderInstalledServiceBadges(data.installedServices, data.activeContracts));
-    const nameMatchingSection = renderClientNameMatching(data.nameMatchingUdfs);
+    resultsEl.appendChild(renderInstalledServiceBadges(data.companyId, data.activeContracts));
+    const nameMatchingSection = renderClientNameMatching(data.nameMatchingUdfs, data.companyId);
     if (nameMatchingSection) resultsEl.appendChild(nameMatchingSection);
     resultsEl.appendChild(renderActiveContracts(data.activeContracts));
     resultsEl.appendChild(renderRecentTickets(data.recentTickets));
-    resultsEl.appendChild(renderSecurityAlerts(data.securityAlerts));
+    resultsEl.appendChild(renderSecurityAlerts(data.companyId));
   }
 
   // --- Company details header --------------------------------------------
@@ -222,7 +222,7 @@ export function mount(container) {
   // "Name:TPP", "Name:Ingram Client" -- written via @dashboard/data-
   // matching's own "Update" button. By request, the whole section is
   // omitted entirely (not shown empty) when there's nothing to list.
-  function renderClientNameMatching(nameMatchingUdfs) {
+  function renderClientNameMatching(nameMatchingUdfs, companyId) {
     if (!nameMatchingUdfs || nameMatchingUdfs.length === 0) return null;
 
     const section = document.createElement('div');
@@ -234,12 +234,88 @@ export function mount(container) {
       <table>
         <thead><tr class="shaded-row"><th>UDF Name:</th><th>Value</th></tr></thead>
         <tbody>
-          ${nameMatchingUdfs.map((u) => `<tr><td>${escapeHtml(u.name.replace(/^name:\s*/i, ''))}</td><td>${escapeHtml(u.value)}</td></tr>`).join('')}
+          ${nameMatchingUdfs.map((u) => nameMatchingRowHtml(u)).join('')}
         </tbody>
       </table>
     `;
+    // "TPP" specifically (by request, Dec 2026) opens this company's IT
+    // Glue domains -- the UDF's own VALUE (a TPP account-reference code)
+    // plays no part in that lookup, see renderItGlueDomainsModal()'s own
+    // comment.
+    wrap.querySelectorAll('.client-summary-tpp-row').forEach((row) => {
+      row.addEventListener('click', () => openItGlueDomainsModal(companyId));
+    });
     section.appendChild(wrap);
     return section;
+  }
+
+  function nameMatchingRowHtml(u) {
+    const strippedName = u.name.replace(/^name:\s*/i, '');
+    const isTpp = strippedName.trim().toLowerCase() === 'tpp';
+    const rowAttrs = isTpp ? ' class="client-summary-tpp-row" title="Click to view this client\'s IT Glue domains"' : '';
+    return `<tr${rowAttrs}><td>${escapeHtml(strippedName)}</td><td>${escapeHtml(u.value)}</td></tr>`;
+  }
+
+  // Same .history-modal-* shell/overlay/dismiss convention as
+  // packages/packages-received/client.js's own openHistoryModal() (click
+  // outside, the close button, or Escape all dismiss it; no action on
+  // dismiss).
+  async function openItGlueDomainsModal(companyId) {
+    const overlay = document.createElement('div');
+    overlay.className = 'history-modal-overlay';
+    overlay.innerHTML = `
+      <div class="history-modal-panel">
+        <div class="history-modal-panel-header">
+          <span>IT Glue Domains</span>
+          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
+        </div>
+        <div class="history-modal-body"><p class="status">Loading...</p></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKeydown);
+    };
+    function onKeydown(e) {
+      if (e.key === 'Escape') close();
+    }
+    document.addEventListener('keydown', onKeydown);
+    overlay.querySelector('.history-modal-close').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
+
+    const body = overlay.querySelector('.history-modal-body');
+    try {
+      const res = await fetch(`/api/client-summary/itglue-domains?companyId=${companyId}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (data.status === 'not-found') {
+        body.innerHTML = '<p class="status">No matching organisation found in IT Glue.</p>';
+      } else if (data.status === 'ambiguous') {
+        body.innerHTML = '<p class="status error">More than one IT Glue organisation matches this client’s name -- can’t tell which one.</p>';
+      } else if (!data.domains || data.domains.length === 0) {
+        body.innerHTML = '<p class="status">No domains on file in IT Glue for this client.</p>';
+      } else {
+        body.innerHTML = `
+          <ul class="client-summary-domains-list">
+            ${data.domains
+              .map(
+                (d) =>
+                  `<li>${
+                    d.isPrimary
+                      ? '<span class="client-summary-domain-primary-tick" title="Primary domain">&#10003;</span>'
+                      : '<span class="client-summary-domain-primary-spacer"></span>'
+                  }${escapeHtml(d.name)}</li>`
+              )
+              .join('')}
+          </ul>
+        `;
+      }
+    } catch (err) {
+      body.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
+    }
   }
 
   // --- Active contracts ------------------------------------------------
@@ -302,7 +378,116 @@ export function mount(container) {
   // shown as a plain red "not installed" either way, same as every other
   // not-installed badge, since this page has no way to tell those two
   // apart.
-  function renderInstalledServiceBadges(services, activeContracts) {
+  // The 7 vendor checks, fetched independently (GET .../service-check) so
+  // the row fills in pill-by-pill as each vendor answers, rather than
+  // waiting on the slowest one -- by request, after a real case where SaaS
+  // Alerts alone could take 60-70+ seconds (see server.js's own comment on
+  // why this is no longer part of the main /api/client-summary response at
+  // all). Cached at module scope once a company's full row has loaded, same
+  // "remount restores instantly" convention lastData above already uses --
+  // without it, navigating away and back would re-query all 7 vendors again
+  // for no reason.
+  const SERVICE_CHECKS = [
+    { key: 'saasAlerts', label: 'SaaS Alerts' },
+    { key: 'saasProtection', label: 'SaaS Backups' },
+    { key: 'inky', label: 'Inky' },
+    { key: 'dattoEdr', label: 'Datto EDR' },
+    { key: 'autoElevate', label: 'AutoElevate' },
+    { key: 'huntress', label: 'Huntress' },
+    { key: 'rewst', label: 'Rewst' },
+  ];
+  let installedServicesCache = null; // { companyId, items: { [key]: item } }
+
+  // Shapes one vendor's own raw check result into the {label, installed,
+  // detail} shape pillElementForItem() below understands -- same per-key
+  // logic the old single combined response used, just one key at a time now.
+  function buildServiceItem(key, label, result) {
+    switch (key) {
+      case 'saasAlerts':
+        return { label, installed: result.installed };
+      case 'saasProtection':
+        return {
+          label,
+          installed: result.installed,
+          detail: result.installed
+            ? [result.billableSeatCount != null ? `${result.billableSeatCount} billable seats` : null, result.backupPercentage != null ? `${result.backupPercentage}% backed up` : null]
+                .filter(Boolean)
+                .join(', ')
+            : null,
+        };
+      case 'inky':
+        return result.status === 'not-configured'
+          ? { label, installed: null }
+          : { label, installed: result.installed, detail: result.inkyTeamLabel ? `Inky: ${result.inkyTeamLabel}` : null };
+      case 'dattoEdr':
+        return result.status === 'not-configured'
+          ? { label, installed: null }
+          : { label, installed: result.installed, detail: result.installed ? `${result.locationCount} location${result.locationCount === 1 ? '' : 's'}` : null };
+      case 'autoElevate':
+        return result.status === 'not-configured' ? { label, installed: null } : { label, installed: result.installed };
+      case 'huntress':
+        return result.status === 'not-configured'
+          ? { label, installed: null }
+          : result.status === 'ambiguous'
+            ? { label, installed: 'ambiguous', detail: `${result.candidateCount} matching Huntress organizations -- check manually` }
+            : { label, installed: result.installed, detail: result.agentsCount != null ? `${result.agentsCount} agent${result.agentsCount === 1 ? '' : 's'}` : null };
+      // Detail is just the matched Rewst customer's own name, not a real
+      // connected-integrations list -- that data isn't available from the
+      // one Rewst workflow this reuses (see server.js's own comment).
+      case 'rewst':
+        return result.status === 'not-configured' ? { label, installed: null } : { label, installed: result.installed, detail: result.rewstCompanyName ? `Rewst: ${result.rewstCompanyName}` : null };
+      default:
+        return { label, installed: null };
+    }
+  }
+
+  // "ambiguous" (orange/yellow -- multiple real matches, not a plain
+  // pass/fail) sits between --unknown (grey, vendor not configured at all,
+  // OR a check that timed out -- by request, a timeout is "unknown", never
+  // a red "not installed") and --yes/--no, by request ("show these as our
+  // Orangy-Yellow colour" -- see huntress.js's own findOrganizationMatch()).
+  function pillElementForItem(item) {
+    const cls =
+      item.installed === null
+        ? 'client-summary-service-badge--unknown'
+        : item.installed === 'ambiguous'
+          ? 'client-summary-service-badge--warn'
+          : item.installed
+            ? 'client-summary-service-badge--yes'
+            : 'client-summary-service-badge--no';
+    const title = item.installed === null ? item.detail || 'Not yet connected' : item.installed === 'ambiguous' ? item.detail : item.detail ? item.detail : item.installed ? 'Installed' : 'Not installed';
+    const span = document.createElement('span');
+    span.className = `client-summary-service-badge ${cls}`;
+    span.title = title;
+    span.textContent = item.label;
+    return span;
+  }
+
+  async function fetchServiceItem(companyId, key, label) {
+    try {
+      const res = await fetch(`/api/client-summary/service-check?companyId=${companyId}&service=${encodeURIComponent(key)}`);
+      const data = await res.json();
+      if (!res.ok || data.timedOut) return { label, installed: null, detail: "This check didn't complete in time -- try refreshing the page." };
+      return buildServiceItem(key, label, data.result);
+    } catch {
+      return { label, installed: null, detail: "This check didn't complete in time -- try refreshing the page." };
+    }
+  }
+
+  // --- Installed Services -- a row of green/red pill badges, by request,
+  // placed right under the company header rather than as its own table
+  // section further down. Detail (seats/agents/locations) is a native
+  // title= tooltip on hover -- plenty for a one-line fact, no reason for a
+  // custom hover widget. "installed" null (Datto EDR's/AutoElevate's/
+  // Huntress's own "not-configured" status) is its own grey/muted third
+  // state, same reasoning as the earlier table version had: SaaS
+  // Protection's/Datto EDR's/AutoElevate's/Huntress's own "installed: false"
+  // doesn't distinguish "genuinely not a client" from "name didn't match
+  // confidently" either (see server.js's own comments on each findX()) --
+  // shown as a plain red "not installed" either way, same as every other
+  // not-installed badge, since this page has no way to tell those two
+  // apart.
+  function renderInstalledServiceBadges(companyId, activeContracts) {
     // 2 "contract pills", by request -- which active contract (if any)
     // is this client's billing default, and which (if any) is its "Tech
     // Cover Elite*" OR "Tech Cover Essentials*" contract (same wildcard-
@@ -338,74 +523,36 @@ export function mount(container) {
 
     const contractPillsHtml = defaultContractPill + techCoverPill;
 
-    const items = [
-      { label: 'SaaS Alerts', installed: services.saasAlerts.installed },
-      {
-        label: 'SaaS Backups',
-        installed: services.saasProtection.installed,
-        detail: services.saasProtection.installed
-          ? [
-              services.saasProtection.billableSeatCount != null ? `${services.saasProtection.billableSeatCount} billable seats` : null,
-              services.saasProtection.backupPercentage != null ? `${services.saasProtection.backupPercentage}% backed up` : null,
-            ]
-              .filter(Boolean)
-              .join(', ')
-          : null,
-      },
-      services.inky.status === 'not-configured'
-        ? { label: 'Inky', installed: null }
-        : { label: 'Inky', installed: services.inky.installed, detail: services.inky.inkyTeamLabel ? `Inky: ${services.inky.inkyTeamLabel}` : null },
-      services.dattoEdr.status === 'not-configured'
-        ? { label: 'Datto EDR', installed: null }
-        : {
-            label: 'Datto EDR',
-            installed: services.dattoEdr.installed,
-            detail: services.dattoEdr.installed ? `${services.dattoEdr.locationCount} location${services.dattoEdr.locationCount === 1 ? '' : 's'}` : null,
-          },
-      services.autoElevate.status === 'not-configured' ? { label: 'AutoElevate', installed: null } : { label: 'AutoElevate', installed: services.autoElevate.installed },
-      services.huntress.status === 'not-configured'
-        ? { label: 'Huntress', installed: null }
-        : services.huntress.status === 'ambiguous'
-          ? {
-              label: 'Huntress',
-              installed: 'ambiguous',
-              detail: `${services.huntress.candidateCount} matching Huntress organizations -- check manually`,
-            }
-          : {
-              label: 'Huntress',
-              installed: services.huntress.installed,
-              detail: services.huntress.agentsCount != null ? `${services.huntress.agentsCount} agent${services.huntress.agentsCount === 1 ? '' : 's'}` : null,
-            },
-      // Detail is just the matched Rewst customer's own name, not a real
-      // connected-integrations list -- that data isn't available from the
-      // one Rewst workflow this reuses (see server.js's own comment).
-      services.rewst.status === 'not-configured'
-        ? { label: 'Rewst', installed: null }
-        : { label: 'Rewst', installed: services.rewst.installed, detail: services.rewst.rewstCompanyName ? `Rewst: ${services.rewst.rewstCompanyName}` : null },
-    ];
-
-    // "ambiguous" (orange/yellow -- multiple real matches, not a plain
-    // pass/fail) sits between --unknown (grey, vendor not configured at
-    // all) and --yes/--no, by request ("show these as our Orangy-Yellow
-    // colour" -- see huntress.js's own findOrganizationMatch()).
     const wrap = document.createElement('div');
     wrap.className = 'client-summary-service-badges';
-    wrap.innerHTML =
-      contractPillsHtml +
-      items
-        .map((i) => {
-          const cls =
-            i.installed === null
-              ? 'client-summary-service-badge--unknown'
-              : i.installed === 'ambiguous'
-                ? 'client-summary-service-badge--warn'
-                : i.installed
-                  ? 'client-summary-service-badge--yes'
-                  : 'client-summary-service-badge--no';
-          const title = i.installed === null ? 'Not yet connected' : i.installed === 'ambiguous' ? i.detail : i.detail ? i.detail : i.installed ? 'Installed' : 'Not installed';
-          return `<span class="client-summary-service-badge ${cls}" title="${escapeHtml(title)}">${escapeHtml(i.label)}</span>`;
-        })
-        .join('');
+    wrap.innerHTML = contractPillsHtml;
+
+    if (installedServicesCache && installedServicesCache.companyId === companyId) {
+      // Already fetched everything for this company this session (e.g. a
+      // remount after navigating away and back) -- show instantly, no
+      // "Loading..." message, no re-querying every vendor again.
+      SERVICE_CHECKS.forEach(({ key }) => wrap.appendChild(pillElementForItem(installedServicesCache.items[key])));
+    } else {
+      installedServicesCache = null;
+      const items = {};
+      const loadingEl = document.createElement('span');
+      loadingEl.className = 'status loading client-summary-service-checks-loading';
+      loadingEl.textContent = 'Loading Service checks...';
+      wrap.appendChild(loadingEl);
+
+      let remaining = SERVICE_CHECKS.length;
+      SERVICE_CHECKS.forEach(({ key, label }) => {
+        fetchServiceItem(companyId, key, label).then((item) => {
+          items[key] = item;
+          wrap.insertBefore(pillElementForItem(item), loadingEl);
+          remaining -= 1;
+          if (remaining === 0) {
+            loadingEl.remove();
+            installedServicesCache = { companyId, items };
+          }
+        });
+      });
+    }
 
     if (!activeContracts.bothTechCoverTiersActive) return wrap;
 
@@ -474,22 +621,71 @@ export function mount(container) {
     return `${primary}${secondary}`;
   }
 
-  // --- Security Alerts (1 month) ------------------------------------------
-  function renderSecurityAlerts(alerts) {
-    const section = document.createElement('div');
-    section.innerHTML = `<h2 class="client-summary-section-heading">Security Alerts <span class="inline-subtext">-- last 1 month</span></h2>`;
+  // --- Security Alerts -------------------------------------------------
+  // Confirmed the single slowest section on this page (SaaS Alerts' own API
+  // has a documented real case of 60-70+ second responses, and this section
+  // made several fresh, uncached calls to it on every page load) -- by
+  // request, no longer auto-loads at all. Just the heading + a period
+  // picker + "Show Summary" button; GET .../security-alerts is only ever
+  // called when that button is clicked.
+  const SECURITY_ALERTS_PERIODS = [
+    { value: 'today', label: 'Today' },
+    { value: '7days', label: 'Last 7 Days' },
+    { value: '1month', label: 'Last Month' },
+    { value: '1year', label: 'Last Year' },
+  ];
 
+  function renderSecurityAlerts(companyId) {
+    const section = document.createElement('div');
+    section.innerHTML = `
+      <h2 class="client-summary-section-heading">Security Alerts</h2>
+      <div class="client-summary-security-alerts-controls">
+        <select class="client-summary-security-alerts-period">
+          ${SECURITY_ALERTS_PERIODS.map((p) => `<option value="${p.value}"${p.value === '7days' ? ' selected' : ''}>${p.label}</option>`).join('')}
+        </select>
+        <button type="button" class="button-link button-link--small refresh-button--emphasis client-summary-security-alerts-button">Show Summary</button>
+      </div>
+      <div class="client-summary-security-alerts-result"></div>
+    `;
+
+    const periodSelect = section.querySelector('.client-summary-security-alerts-period');
+    const button = section.querySelector('.client-summary-security-alerts-button');
+    const resultEl = section.querySelector('.client-summary-security-alerts-result');
+
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      periodSelect.disabled = true;
+      resultEl.innerHTML = '<p class="status loading">Loading Security Alerts summary...</p>';
+      try {
+        const res = await fetch(`/api/client-summary/security-alerts?companyId=${companyId}&period=${encodeURIComponent(periodSelect.value)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        resultEl.innerHTML = '';
+        resultEl.appendChild(renderSecurityAlertsResult(data));
+      } catch (err) {
+        resultEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
+      } finally {
+        button.disabled = false;
+        periodSelect.disabled = false;
+      }
+    });
+
+    return section;
+  }
+
+  function renderSecurityAlertsResult(alerts) {
     if (!alerts.monitored) {
-      section.insertAdjacentHTML('beforeend', '<p class="status">This client isn\'t mapped to a SaaS Alerts customer.</p>');
-      return section;
+      const p = document.createElement('p');
+      p.className = 'status';
+      p.textContent = "This client isn't mapped to a SaaS Alerts customer.";
+      return p;
     }
 
     const wrap = document.createElement('div');
     wrap.className = 'resource-group';
     if (alerts.totalCount === 0) {
       wrap.innerHTML = `<p class="status" style="margin: 0.75rem;">No medium/critical alerts from ${formatDate(alerts.periodStart)} to ${formatDate(alerts.periodEnd)}.</p>`;
-      section.appendChild(wrap);
-      return section;
+      return wrap;
     }
 
     wrap.innerHTML = `
@@ -503,8 +699,7 @@ export function mount(container) {
         </tbody>
       </table>
     `;
-    section.appendChild(wrap);
-    return section;
+    return wrap;
   }
 
   // A load still in flight wins over a stale finished result -- see

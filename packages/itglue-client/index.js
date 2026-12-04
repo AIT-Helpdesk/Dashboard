@@ -213,6 +213,38 @@ async function fetchAllDomainsGroupedByOrg() {
   return rows;
 }
 
+// Resolves ONE organisation by name, returning the FULL organisation
+// object (with its real numeric id) -- same "filter[name] does a
+// partial/contains match, fall back to an exact case-insensitive match
+// among the hits, never guess past an ambiguous one" convention as
+// resolveOrganizationUrlByName() above, which @dashboard/live-reports'
+// own email-domain-protection.js independently arrived at too (its own
+// resolveOrganization(), not shared from here until now). Promoted here
+// for @dashboard/client-summary's own "TPP -> IT Glue domains" lookup
+// (Dec 2026), which needs the real id for a follow-up per-organisation
+// call (listing its domains) that a URL alone can't support.
+async function resolveOrganization(name) {
+  const res = await get('/organizations', { 'filter[name]': name, 'page[size]': 10 });
+  const matches = res.data || [];
+  if (matches.length === 0) return { status: 'not-found' };
+  if (matches.length === 1) return { status: 'ok', organization: matches[0] };
+  const exact = matches.find((o) => (o.attributes.name || '').toLowerCase() === name.toLowerCase());
+  if (exact) return { status: 'ok', organization: exact };
+  return { status: 'ambiguous', matches };
+}
+
+// This one organisation's own domains, from IT Glue's NATIVE Domains
+// feature -- what this codebase's own comments colloquially call its
+// "Domain Tracker" (there is no Flexible Asset Type by that name;
+// confirmed live, Dec 2026, against the real account's full Flexible
+// Asset Type list). Same call shape as email-domain-protection.js's own
+// getDomains(), promoted here for the same reason resolveOrganization()
+// above was.
+async function getDomains(organizationId) {
+  const res = await get(`/organizations/${organizationId}/relationships/domains`, { 'page[size]': 200 });
+  return (res.data || []).map((d) => ({ id: d.id, name: d.attributes.name, notes: d.attributes.notes || '' }));
+}
+
 module.exports = {
   get,
   patch,
@@ -223,6 +255,8 @@ module.exports = {
   getAllPrimaryDomainsByOrganizationId,
   setPrimaryDomain,
   resolveOrganizationUrlByName,
+  resolveOrganization,
+  getDomains,
   normalizeDomainName,
   fetchAllDomainsGroupedByOrg,
 };

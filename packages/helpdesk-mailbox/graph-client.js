@@ -1,0 +1,241 @@
+const axios = require('axios');
+
+// App-only Microsoft Graph access to ONE shared mailbox (the Helpdesk
+// mailbox) -- same token-cache shape as packages/invoice-intake/
+// graph-mailbox-client.js's own getToken() (60s refresh-ahead), but a
+// SEPARATE Entra app registration/credentials from every other
+// integration here. Mail.ReadWrite, application permission, admin-
+// consented, and scoped to exactly this one mailbox via an Exchange
+// Online Application Access Policy -- see README.md "Setup". ReadWrite
+// (not just Read) was granted ahead of need, for the planned move-to-
+// folder function (see README.md "Future phase") -- but this file still
+// exports no write function at all yet, so nothing in this package
+// actually uses that half of the grant today.
+//
+// Why app-only instead of the dashboard's own sign-in app's delegated
+// Graph token (the way Voice Scheduler reads/writes calendars):
+// considered and reverted, Dec 2026 (see packages/shell/auth.js's own
+// comment on this). A delegated Mail.Read permission can't be scoped to
+// one mailbox -- it grants a token that can read whatever mailbox the
+// SIGNED-IN person personally has Exchange permission on, which widens
+// every technician's sign-in into "can read any mailbox they have access
+// to" rather than "can read the Helpdesk mailbox." App-only + an Exchange
+// Application Access Policy is the only mechanism that hard-scopes this
+// to exactly one mailbox, independent of any individual's own Exchange
+// permissions.
+const {
+  AZURE_HELPDESK_MAILBOX_CLIENTID: CLIENT_ID,
+  AZURE_HELPDESK_MAILBOX_VALUE: CLIENT_SECRET,
+  AZURE_HELPDESK_MAILBOX_TENANT: TENANT_ID,
+  HELPDESK_MAILBOX: MAILBOX,
+} = process.env;
+
+function helpdeskMailboxConfigured() {
+  return !!(CLIENT_ID && CLIENT_SECRET && TENANT_ID && MAILBOX);
+}
+
+let tokenCache = null; // { token, expiresAt }
+async function getToken() {
+  if (tokenCache && Date.now() < tokenCache.expiresAt) return tokenCache.token;
+  const res = await axios.post(
+    `https://login.microsoftonline.com/${TENANT_ID}/oauth2/v2.0/token`,
+    new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+      scope: 'https://graph.microsoft.com/.default',
+    }).toString(),
+    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+  );
+  tokenCache = { token: res.data.access_token, expiresAt: Date.now() + (res.data.expires_in - 60) * 1000 };
+  return tokenCache.token;
+}
+
+// MAILBOX is a closed-over module constant read from process.env ONCE at
+// require time -- every function below builds its URL from it directly.
+// Nothing in this file (or server.js, which never imports/reads it any
+// other way) takes a mailbox address as a parameter or from a request, so
+// there is no code path anywhere in this package that can ask Graph for a
+// different mailbox, by construction -- the same "never accept the
+// resource from the caller" discipline packages/voice-scheduler/server.js's
+// own create-event route already follows for whose calendar gets written.
+// This is a second, independent backstop to the Exchange Application
+// Access Policy above, not a replacement for it: that policy is what
+// stops the credential itself from reaching any OTHER mailbox even if
+// this code were compromised or rewritten; this is what stops this
+// package's own code from ever being asked to.
+function baseUrl() {
+  return `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(MAILBOX)}`;
+}
+
+// EVERY Inbox item, newest first (by request, Dec 2026: "Show all
+// emails, not just 100") -- pages through @odata.nextLink until
+// exhausted, same unbounded-loop shape packages/invoice-intake/
+// graph-mailbox-client.js's own listQualifyingMessages() already uses
+// for this same mailbox's Inbox. $top=50 per page keeps each response a
+// reasonable size; there's no cap on how many pages it follows. $expand
+// inlines each message's attachment names in the same call so the
+// dashboard's Attached column needs no second round-trip per message --
+// worth knowing if this mailbox's Inbox ever grows very large, since
+// that means every message's attachment list is fetched on every load,
+// not just the first page's.
+async function listInboxMessages() {
+  const token = await getToken();
+  let url =
+    `${baseUrl()}/mailFolders/inbox/messages` +
+    `?$top=50&$orderby=receivedDateTime desc` +
+    `&$select=id,importance,receivedDateTime,from,subject,hasAttachments,categories,flag` +
+    `&$expand=attachments($select=name,size,isInline)`;
+  const all = [];
+  while (url) {
+    const res = await axios.get(url, { headers: { Authorization: `Bearer ${token}` } });
+    all.push(...res.data.value);
+    url = res.data['@odata.nextLink'] || null;
+  }
+  return all;
+}
+
+// The mailbox's REAL master category list -- {id, displayName, color}
+// per category, `color` one of Graph's 25 fixed "presetN" slots (or
+// "none"). Needs MailboxSettings.Read (application) on top of
+// Mail.ReadWrite -- NOT yet granted on this app registration as of Dec
+// 2026 (added later, same app, same Exchange Application Access Policy,
+// no new admin consent round-trip beyond the one extra permission).
+// server.js's own getCategoryColours() calls this and falls back to the
+// HELPDESK_CATEGORY_COLOURS env var (the earlier screenshot-transcribed
+// guess) whenever this 403s or errors, so nothing breaks before that
+// permission is added.
+async function getMasterCategories() {
+  const token = await getToken();
+  const res = await axios.get(`${baseUrl()}/outlook/masterCategories`, { headers: { Authorization: `Bearer ${token}` } });
+  return res.data.value; // [{ id, displayName, color }]
+}
+
+// Hex approximation per Graph preset slot -- Microsoft documents the NAME
+// each preset maps to (Office.js's CategoryColor enum: preset0=Red,
+// preset1=Orange, ... preset24=DarkCranberry -- confirmed live, Dec 2026,
+// https://learn.microsoft.com/en-us/javascript/api/outlook/office.mailboxenums.categorycolor)
+// but explicitly does NOT publish a fixed hex per name -- the docs say
+// the rendered colour varies by Outlook client. So the NAME is
+// authoritative (this is what fixes the earlier screenshot-guessing
+// problem: which category has which colour SLOT is now real data, not a
+// guess), but each hex below is still a reasonable approximation of that
+// named colour, not an official value.
+const PRESET_COLOR_HEX = {
+  preset0: '#e81123', // Red
+  preset1: '#f7630c', // Orange
+  preset2: '#986f0b', // Brown
+  preset3: '#fff100', // Yellow
+  preset4: '#107c10', // Green
+  preset5: '#00b7c3', // Teal
+  preset6: '#7a7a3a', // Olive
+  preset7: '#0078d7', // Blue
+  preset8: '#b4009e', // Purple
+  preset9: '#c30052', // Cranberry
+  preset10: '#647687', // Steel
+  preset11: '#4c5b68', // Dark Steel
+  preset12: '#7a7574', // Gray
+  preset13: '#5d5a58', // Dark Gray
+  preset14: '#1d1d1d', // Black
+  preset15: '#a80000', // Dark Red
+  preset16: '#da3b01', // Dark Orange
+  preset17: '#4d3a00', // Dark Brown
+  preset18: '#9b8200', // Dark Yellow
+  preset19: '#004b1c', // Dark Green
+  preset20: '#005b70', // Dark Teal
+  preset21: '#4a5100', // Dark Olive
+  preset22: '#002050', // Dark Blue
+  preset23: '#32145a', // Dark Purple
+  preset24: '#6e0632', // Dark Cranberry
+};
+
+// The "strict guidelines" themselves (by request, Dec 2026): a FIXED
+// catalog of move destinations, configured by an admin via one env var
+// (HELPDESK_MOVE_TO_FOLDERS), never a freeform folder name typed
+// anywhere client-side or server-side at request time. server.js's own
+// POST /messages/:id/move only ever accepts a `key` from this exact
+// list, so there is no code path that can move a message anywhere this
+// list doesn't name.
+//
+// Format: semicolon-separated real folder DISPLAY names, each resolved
+// directly under Inbox -- e.g. "Actioned; No Action; Checked OK;
+// --Invoices" (confirmed, Dec 2026: a literal "--" prefix some real
+// folder names here actually have, e.g. to sort them to one end of the
+// folder list in Outlook -- NOT a path separator or any other marker).
+// `key` is a slug derived from the label (lowercased, non-alphanumeric
+// runs collapsed to one "-"), used only inside this app's own URLs/DOM,
+// never shown to anyone -- the label is what's actually displayed.
+function slugifyFolderName(name) {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'folder'
+  );
+}
+function parseAllowedDestinations(raw) {
+  return (raw || '')
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((label) => ({ key: slugifyFolderName(label), label, path: [label] }));
+}
+const ALLOWED_DESTINATIONS = parseAllowedDestinations(process.env.HELPDESK_MOVE_TO_FOLDERS);
+
+// Resolved by folder PATH under Inbox (Graph's well-known "inbox" id as
+// the root -- same "real folders live under Inbox, not as mailbox-root
+// siblings" convention packages/invoice-intake/graph-mailbox-client.js's
+// own ensureMailFolderPath() already established for this tenant),
+// cached briefly per key. Deliberately does NOT create a missing folder
+// the way that invoice-intake helper does for its own unattended job --
+// this is a human clicking a button on a specific, named destination, so
+// a folder that doesn't exist is a real misconfiguration that should
+// surface as an error, never a silently-created surprise folder.
+const FOLDER_ID_CACHE_TTL_MS = 10 * 60 * 1000;
+let folderIdCache = new Map(); // key -> { id, expiresAt }
+async function resolveDestinationFolderId(key) {
+  const dest = ALLOWED_DESTINATIONS.find((d) => d.key === key);
+  if (!dest) throw new Error(`Unknown destination folder key "${key}".`);
+  const cached = folderIdCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) return cached.id;
+
+  const token = await getToken();
+  let parentId = 'inbox';
+  for (const segment of dest.path) {
+    const res = await axios.get(
+      `${baseUrl()}/mailFolders/${parentId}/childFolders` +
+        `?$filter=${encodeURIComponent(`displayName eq '${segment.replace(/'/g, "''")}'`)}&$select=id,displayName`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const match = res.data.value?.[0];
+    if (!match) {
+      throw new Error(
+        `Folder "${dest.path.join('/')}" (under Inbox) was not found in ${MAILBOX}. Check it exists and is spelled exactly right, or fix ALLOWED_DESTINATIONS in graph-client.js.`
+      );
+    }
+    parentId = match.id;
+  }
+  folderIdCache.set(key, { id: parentId, expiresAt: Date.now() + FOLDER_ID_CACHE_TTL_MS });
+  return parentId;
+}
+
+async function moveMessageToFolder(messageId, destinationKey) {
+  const folderId = await resolveDestinationFolderId(destinationKey);
+  const token = await getToken();
+  const res = await axios.post(
+    `${baseUrl()}/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: folderId },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data;
+}
+
+module.exports = {
+  helpdeskMailboxConfigured,
+  listInboxMessages,
+  moveMessageToFolder,
+  getMasterCategories,
+  PRESET_COLOR_HEX,
+  ALLOWED_DESTINATIONS,
+  MAILBOX,
+};

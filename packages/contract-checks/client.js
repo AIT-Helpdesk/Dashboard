@@ -286,7 +286,7 @@ export function mount(container) {
     syncButton.disabled = true;
     refreshButton.disabled = true;
     statusEl.hidden = false;
-    statusEl.className = 'status';
+    statusEl.className = 'status loading';
     statusEl.textContent = 'Checking Ingram Micro for new or changed orders, and for new terminations -- this can take a little while...';
     try {
       const result = await fetchJson('/api/contract-checks/sync', 'POST');
@@ -2095,7 +2095,7 @@ export function mount(container) {
     syncBtn.addEventListener('click', async () => {
       syncBtn.disabled = true;
       modalStatusEl.hidden = false;
-      modalStatusEl.className = 'status';
+      modalStatusEl.className = 'status loading';
       modalStatusEl.textContent = 'Checking Ingram Micro for new or changed orders, and for new terminations -- this can take a little while...';
       listEl.hidden = true;
       actionsEl.hidden = true;
