@@ -24,15 +24,46 @@ const {
   deleteTemplate,
 } = require('./db.js');
 
-// Access4's SASBOSS SMS Gateway API -- see README.md. Gated by source-IP
-// whitelisting on Access4's side only (no API key/token/Basic Auth at
-// all); kept exactly as the page's original build proved it out.
+// Access4's SASBOSS SMS Gateway API -- see README.md. IP-whitelisted on
+// Access4's side, AND (confirmed by Access4 support 2026-12-04, correcting
+// this package's original "no auth at all" assumption) every request also
+// needs X-Token/X-API-User headers, where the token comes from a separate,
+// short-lived token endpoint -- not a static credential sent on the send
+// call itself.
 const BASE_URL = process.env.ACCESS4_SMS_BASE_URL || 'https://api.sasboss.com.au:10000';
 const SERVICE_ID = process.env.ACCESS4_SMS_SERVICE_ID;
 const DID_NUMBER_ID = process.env.ACCESS4_SMS_DID_NUMBER_ID;
+const API_USER = process.env.ACCESS4_SMS_API_USER;
+const API_PASS = process.env.ACCESS4_SMS_API_PASS;
+const TOKEN_URL = process.env.ACCESS4_SMS_TOKEN_URL || 'https://api.sasboss.com.au/token/';
 
 function hasAccess4Credentials() {
-  return !!(SERVICE_ID && DID_NUMBER_ID);
+  return !!(SERVICE_ID && DID_NUMBER_ID && API_USER && API_PASS);
+}
+
+// Access4 states the token expires 3 hours after issue. Cached in memory
+// (never persisted -- a server restart just means the next send fetches a
+// fresh one) and refreshed a few minutes early so a send never races an
+// about-to-expire token.
+let cachedToken = null;
+let cachedTokenExpiresAt = 0;
+const TOKEN_LIFETIME_MS = 3 * 60 * 60 * 1000;
+const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+async function getAccess4Token() {
+  if (cachedToken && Date.now() < cachedTokenExpiresAt) return cachedToken;
+  const res = await axios.get(TOKEN_URL, { params: { apiUser: API_USER, apiPass: API_PASS }, timeout: 15000 });
+  // Access4 support's reply didn't say which JSON field the token comes
+  // back under -- this checks the names their own wording used, but the
+  // raw response is logged either way so a real send can confirm (or
+  // correct) which key actually holds it, rather than guessing silently.
+  const data = res.data;
+  const token = (data && typeof data === 'object' && (data.token || data.Token || data['X-Token'])) || (typeof data === 'string' ? data.trim() : null);
+  console.log('[access4-sms] token endpoint raw response:', JSON.stringify(data));
+  if (!token) throw new Error('Access4 token endpoint returned no recognizable token field -- check the raw response just logged on the server.');
+  cachedToken = token;
+  cachedTokenExpiresAt = Date.now() + TOKEN_LIFETIME_MS - TOKEN_REFRESH_MARGIN_MS;
+  return cachedToken;
 }
 
 function actorFrom(req) {
@@ -267,7 +298,7 @@ router.post('/conversations/:id/send', async (req, res) => {
   const actor = actorFrom(req);
 
   if (!hasAccess4Credentials()) {
-    recordOutboundMessage(id, { body, status: 'failed', error: 'Access4 SMS is not configured (ACCESS4_SMS_SERVICE_ID/ACCESS4_SMS_DID_NUMBER_ID).', ticketNumber, actor });
+    recordOutboundMessage(id, { body, status: 'failed', error: 'Access4 SMS is not configured (ACCESS4_SMS_SERVICE_ID/ACCESS4_SMS_DID_NUMBER_ID/ACCESS4_SMS_API_USER/ACCESS4_SMS_API_PASS).', ticketNumber, actor });
     return res.status(201).json({ ok: false, messages: listMessages(id).map(toApiMessage) });
   }
 
@@ -296,8 +327,10 @@ router.post('/conversations/:id/send', async (req, res) => {
   };
 
   try {
+    const token = await getAccess4Token();
     const apiRes = await axios.post(`${BASE_URL}/provisioning/serviceaccount/${SERVICE_ID}/smsgateway/sms`, payload, {
       params: { action: 'sendSms' },
+      headers: { 'X-Token': token, 'X-API-User': API_USER },
       timeout: 15000,
     });
     const data = apiRes.data || {};
@@ -309,7 +342,11 @@ router.post('/conversations/:id/send', async (req, res) => {
     // not just the one-line summary stored against the message.
     if (!ok) console.error(`Access4 SMS send failed (HTTP ${apiRes.status}, conversation #${id}):`, JSON.stringify(data));
     recordOutboundMessage(id, { body, status: ok ? 'sent' : 'failed', access4SmsId: data.smsId, error: ok ? null : data.message, ticketNumber, actor });
-    res.status(201).json({ ok, smsId: data.smsId, messages: listMessages(id).map(toApiMessage) });
+    // data.message is also surfaced here (previously only saved onto the
+    // message row, never in this response) so the compose box's own
+    // status line shows Access4's real reason immediately, not just the
+    // generic "did not confirm delivery" fallback.
+    res.status(201).json({ ok, error: ok ? null : data.message, smsId: data.smsId, messages: listMessages(id).map(toApiMessage) });
   } catch (err) {
     const apiError = err.response?.data;
     const errorMessage = apiError?.message || err.message;

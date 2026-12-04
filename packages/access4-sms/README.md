@@ -104,22 +104,38 @@ needed. Two things to resolve first:
 
 ## Setup
 
-1. **IP whitelisting.** The Access4 API has no API key/token/Basic Auth at
-   all -- it's gated purely by source IP. Ask your Access4 representative
-   to whitelist wherever this dashboard server's outbound requests
-   actually come from.
-2. **Service and number ids** in `.env`:
+1. **IP whitelisting.** Ask your Access4 representative to whitelist
+   wherever this dashboard server's outbound requests actually come from.
+   (Earlier versions of this doc said IP whitelisting was the *only* gate
+   Access4 applies -- Access4 support corrected that on 2026-12-04: see
+   below.)
+2. **Auth.** Every real API call also needs `X-Token`/`X-API-User`
+   headers. `X-API-User` is just the API user below; `X-Token` comes from
+   a separate token endpoint (`GET https://api.sasboss.com.au/token/
+   ?apiUser=...&apiPass=...`) that Access4 says expires 3 hours after
+   issue -- `server.js`'s `getAccess4Token()` fetches and caches it,
+   refreshing a few minutes early so a send never races an expiring token.
+
+   **Unverified:** Access4 support didn't say which JSON field the token
+   comes back under. `getAccess4Token()` checks a few likely names and
+   logs the full raw response either way -- check the server log against
+   a real send once credentials are in place, and correct the field name
+   in `getAccess4Token()` if the one it picked turns out wrong.
+3. **Service/number ids and API credentials** in `.env`:
 
    ```
    ACCESS4_SMS_SERVICE_ID=your_service_id
    ACCESS4_SMS_DID_NUMBER_ID=your_did_number_id
+   ACCESS4_SMS_API_USER=your_api_user
+   ACCESS4_SMS_API_PASS=your_api_pass
    ```
 
-   `ACCESS4_SMS_BASE_URL` is optional, defaults to
-   `https://api.sasboss.com.au:10000`. `ACCESS4_SMS_DID_NUMBER_ID` was a
-   first guess at first build (the account's own sending number) -- if a
-   real send fails, Access4's own error message (shown on the message
-   bubble in the thread) is the first thing to check.
+   `ACCESS4_SMS_BASE_URL` (default `https://api.sasboss.com.au:10000`) and
+   `ACCESS4_SMS_TOKEN_URL` (default `https://api.sasboss.com.au/token/`)
+   are both optional overrides. `ACCESS4_SMS_DID_NUMBER_ID` was a first
+   guess at first build (the account's own sending number) -- if a real
+   send fails, Access4's own error message (shown on the message bubble in
+   the thread) is the first thing to check.
 
 ## Explicitly out of scope for now
 
