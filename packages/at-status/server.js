@@ -91,8 +91,23 @@ function parseFieldValueList(raw) {
   }
   return out;
 }
-function presetEnvKey(name) {
-  return 'HELPDESK_TICKET_PRESET_' + name.toUpperCase().replace(/[^A-Z0-9]/g, '');
+function presetEnvKey(prefix, name) {
+  return prefix + name.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+// Resolves one preset system (either Create Ticket's own HELPDESK_TICKET_
+// PRESET_* or Add to Existing's own, separate HELPDESK_TICKET_APPEND_
+// PRESET_* -- by request, Dec 2026: "needs to do the Create ticket items
+// and the Append ticket items") to a list of rows, via the caller's own
+// buildRow(name, envKey, fields) for whichever fields that system uses.
+function resolvePresetList(namesVar, prefix, buildRow) {
+  const names = parseSemicolonList(process.env[namesVar]);
+  return names.map((name) => {
+    const envKey = presetEnvKey(prefix, name);
+    const raw = process.env[envKey];
+    if (raw === undefined) return { name, envKey, missing: true };
+    return buildRow(name, envKey, parseFieldValueList(raw));
+  });
 }
 
 router.get('/ticket-presets', async (req, res) => {
@@ -111,26 +126,27 @@ router.get('/ticket-presets', async (req, res) => {
       return `${match ? match.label : 'Unknown'} (${value})`;
     };
 
-    const names = parseSemicolonList(process.env.HELPDESK_TICKET_PRESET_NAMES);
-    const presets = names.map((name) => {
-      const envKey = presetEnvKey(name);
-      const raw = process.env[envKey];
-      if (raw === undefined) {
-        return { name, envKey, missing: true };
-      }
-      const fields = parseFieldValueList(raw);
-      return {
-        name,
-        envKey,
-        priority: labelFor(priorities, fields.priority),
-        status: labelFor(statuses, fields.status),
-        queue: labelFor(queues, fields.queue),
-        source: labelFor(sources, fields.source),
-        category: labelFor(categories, fields.category),
-        dueDate: fields.dueDate || null,
-      };
-    });
-    res.json({ presets });
+    const presets = resolvePresetList('HELPDESK_TICKET_PRESET_NAMES', 'HELPDESK_TICKET_PRESET_', (name, envKey, fields) => ({
+      name,
+      envKey,
+      priority: labelFor(priorities, fields.priority),
+      status: labelFor(statuses, fields.status),
+      queue: labelFor(queues, fields.queue),
+      source: labelFor(sources, fields.source),
+      category: labelFor(categories, fields.category),
+      dueDate: fields.dueDate || null,
+    }));
+    // Append Ticket presets only ever set priority/status/dueDate (by
+    // design -- an existing ticket's own queue/source/category aren't
+    // touched by this preset system), so no queue/source/category here.
+    const appendPresets = resolvePresetList('HELPDESK_TICKET_APPEND_PRESET_NAMES', 'HELPDESK_TICKET_APPEND_PRESET_', (name, envKey, fields) => ({
+      name,
+      envKey,
+      priority: labelFor(priorities, fields.priority),
+      status: labelFor(statuses, fields.status),
+      dueDate: fields.dueDate || null,
+    }));
+    res.json({ presets, appendPresets });
   } catch (err) {
     console.error('AT Status: failed to load ticket presets:', err.message);
     res.status(500).json({ error: err.message });

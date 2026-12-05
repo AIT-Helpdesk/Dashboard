@@ -686,6 +686,30 @@ router.get('/assignable-resources', async (req, res) => {
   }
 });
 
+// Operator audit note (by request, Dec 2026 -- "the person operating the
+// dashboard ... needs to be recorded in a note on the ticket. The note
+// should contain everything that was chosen and set ... Which button was
+// pressed, which preset was used, which fields were updated"). Not
+// cached -- a one-off lookup per ticket action, same reasoning as
+// getResourceName() above not being worth bulk-fetching for.
+async function getCompanyName(client, companyId) {
+  if (!companyId) return null;
+  const res = await client.companies.get(companyId).catch(() => null);
+  return res?.data?.companyName || null;
+}
+async function getContactName(client, contactId) {
+  if (!contactId) return null;
+  const res = await client.contacts.get(contactId).catch(() => null);
+  const c = res?.data;
+  return c ? [c.firstName, c.lastName].filter(Boolean).join(' ').trim() || null : null;
+}
+// Date-only, same fixed-AEST convention client.js's own formatDueDateOnly()
+// uses, just the server-side equivalent for the audit note's text.
+function formatDateForNote(iso) {
+  if (!iso) return null;
+  return new Date(iso).toLocaleDateString('en-AU', { timeZone: 'Australia/Brisbane', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 // Separate from the dropdown's own active-only list above -- resolving
 // an EXISTING ticket's CURRENT status (for "Ticket Current Status = ...",
 // Dec 2026) needs every value, active or not. Status 20 ("Billing -
@@ -1002,6 +1026,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
 
   try {
     const client = await getClient();
+    const actor = actorFrom(req);
     const queueId = body.queue !== undefined && body.queue !== null && body.queue !== '' ? Number(body.queue) : TICKET_QUEUE_ID;
     const sourceId = body.source !== undefined && body.source !== null && body.source !== '' ? Number(body.source) : TICKET_SOURCE_ID;
 
@@ -1051,9 +1076,54 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
         console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to add the note:`, err.response?.data || err.message);
       });
     }
+
+    // Operator audit note (by request, Dec 2026) -- recording who did
+    // this and exactly what was set, independent of whether a note/
+    // additional note was present. Deliberately created BEFORE the
+    // Additional Note below (by request, Dec 2026: "A note added ...
+    // using the Additional note field ... should be the LAST entry
+    // written to the ticket").
+    try {
+      const fieldOptions = await getTicketFieldOptions();
+      const labelFor = (list, id) => (id ? list.find((o) => o.value === id)?.label || `Unknown (${id})` : null);
+      const [companyName, contactName, assignedResourceName] = await Promise.all([
+        getCompanyName(client, companyId),
+        body.contactId ? getContactName(client, Number(body.contactId)) : Promise.resolve(null),
+        ticketFields.assignedResourceID ? getResourceName(client, ticketFields.assignedResourceID) : Promise.resolve(null),
+      ]);
+      const summaryLines = [
+        `Ticket created via Helpdesk Mailbox by ${actor.name} (${actor.email}).`,
+        '',
+        `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        '',
+        'Fields set:',
+        `- Company: ${companyName ? `${companyName} (#${companyId})` : `#${companyId}`}`,
+        `- Contact: ${contactName ? `${contactName} (#${ticketFields.contactID})` : '(none selected)'}`,
+        `- Title: ${title}`,
+        `- Priority: ${labelFor(fieldOptions.priorities, priority) || priority}`,
+        `- Status: ${labelFor(fieldOptions.statuses, status) || status}`,
+        `- Queue: ${ticketFields.queueID ? labelFor(fieldOptions.queues, ticketFields.queueID) || ticketFields.queueID : '(default)'}`,
+        `- Source: ${ticketFields.source ? labelFor(fieldOptions.sources, ticketFields.source) || ticketFields.source : '(default)'}`,
+        `- Category: ${ticketFields.ticketCategory ? labelFor(fieldOptions.categories, ticketFields.ticketCategory) || ticketFields.ticketCategory : '(none)'}`,
+        `- Due Date: ${ticketFields.dueDateTime ? formatDateForNote(ticketFields.dueDateTime) : '(none)'}`,
+        `- Assigned To: ${assignedResourceName || '(unassigned)'}`,
+        `- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`,
+        `- Additional Note added to top of Description: ${includeAdditionalNoteInDescription && additionalNote ? 'Yes' : 'No'}`,
+        `- Additional Note added to top of Resolution: ${includeAdditionalNoteInResolution && additionalNote ? 'Yes' : 'No'}`,
+      ];
+      await client.ticketNotes.create(ticketId, {
+        title: `Ticket Created via Helpdesk Mailbox`,
+        description: summaryLines.join('\n'),
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    } catch (err) {
+      console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to add the operator audit note:`, err.response?.data || err.message);
+    }
+
     // Additional Note (by request, Dec 2026) -- a second, optional note,
-    // created AFTER the email note above (sequential, not parallel) so it
-    // reads later in the ticket's note history.
+    // created LAST (by request, Dec 2026 -- see above) so it's the final
+    // entry in the ticket's note history.
     if (additionalNote) {
       await client.ticketNotes.create(ticketId, {
         title: `Additional Note - Helpdesk Mailbox`,
@@ -1080,7 +1150,6 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     // error, if any, is already reported in the response below), so
     // this just leaves the column as it was rather than guessing.
     if (ticketNumber) {
-      const actor = actorFrom(req);
       const ticketColumnKey = body.internetMessageId || messageId;
       db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
     } else {
@@ -1148,6 +1217,7 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
 
   try {
     const client = await getClient();
+    const actor = actorFrom(req);
     const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: ticketNumber }]);
     if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
     const ticketId = matches[0].id;
@@ -1161,18 +1231,6 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
       });
     }
-    // Additional Note -- a second, optional note, created AFTER the email
-    // note above (sequential, not parallel) so it reads later in the
-    // ticket's note history.
-    if (additionalNote) {
-      await client.ticketNotes.create(ticketId, {
-        title: `Additional Note - Helpdesk Mailbox`,
-        description: additionalNote,
-        noteType: TICKET_NOTE_TYPE_ID,
-        publish: TICKET_ATTACHMENT_PUBLISH_ID,
-      });
-    }
-
     const patchFields = { id: ticketId };
     let hasPatch = false;
     if (additionalNote && includeAdditionalNoteInDescription) {
@@ -1195,13 +1253,79 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       });
     }
 
+    // Operator audit note (by request, Dec 2026) -- recording who did
+    // this and exactly what was changed (before -> after, using
+    // matches[0]'s own pre-patch values as "before"). Deliberately
+    // created BEFORE the Additional Note below (by request, Dec 2026:
+    // "A note added ... using the Additional note field ... should be
+    // the LAST entry written to the ticket").
+    try {
+      const [statusLabels, priorityLabels] = await Promise.all([getAllTicketStatusLabels(), getAllTicketPriorityLabels()]);
+      const prevStatusId = Number(matches[0].status);
+      const prevPriorityId = matches[0].priority ? Number(matches[0].priority) : null;
+      const prevAssignedId = matches[0].assignedResourceID ? Number(matches[0].assignedResourceID) : null;
+      const prevDueDate = matches[0].dueDateTime || null;
+      const [prevAssignedName, newAssignedName] = await Promise.all([
+        prevAssignedId ? getResourceName(client, prevAssignedId) : Promise.resolve(null),
+        appendAssignedResourceId ? getResourceName(client, appendAssignedResourceId) : Promise.resolve(null),
+      ]);
+      const lines = [
+        `Email added to ticket ${ticketNumber} via Helpdesk Mailbox by ${actor.name} (${actor.email}).`,
+        '',
+        `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        '',
+        'Fields:',
+      ];
+      lines.push(
+        appendStatus
+          ? `- Status: ${statusLabels.get(prevStatusId) || prevStatusId} -> ${statusLabels.get(appendStatus) || appendStatus}`
+          : `- Status: unchanged (${statusLabels.get(prevStatusId) || prevStatusId})`
+      );
+      lines.push(
+        appendPriority
+          ? `- Priority: ${prevPriorityId ? priorityLabels.get(prevPriorityId) || prevPriorityId : '(none)'} -> ${priorityLabels.get(appendPriority) || appendPriority}`
+          : `- Priority: unchanged${prevPriorityId ? ` (${priorityLabels.get(prevPriorityId) || prevPriorityId})` : ''}`
+      );
+      lines.push(
+        appendAssignedResourceId
+          ? `- Assigned To: ${prevAssignedName || '(unassigned)'} -> ${newAssignedName || appendAssignedResourceId}`
+          : `- Assigned To: unchanged${prevAssignedName ? ` (${prevAssignedName})` : ''}`
+      );
+      lines.push(
+        appendDueDateIso
+          ? `- Due Date: ${prevDueDate ? formatDateForNote(prevDueDate) : '(none)'} -> ${formatDateForNote(appendDueDateIso)}`
+          : `- Due Date: unchanged${prevDueDate ? ` (${formatDateForNote(prevDueDate)})` : ''}`
+      );
+      lines.push(`- Note also added to top of Description: ${additionalNote && includeAdditionalNoteInDescription ? 'Yes' : 'No'}`);
+      lines.push(`- Note also added to top of Resolution: ${additionalNote && includeAdditionalNoteInResolution ? 'Yes' : 'No'}`);
+      lines.push(`- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`);
+      await client.ticketNotes.create(ticketId, {
+        title: `Added to Ticket via Helpdesk Mailbox`,
+        description: lines.join('\n'),
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    } catch (err) {
+      console.error(`Helpdesk Mailbox: added to ticket ${ticketNumber} but failed to add the operator audit note:`, err.response?.data || err.message);
+    }
+
+    // Additional Note -- created LAST (by request, Dec 2026 -- see
+    // above) so it's the final entry in the ticket's note history.
+    if (additionalNote) {
+      await client.ticketNotes.create(ticketId, {
+        title: `Additional Note - Helpdesk Mailbox`,
+        description: additionalNote,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    }
+
     const attachmentResults = await uploadEmailAttachmentsToTicket(client, ticketId, messageId, {
       title: ticketNumber,
       ticketNumber,
       includeAttachments: body.includeAttachments,
     });
 
-    const actor = actorFrom(req);
     const ticketColumnKey = body.internetMessageId || messageId;
     db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
 

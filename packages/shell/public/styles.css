@@ -3802,6 +3802,17 @@ table {
 .at-status-inactive-row {
   color: var(--muted);
 }
+/* Headings separating the Create Ticket / Add to Existing Ticket preset
+   tables on the "Ticket Presets" tab (by request, Dec 2026 -- two
+   independently-configured preset systems shown together). */
+.at-status-presets-heading {
+  margin: 1.2rem 0 0.4rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.at-status-presets-heading:first-child {
+  margin-top: 0;
+}
 
 /* DNS Check -- the SOA section's own "no record"/"lookup failed" state is a
    plain <p> inside a .resource-group box; every other .resource-group body
@@ -3837,6 +3848,16 @@ table {
    of lining them up with its first line. */
 .dns-check-page table td,
 .dns-check-page table th {
+  font-size: 0.78rem;
+  padding: 0.3rem 0.75rem;
+  vertical-align: top;
+}
+/* Autotask Codes' own tables (Status/Priority/Category lists, Ticket
+   Presets) -- same "smaller text, tighter rows" override as DNS Check
+   above, by request (Dec 2026, "our newer format for tables"), same
+   exact values. */
+.at-status-page table td,
+.at-status-page table th {
   font-size: 0.78rem;
   padding: 0.3rem 0.75rem;
   vertical-align: top;

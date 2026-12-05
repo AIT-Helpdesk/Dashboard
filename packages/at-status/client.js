@@ -36,6 +36,10 @@ const TAB_META = {
 const TABS_WITH_ACTIVE_FILTER = new Set(['statuses', 'priorities', 'categories']);
 
 export function mount(container) {
+  // Newer table format (by request, Dec 2026) -- blue shaded headers
+  // (shared .shaded-row class) + tighter/smaller rows, same override DNS
+  // Check's own .dns-check-page already uses, scoped the same way.
+  container.classList.add('at-status-page');
   container.innerHTML = `
     <header class="page-header">
       <h1>Autotask Codes</h1>
@@ -171,7 +175,7 @@ export function mount(container) {
     resultsEl.innerHTML = `
       <table>
         <thead>
-          <tr>
+          <tr class="shaded-row">
             <th>ID</th>
             <th>${meta.column}</th>
             <th>Active?</th>
@@ -199,52 +203,64 @@ export function mount(container) {
     `;
   }
 
-  // Read-only summary of Helpdesk Mailbox's own HELPDESK_TICKET_PRESET_*
-  // config (by request, Dec 2026) -- each field already comes from the
-  // server as "Label (code)", resolved against the real live picklists,
-  // so this just lays it out as a table, one row per preset.
-  function renderPresets(data) {
-    const presets = data.presets || [];
-    summaryEl.hidden = false;
-    summaryEl.textContent = `${presets.length} ticket preset${presets.length === 1 ? '' : 's'} (from HELPDESK_TICKET_PRESET_NAMES in .env).`;
-
-    if (presets.length === 0) {
-      resultsEl.innerHTML = '<p class="status">No presets configured (HELPDESK_TICKET_PRESET_NAMES is empty).</p>';
-      return;
-    }
-
-    resultsEl.innerHTML = `
+  // One table, columns driven by the caller -- shared by both preset
+  // systems below (Create Ticket's own 7-column table vs. Append's
+  // narrower 4-column one, since Append presets only ever set priority/
+  // status/due date, by request Dec 2026: "needs to do the Create ticket
+  // items and the Append ticket items").
+  function presetTableHtml(presets, columns) {
+    if (presets.length === 0) return '<p class="status">No presets configured.</p>';
+    return `
       <table>
         <thead>
-          <tr>
-            <th>Preset</th>
-            <th>Priority</th>
-            <th>Status</th>
-            <th>Queue</th>
-            <th>Source</th>
-            <th>Category</th>
-            <th>Due Date</th>
-          </tr>
+          <tr class="shaded-row">${columns.map((c) => `<th>${escapeHtml(c.label)}</th>`).join('')}</tr>
         </thead>
         <tbody>
           ${presets
             .map((p) =>
               p.missing
-                ? `<tr class="at-status-inactive-row"><td>${escapeHtml(p.name)}</td><td colspan="6">Missing -- ${escapeHtml(p.envKey)} is not set in .env</td></tr>`
-                : `
-            <tr>
-              <td>${escapeHtml(p.name)}</td>
-              <td>${escapeHtml(p.priority || '—')}</td>
-              <td>${escapeHtml(p.status || '—')}</td>
-              <td>${escapeHtml(p.queue || '—')}</td>
-              <td>${escapeHtml(p.source || '—')}</td>
-              <td>${escapeHtml(p.category || '—')}</td>
-              <td>${escapeHtml(p.dueDate || '—')}</td>
-            </tr>`
+                ? `<tr class="at-status-inactive-row"><td>${escapeHtml(p.name)}</td><td colspan="${columns.length - 1}">Missing -- ${escapeHtml(p.envKey)} is not set in .env</td></tr>`
+                : `<tr>${columns.map((c) => `<td>${escapeHtml(p[c.key] || '—')}</td>`).join('')}</tr>`
             )
             .join('')}
         </tbody>
       </table>
+    `;
+  }
+
+  const CREATE_PRESET_COLUMNS = [
+    { key: 'name', label: 'Preset' },
+    { key: 'priority', label: 'Priority' },
+    { key: 'status', label: 'Status' },
+    { key: 'queue', label: 'Queue' },
+    { key: 'source', label: 'Source' },
+    { key: 'category', label: 'Category' },
+    { key: 'dueDate', label: 'Due Date' },
+  ];
+  const APPEND_PRESET_COLUMNS = [
+    { key: 'name', label: 'Preset' },
+    { key: 'priority', label: 'Priority' },
+    { key: 'status', label: 'Status' },
+    { key: 'dueDate', label: 'Due Date' },
+  ];
+
+  // Read-only summary of Helpdesk Mailbox's own HELPDESK_TICKET_PRESET_*
+  // AND HELPDESK_TICKET_APPEND_PRESET_* config (by request, Dec 2026) --
+  // each field already comes from the server as "Label (code)", resolved
+  // against the real live picklists; two separate tables since they're
+  // two separate, independently-configured preset systems (Create Ticket
+  // vs. Add to Existing Ticket).
+  function renderPresets(data) {
+    const presets = data.presets || [];
+    const appendPresets = data.appendPresets || [];
+    summaryEl.hidden = false;
+    summaryEl.textContent = `${presets.length} Create Ticket preset${presets.length === 1 ? '' : 's'}, ${appendPresets.length} Add to Existing Ticket preset${appendPresets.length === 1 ? '' : 's'}.`;
+
+    resultsEl.innerHTML = `
+      <h3 class="at-status-presets-heading">Create Ticket presets <span class="hdm-ticket-optional-hint">(HELPDESK_TICKET_PRESET_NAMES)</span></h3>
+      ${presetTableHtml(presets, CREATE_PRESET_COLUMNS)}
+      <h3 class="at-status-presets-heading">Add to Existing Ticket presets <span class="hdm-ticket-optional-hint">(HELPDESK_TICKET_APPEND_PRESET_NAMES)</span></h3>
+      ${presetTableHtml(appendPresets, APPEND_PRESET_COLUMNS)}
     `;
   }
 

@@ -1127,6 +1127,16 @@ export function mount(container) {
       queue: null,
       source: null,
       category: null,
+      // Operator audit trail (by request, Dec 2026 -- "the person
+      // operating the dashboard ... needs to be recorded in a note on
+      // the ticket ... which preset was used, which fields were
+      // updated"). Tracks whichever preset button was last clicked, sent
+      // along so the server can record it even though the fields it set
+      // are just plain state by the time of submit -- NOT reset on a
+      // later manual field edit, since "which preset this started from"
+      // is still true even if it was then tweaked.
+      presetUsed: null,
+      appendPresetUsed: null,
       // "Allocate to Me"/dropdown (by request, Dec 2026). null means
       // unassigned for Create New, or "no change" for Add to Existing --
       // same semantics as appendStatus/appendPriority below.
@@ -1205,6 +1215,7 @@ export function mount(container) {
       if (f.queue) state.queue = Number(f.queue);
       if (f.category) state.category = Number(f.category);
       if (f.dueDate === 'today') state.dueDate = new Date().toISOString().slice(0, 10);
+      state.presetUsed = preset.name;
       renderForm();
     }
 
@@ -1213,6 +1224,7 @@ export function mount(container) {
       if (f.status) state.appendStatus = Number(f.status);
       if (f.priority) state.appendPriority = Number(f.priority);
       if (f.dueDate === 'today') state.appendDueDate = new Date().toISOString().slice(0, 10);
+      state.appendPresetUsed = preset.name;
       renderForm();
     }
 
@@ -1662,6 +1674,7 @@ export function mount(container) {
               assignedResourceId: state.assignedResourceId,
               dueDate: state.appendDueDate || null,
               includeAttachments: state.includeAttachments,
+              presetUsed: state.appendPresetUsed,
               internetMessageId: m.internetMessageId || null,
             }
           : {
@@ -1680,6 +1693,7 @@ export function mount(container) {
               assignedResourceId: state.assignedResourceId,
               dueDate: state.dueDate || null,
               includeAttachments: state.includeAttachments,
+              presetUsed: state.presetUsed,
               internetMessageId: m.internetMessageId || null,
             };
         const res = await fetch(endpoint, {
