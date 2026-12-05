@@ -140,10 +140,8 @@ export function mount(container) {
           <input type="date" id="since-input" name="since" required />
           <label for="client-input">Client</label>
           <input type="text" id="client-input" name="client" placeholder="optional, e.g. Acme* (wildcards with *)" />
-          <label for="process-type-input">Process Type</label>
-          <select id="process-type-input">
-            <option value="ingram_subscription">Ingram Micro Subscription Updates</option>
-          </select>
+          <label for="order-number-input">Order #</label>
+          <input type="text" id="order-number-input" name="orderNumber" placeholder="search by order number -- ignores every other filter below" />
         </div>
         <div class="date-form-row">
           <label for="status-input">Status</label>
@@ -186,7 +184,7 @@ export function mount(container) {
   const allDatesInput = container.querySelector('#all-dates-input');
   const sinceInput = container.querySelector('#since-input');
   const clientInput = container.querySelector('#client-input');
-  const processTypeInput = container.querySelector('#process-type-input');
+  const orderNumberInput = container.querySelector('#order-number-input');
   const statusInput = container.querySelector('#status-input');
   const productInput = container.querySelector('#product-input');
   const includeRenewalsInput = container.querySelector('#include-renewals-input');
@@ -313,28 +311,41 @@ export function mount(container) {
   async function load() {
     const allDates = allDatesInput.checked;
     const since = sinceInput.value;
+    const orderNumber = orderNumberInput.value.trim();
     refreshButton.disabled = true;
     statusEl.hidden = false;
     statusEl.className = 'status';
-    statusEl.textContent = allDates ? 'Loading all contract checks...' : `Loading contract checks since ${since}...`;
+    statusEl.textContent = orderNumber
+      ? `Searching for order # "${orderNumber}"...`
+      : allDates
+        ? 'Loading all contract checks...'
+        : `Loading contract checks since ${since}...`;
     summaryEl.hidden = true;
     resultsEl.innerHTML = '';
 
     try {
-      const params = new URLSearchParams({ processType: processTypeInput.value });
-      if (allDates) {
-        params.set('all', 'true');
-      } else {
-        params.set('since', since);
+      // Order # search ignores every other filter/choice/checkbox below,
+      // by request -- not just client-side convenience, server.js's own
+      // route genuinely skips its whole other filter pipeline when this
+      // param is present, so this is the ONLY param sent in that case.
+      const params = orderNumber
+        ? new URLSearchParams({ orderNumber })
+        : new URLSearchParams();
+      if (!orderNumber) {
+        if (allDates) {
+          params.set('all', 'true');
+        } else {
+          params.set('since', since);
+        }
+        if (clientInput.value) params.set('client', clientInput.value);
+        if (statusInput.value) params.set('status', statusInput.value);
+        if (productInput.value) params.set('product', productInput.value);
+        if (includeRenewalsInput.checked) params.set('includeRenewals', 'true');
+        if (includeAllRenewalsInput.checked) params.set('includeAllRenewals', 'true');
+        if (includeCancelledInput.checked) params.set('includeCancelled', 'true');
+        if (showAllDoneInput.checked) params.set('showAllDone', 'true');
+        if (hideRenewalOrProcessingOnlyInput.checked) params.set('hideRenewalOrProcessingOnly', 'true');
       }
-      if (clientInput.value) params.set('client', clientInput.value);
-      if (statusInput.value) params.set('status', statusInput.value);
-      if (productInput.value) params.set('product', productInput.value);
-      if (includeRenewalsInput.checked) params.set('includeRenewals', 'true');
-      if (includeAllRenewalsInput.checked) params.set('includeAllRenewals', 'true');
-      if (includeCancelledInput.checked) params.set('includeCancelled', 'true');
-      if (showAllDoneInput.checked) params.set('showAllDone', 'true');
-      if (hideRenewalOrProcessingOnlyInput.checked) params.set('hideRenewalOrProcessingOnly', 'true');
 
       const data = await fetchJson(`/api/contract-checks?${params.toString()}`, 'GET');
       lastData = data;
@@ -400,6 +411,7 @@ export function mount(container) {
     statusEl.hidden = true;
 
     const filterClauses = [];
+    if (data.orderNumberTerm) filterClauses.push(`order # "${escapeHtml(data.orderNumberTerm)}"`);
     if (data.filterTerm) filterClauses.push(`client "${escapeHtml(data.filterTerm)}"`);
     if (data.statusTerm) filterClauses.push(`status "${escapeHtml(data.statusTerm)}"`);
     if (data.productTerm) filterClauses.push(`product "${escapeHtml(data.productTerm)}"`);

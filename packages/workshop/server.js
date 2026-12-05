@@ -1030,6 +1030,18 @@ router.get('/jobs/:id/history', (req, res) => {
 // physically ticked off. Three routes: the standalone page itself, the data
 // it polls, and the tick-box write. ----
 
+// Sorting for this checklist only ignores "." and whitespace entirely
+// (by request, Dec 2026) -- real location/client names here are
+// inconsistently punctuated/spaced (e.g. "St. James" vs "St James", a
+// trailing "."), which otherwise pushes near-identical names apart in
+// plain localeCompare order. Case is left to localeCompare's own
+// locale-aware handling, same as before -- only "." and spaces are
+// stripped before comparing.
+function compareIgnoringDotsAndSpaces(a, b) {
+  const strip = (s) => (s || '').replace(/[.\s]+/g, '');
+  return strip(a).localeCompare(strip(b));
+}
+
 // Not-yet-delivered equipment across every open job, grouped by the
 // EQUIPMENT ITEM's own location (never the job's own Location field -- by
 // request, those are two genuinely different things: a job's Location is
@@ -1090,12 +1102,14 @@ router.get('/equipment-checklist', async (req, res) => {
     const groups = [...byLocation.entries()]
       .map(([location, items]) => ({
         location,
-        items: items.sort((a, b) => a.clientName.localeCompare(b.clientName) || a.description.localeCompare(b.description)),
+        items: items.sort(
+          (a, b) => compareIgnoringDotsAndSpaces(a.clientName, b.clientName) || compareIgnoringDotsAndSpaces(a.description, b.description)
+        ),
       }))
       .sort((a, b) => {
         if (a.location === NO_LOCATION) return 1;
         if (b.location === NO_LOCATION) return -1;
-        return a.location.localeCompare(b.location);
+        return compareIgnoringDotsAndSpaces(a.location, b.location);
       });
 
     res.json({ generatedAt: new Date().toISOString(), groups });

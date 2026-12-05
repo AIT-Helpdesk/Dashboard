@@ -1,13 +1,19 @@
 # @dashboard/helpdesk-mailbox
 
-A dashboard page over one shared mailbox's Inbox -- started as a read-only list (Dec 2026: "First, lets create a page that displays a list of current items in the Inbox"), now extended with move-to-folder. Every message currently in the Inbox is shown (no cap), columns: Importance, Received (AEST), From, Categories, Flag, Subject, Attached (hover for names), and Move. Open to every signed-in technician, not admin-gated.
+A dashboard page over one shared mailbox's Inbox -- started as a read-only list (Dec 2026: "First, lets create a page that displays a list of current items in the Inbox"), now extended with move-to-folder, category editing, and a "Who" assignment. Every message currently in the Inbox is shown (no cap), columns: Importance, Received (AEST), From, Who, Categories, Flag, Subject, Attached (hover for names), and Move. Open to every signed-in technician, not admin-gated.
 
 ## Files
 
-- `graph-client.js` -- app-only Microsoft Graph access to the mailbox: `listInboxMessages()`, `getMasterCategories()`, and the move-to-folder pieces (`ALLOWED_DESTINATIONS`, `resolveDestinationFolderId()`, `moveMessageToFolder()`). Full reasoning for why this is app-only rather than the dashboard's own sign-in app's delegated Graph token is in this file's own header comment.
-- `db.js` -- this package's own SQLite database (`data.db`, gitignored): one append-only `move_log` table, the audit trail of every move (who, what, where, when). Not surfaced in the UI yet (`listRecentMoves()` is there for a future "recent moves" view).
-- `server.js` -- `GET /messages`, `GET /destinations` (the fixed move-destination catalog), `GET /category-colours`, `POST /messages/:id/move`.
-- `client.js` -- the page itself: a refresh button, the table (per-category colouring, Move as a row of coloured buttons with a click-anchored confirm popup).
+- `graph-client.js` -- app-only Microsoft Graph access to the mailbox: `listInboxMessages()`, `getMasterCategories()`, `setMessageCategories()`, and the move-to-folder pieces (`ALLOWED_DESTINATIONS`, `resolveDestinationFolderId()`, `moveMessageToFolder()`). Full reasoning for why this is app-only rather than the dashboard's own sign-in app's delegated Graph token is in this file's own header comment.
+- `db.js` -- this package's own SQLite database (`data.db`, gitignored): an append-only `move_log` table (the audit trail of every move -- who, what, where, when; not surfaced in the UI yet, `listRecentMoves()` is there for a future "recent moves" view) and a `message_who` table (editable state, not an audit trail -- see "Who" below).
+- `server.js` -- `GET /messages`, `GET /destinations` (the fixed move-destination catalog), `GET /category-colours`, `GET /categories` (the full checklist), `POST /messages/:id/move`, `POST /messages/:id/categories`, `POST /messages/:id/who`.
+- `client.js` -- the page itself: a refresh button, the table (per-category colouring, Move as a row of coloured buttons with a click-anchored confirm popup, a "Set Categories" popup, a "Who" button).
+
+## Who
+
+By request (Dec 2026): a yellow-shaded button per row, styled like a plain name chip (e.g. "Amber") -- clicking it prompts for a name (a plain `prompt()`, not a custom popup; one short text field doesn't need more) and saves it. This is purely this dashboard's OWN bookkeeping, never written back to the mailbox via Graph -- there's no real Outlook field for "assigned technician". Stored in `db.js`'s `message_who` table, one row per message, upserted (a blank entry deletes the row rather than keeping an empty assignment). An unset row shows a dashed "+ Who" placeholder rather than a real name.
+
+Keyed on `internetMessageId` (the RFC 5322 Message-ID header), NOT Graph's own `id` -- that one is folder-scoped (Exchange's own item identifiers change on a move; Graph returns a brand-new `id` after `/move`, by design, not a bug), which was spotted as a real problem (Dec 2026): a "Who" assignment keyed on `id` would be silently orphaned the moment that same message got moved, since move-to-folder is a feature already on this page. `internetMessageId` is part of the message's content, not its storage location, so it survives a move -- `listInboxMessages()` now selects it, `/messages` returns it, and both the Who and move requests carry it through so `move_log` captures it too, for any future email-tracking need that has to follow one message across more than one move.
 
 ## Attached column -- what's filtered out
 
@@ -33,6 +39,10 @@ Other decisions already made (Dec 2026, confirmed with Amber):
 Graph doesn't return each category's own colour on the message itself, so colours come from a separate call: `graph-client.js`'s `getMasterCategories()` (`GET /outlook/masterCategories`) reads the mailbox's REAL category list, each with its real preset colour slot (`preset0`..`preset24`, or `none`). `PRESET_COLOR_HEX` maps each preset slot's documented NAME (Microsoft's own Office.js `CategoryColor` enum: `preset0`=Red, `preset1`=Orange, ... confirmed live, Dec 2026) to a hex value -- the name-to-slot mapping is real data from the mailbox; the hex per name is still a reasonable approximation, since Microsoft doesn't publish a fixed hex (the docs say rendered colour varies by Outlook client).
 
 **This needs one more Graph permission not yet granted**: `MailboxSettings.Read` (application), on the SAME app registration already created -- just one more entry in API permissions + admin consent, no new app, no Exchange Application Access Policy change (that policy already covers this app's Graph calls against this one mailbox). Until that permission is added, every call 403s and `server.js`'s `getCategoryColours()` falls back to `HELPDESK_CATEGORY_COLOURS` -- a hand-maintained `Name=colour` env var (semicolon list, same style as the folder catalog above), originally transcribed from a screenshot before the live lookup existed. That env var still applies on top of the live result too, as a manual override for anything Graph reports with no colour (`none`). A category name absent from both sources just renders in the existing neutral pill style -- never a wrong colour.
+
+### Action-required categories
+
+By request (Dec 2026): a fixed subset of categories -- `HELPDESK_ACTION_CATEGORIES`, an explicit hand-maintained list naming the exact set ticked in a reference screenshot of the Set Categories popup -- get a toned-down background FILL of their own colour on the main table's pills, not just the outline every other category gets. Not inferred from the "N. " ordering prefix (it doesn't line up cleanly with this set), so it's a separate env var, not a derived rule. The fill is `color-mix(in srgb, <colour> 20%, var(--bg))`, which works the same whether `<colour>` is a hex value (the live source) or a plain CSS name like `mediumpurple` (the env fallback) -- no format-specific handling needed either way.
 
 ## Why this gets its own Entra app registration, not the dashboard's sign-in app
 
@@ -60,9 +70,15 @@ Not code this package can run itself:
 5. **Confirm the real shared mailbox address.** `HELPDESK_MAILBOX` below is currently a placeholder (`your_helpdesk_shared_mailbox@ambientit.com.au`) -- replace it with the real address (e.g. `helpdesk@ambientit.com.au` or `support@ambientit.com.au`, whichever one is actually the Helpdesk shared mailbox).
 6. Hand over the real values for every env var below.
 
+## Set Categories
+
+By request (Dec 2026): clicking the Categories cell opens a popup checklist of every known category (roughly 3 columns wide), pre-ticked for whichever ones are already on that message. Graph has no add/remove endpoint for a message's categories, only PATCH-the-whole-array (`graph-client.js`'s `setMessageCategories()`) -- so Save always sends back the complete set of ticked boxes, not a delta, and the popup's own pre-ticking is what makes that read as "add/remove" from the technician's point of view. Not validated against any fixed list before saving -- an arbitrary string is harmless (Graph just adds it to the mailbox's own category list if it's new).
+
+The checklist's own source is `GET /categories`, same live-(`MailboxSettings.Read`, not yet granted)-else-env-fallback pattern as the colour mapping, but a DIFFERENT env var (`HELPDESK_CATEGORIES`) -- that one lists all 13 known real categories (including the 3 with no assigned colour), where `HELPDESK_CATEGORY_COLOURS` only ever listed the 10 that had one.
+
 ## Environment variables
 
-See the `AZURE_HELPDESK_MAILBOX_*` / `HELPDESK_MAILBOX` block in the root `.env.example`.
+See the `AZURE_HELPDESK_MAILBOX_*` / `HELPDESK_MAILBOX` / `HELPDESK_CATEGORIES` / `HELPDESK_CATEGORY_COLOURS` block in the root `.env.example`.
 
 ## Not yet built / open items
 

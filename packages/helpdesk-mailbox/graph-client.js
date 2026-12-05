@@ -79,12 +79,22 @@ function baseUrl() {
 // worth knowing if this mailbox's Inbox ever grows very large, since
 // that means every message's attachment list is fetched on every load,
 // not just the first page's.
+//
+// internetMessageId (the RFC 5322 Message-ID header) is selected
+// alongside the real Graph `id` for one reason, by request (Dec 2026):
+// Graph's own `id` is folder-scoped -- Exchange's underlying item
+// identifier changes whenever a message moves between folders (Graph's
+// move response below carries a brand-new id, which this package never
+// reuses afterward) -- so anything meant to survive a move (server.js's
+// own message_who table) is keyed on internetMessageId instead, which is
+// part of the message's content, not its storage location, and so stays
+// identical across a move.
 async function listInboxMessages() {
   const token = await getToken();
   let url =
     `${baseUrl()}/mailFolders/inbox/messages` +
     `?$top=50&$orderby=receivedDateTime desc` +
-    `&$select=id,importance,receivedDateTime,from,subject,hasAttachments,categories,flag` +
+    `&$select=id,internetMessageId,importance,receivedDateTime,from,subject,hasAttachments,categories,flag` +
     `&$expand=attachments($select=name,size,isInline)`;
   const all = [];
   while (url) {
@@ -230,10 +240,23 @@ async function moveMessageToFolder(messageId, destinationKey) {
   return res.data;
 }
 
+// Replaces a message's WHOLE category list -- Graph has no add/remove
+// endpoint for this, only PATCH the full array (see server.js's own
+// comment on its /messages/:id/categories route, which this backs).
+async function setMessageCategories(messageId, categories) {
+  const token = await getToken();
+  await axios.patch(
+    `${baseUrl()}/messages/${encodeURIComponent(messageId)}`,
+    { categories },
+    { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }
+  );
+}
+
 module.exports = {
   helpdeskMailboxConfigured,
   listInboxMessages,
   moveMessageToFolder,
+  setMessageCategories,
   getMasterCategories,
   PRESET_COLOR_HEX,
   ALLOWED_DESTINATIONS,

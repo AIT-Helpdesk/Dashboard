@@ -26,6 +26,17 @@ let destinationsCache = null;
 // wrong colour.
 let categoryColoursCache = null;
 
+// The full known category list (server.js's own /categories, same live-
+// else-env source as categoryColoursCache above) -- fetched once and
+// cached module-scope, feeds the "Set Categories" popup's checklist.
+let allCategoriesCache = null;
+
+// Which categories "require action" (server.js's own /action-categories,
+// HELPDESK_ACTION_CATEGORIES) -- these get a toned-down background fill
+// on the main table's category pills, by request (Dec 2026). A plain
+// Set of real category names, fetched once and cached module-scope.
+let actionCategoriesCache = null;
+
 // Icon-only, not text labels -- by request. High/Low mirror Outlook's own
 // importance icons in spirit (a red "!" for High); Low uses an inverted
 // exclamation mark (an upside-down "!") in blue rather than Outlook's own
@@ -128,6 +139,83 @@ function showMoveConfirmPopup(anchorEl, messageHtml, colorClassName, onConfirm) 
   openMoveConfirmPopup = close;
 }
 
+// Same single-open-instance/click-anchored/dismiss-on-outside-click-or-
+// Escape mechanics as showMoveConfirmPopup() above, but with a text
+// input and three actions instead of a message and one -- by request, a
+// native prompt() was tried first and dropped once it was clear a
+// native prompt can only ever have OK/Cancel, no way to add "Clear" to
+// it. `onSave(who)` runs with the typed value for Save, or `''` for
+// Clear; Cancel/dismiss runs nothing.
+let openWhoPopup = null;
+function closeWhoPopup() {
+  if (openWhoPopup) openWhoPopup();
+}
+function showWhoPopup(anchorEl, currentWho, onSave) {
+  closeWhoPopup();
+
+  const popup = document.createElement('div');
+  popup.className = 'hdm-who-popup';
+  popup.innerHTML = `
+    <input type="text" class="hdm-who-popup-input" placeholder="Who is handling this email?" value="${escapeHtml(currentWho)}" />
+    <div class="hdm-who-popup-actions">
+      <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-who-popup-save">Save</button>
+      <button type="button" class="hdm-who-popup-clear">Clear</button>
+      <button type="button" class="hdm-who-popup-cancel">Cancel</button>
+    </div>
+  `;
+  document.body.appendChild(popup);
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popupRect = popup.getBoundingClientRect();
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - popupRect.width - 8));
+  popup.style.left = `${left}px`;
+  popup.style.top = `${rect.bottom + 4}px`;
+
+  const input = popup.querySelector('.hdm-who-popup-input');
+  input.focus();
+  input.select();
+
+  const close = () => {
+    popup.remove();
+    document.removeEventListener('click', onDismiss);
+    document.removeEventListener('scroll', onDismiss, true);
+    document.removeEventListener('keydown', onKeydown);
+    openWhoPopup = null;
+  };
+  const onDismiss = (e) => {
+    if (popup.contains(e.target)) return;
+    close();
+  };
+  const onKeydown = (e) => {
+    if (e.key === 'Escape') close();
+    if (e.key === 'Enter') {
+      close();
+      onSave(input.value);
+    }
+  };
+  popup.querySelector('.hdm-who-popup-save').addEventListener('click', (e) => {
+    e.stopPropagation();
+    close();
+    onSave(input.value);
+  });
+  popup.querySelector('.hdm-who-popup-clear').addEventListener('click', (e) => {
+    e.stopPropagation();
+    close();
+    onSave('');
+  });
+  popup.querySelector('.hdm-who-popup-cancel').addEventListener('click', (e) => {
+    e.stopPropagation();
+    close();
+  });
+  setTimeout(() => {
+    document.addEventListener('click', onDismiss);
+    document.addEventListener('scroll', onDismiss, true);
+    document.addEventListener('keydown', onKeydown);
+  }, 0);
+
+  openWhoPopup = close;
+}
+
 export function mount(container) {
   container.innerHTML = `
     <div class="hdm-page">
@@ -172,6 +260,19 @@ export function mount(container) {
         // style if this fails.
         ensureCategoryColours().catch((err) => {
           console.error('Helpdesk Mailbox: failed to load category colours:', err);
+          return null;
+        }),
+        // Also best-effort -- the "Set Categories" popup just shows
+        // nothing until this loads if it fails first try (clicking the
+        // cell re-fetches, see openSetCategoriesModal()).
+        ensureAllCategories().catch((err) => {
+          console.error('Helpdesk Mailbox: failed to load the category list:', err);
+          return null;
+        }),
+        // Also best-effort -- a category just stays outline-only (never
+        // wrong, just less emphasised) if this fails.
+        ensureActionCategories().catch((err) => {
+          console.error('Helpdesk Mailbox: failed to load the action-required category list:', err);
           return null;
         }),
       ]);
@@ -224,13 +325,14 @@ export function mount(container) {
       <table class="hdm-table">
         <thead>
           <tr class="hdm-bulk-row">
-            <th colspan="8" class="hdm-bulk-bar-count">No messages selected</th>
+            <th colspan="9" class="hdm-bulk-bar-count">No messages selected</th>
             <th class="hdm-col-move"><div class="hdm-move-buttons">${bulkButtons}</div></th>
           </tr>
           <tr class="shaded-row">
             <th></th>
             <th>Received</th>
             <th>From</th>
+            <th class="hdm-col-center">Who</th>
             <th>Categories</th>
             <th>Flag</th>
             <th>Subject</th>
@@ -254,7 +356,8 @@ export function mount(container) {
         <td class="hdm-col-center">${importanceHtml(m.importance)}</td>
         <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
         <td>${fromHtml(m)}</td>
-        <td>${categoriesHtml(m.categories)}</td>
+        <td class="hdm-col-center">${whoButtonHtml(m)}</td>
+        <td class="hdm-categories-cell" data-id="${escapeHtml(m.id)}" title="Click to set categories">${categoriesHtml(m.categories)}</td>
         <td class="hdm-col-center">${flagHtml(m.flagStatus)}</td>
         <td class="hdm-col-subject">${escapeHtml(m.subject) || '—'}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
@@ -319,6 +422,29 @@ export function mount(container) {
       });
     });
 
+    // Click the Categories cell to open the "Set Categories" popup, by
+    // request (Dec 2026).
+    group.querySelectorAll('.hdm-categories-cell').forEach((cell) => {
+      cell.addEventListener('click', () => {
+        const m = messages.find((x) => x.id === cell.dataset.id);
+        if (m) openSetCategoriesModal(cell, m);
+      });
+    });
+
+    // "Who" is handling this email -- a small popup with a text field
+    // plus Save/Clear/Cancel (a native prompt() was tried first, by
+    // request, but a native prompt only ever has OK/Cancel -- there's no
+    // way to add a third button to it, so a "Clear" button needs this
+    // instead). Updates the button's own content/class in place on
+    // success -- no row/table re-render needed for a one-field change.
+    group.querySelectorAll('.hdm-who-btn').forEach((button) => {
+      button.addEventListener('click', () => {
+        const messageId = button.dataset.id;
+        const m = messages.find((x) => x.id === messageId);
+        showWhoPopup(button, m?.who || '', (who) => saveWho(button, messageId, m, who));
+      });
+    });
+
     // Several messages at once, via the bulk row -- reads whichever
     // checkboxes are checked AT CLICK TIME, moves each sequentially
     // (one at a time, not in parallel -- simplest and kindest to Graph
@@ -366,7 +492,12 @@ export function mount(container) {
         const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(messageId)}/move`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ destinationKey: key, subject: m?.subject || null, fromAddress: m?.fromAddress || null }),
+          body: JSON.stringify({
+            destinationKey: key,
+            subject: m?.subject || null,
+            fromAddress: m?.fromAddress || null,
+            internetMessageId: m?.internetMessageId || null,
+          }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -381,6 +512,30 @@ export function mount(container) {
         }
         row?.querySelectorAll('.hdm-move-btn, .hdm-row-select').forEach((el) => (el.disabled = false));
         return false;
+      }
+    }
+
+    // Shared by showWhoPopup()'s own Save and Clear actions -- `who` is
+    // '' for Clear, the typed value for Save; db.setWho() (server-side)
+    // treats a blank the same way either way, so there's no separate
+    // "clear" request shape needed here.
+    async function saveWho(button, messageId, m, who) {
+      button.disabled = true;
+      try {
+        const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(messageId)}/who`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ who, internetMessageId: m?.internetMessageId || null }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        if (m) m.who = data.who;
+        button.innerHTML = whoButtonContentHtml(data.who);
+        button.classList.toggle('hdm-who-btn--unset', !data.who);
+      } catch (err) {
+        alert(`Error saving who: ${err.message}`);
+      } finally {
+        button.disabled = false;
       }
     }
 
@@ -405,6 +560,114 @@ export function mount(container) {
     return categoryColoursCache;
   }
 
+  async function ensureAllCategories() {
+    if (allCategoriesCache) return allCategoriesCache;
+    const res = await fetch('/api/helpdesk-mailbox/categories');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    allCategoriesCache = data.categories || [];
+    return allCategoriesCache;
+  }
+
+  async function ensureActionCategories() {
+    if (actionCategoriesCache) return actionCategoriesCache;
+    const res = await fetch('/api/helpdesk-mailbox/action-categories');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    actionCategoriesCache = new Set(data.categories || []);
+    return actionCategoriesCache;
+  }
+
+  // A checklist of every known category (by request: "a popup with all
+  // the choices... in about 3 x 4"), pre-ticked for whichever ones are
+  // already on this message. Graph has no add/remove endpoint for
+  // categories, only replace-the-whole-array (see server.js's own
+  // comment on POST .../categories), so Save always sends back the
+  // complete set of ticked boxes, never a delta. Same .history-modal-*
+  // shell as the IT Glue Domains modal on Client Summary.
+  async function openSetCategoriesModal(cell, m) {
+    const overlay = document.createElement('div');
+    overlay.className = 'history-modal-overlay';
+    overlay.innerHTML = `
+      <div class="history-modal-panel">
+        <div class="history-modal-panel-header">
+          <span>Set Categories</span>
+          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
+        </div>
+        <div class="history-modal-body"><p class="status">Loading...</p></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKeydown);
+    };
+    function onKeydown(e) {
+      if (e.key === 'Escape') close();
+    }
+    document.addEventListener('keydown', onKeydown);
+    overlay.querySelector('.history-modal-close').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
+
+    const body = overlay.querySelector('.history-modal-body');
+    try {
+      const categories = await ensureAllCategories();
+      const current = new Set(m.categories || []);
+      body.innerHTML = `
+        <div class="hdm-category-grid">
+          ${categories
+            .map((c) => {
+              // Styled like the same coloured pills the table itself
+              // uses (by request) -- an unchecked option is an outline in
+              // that colour, a checked one fills solid, via the plain
+              // CSS input:checked + sibling selector (styles.css), no JS
+              // re-render needed to reflect the toggle.
+              const colour = categoryColoursCache?.[c] || null;
+              const style = colour ? ` style="--hdm-category-colour:${escapeHtml(colour)}"` : '';
+              return `<label class="hdm-category-option"${style}>
+                  <input type="checkbox" value="${escapeHtml(c)}"${current.has(c) ? ' checked' : ''} />
+                  <span class="hdm-category-pill">${escapeHtml(stripCategoryOrderPrefix(c))}</span>
+                </label>`;
+            })
+            .join('')}
+        </div>
+        <p class="status error hdm-category-error" hidden></p>
+        <div class="hdm-category-modal-actions">
+          <button type="button" class="button-link hdm-category-save-btn">Save</button>
+          <button type="button" class="hdm-category-cancel-btn">Cancel</button>
+        </div>
+      `;
+      body.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
+      body.querySelector('.hdm-category-save-btn').addEventListener('click', async (e) => {
+        const saveBtn = e.currentTarget;
+        const errorEl = body.querySelector('.hdm-category-error');
+        errorEl.hidden = true;
+        const checked = [...body.querySelectorAll('.hdm-category-option input:checked')].map((el) => el.value);
+        saveBtn.disabled = true;
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/categories`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ categories: checked }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          m.categories = checked;
+          cell.innerHTML = categoriesHtml(checked);
+          close();
+        } catch (err) {
+          errorEl.hidden = false;
+          errorEl.textContent = `Error: ${err.message}`;
+          saveBtn.disabled = false;
+        }
+      });
+    } catch (err) {
+      body.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+
   function importanceHtml(importance) {
     const glyph = IMPORTANCE_GLYPH[importance];
     if (!glyph) return '';
@@ -416,6 +679,19 @@ export function mount(container) {
     const name = m.fromName || m.fromAddress || 'Unknown';
     const title = m.fromAddress && m.fromName ? ` title="${escapeHtml(m.fromAddress)}"` : '';
     return `<span${title}>${escapeHtml(name)}</span>`;
+  }
+
+  function whoButtonHtml(m) {
+    const unsetClass = m.who ? '' : ' hdm-who-btn--unset';
+    return `<button type="button" class="hdm-who-btn${unsetClass}" data-id="${escapeHtml(m.id)}">${whoButtonContentHtml(m.who)}</button>`;
+  }
+
+  // The unset state is just "+" (by request -- "just have the +", not
+  // "+ Who" stacked, which was tried first and was wrong) -- a set name
+  // stays plain text.
+  function whoButtonContentHtml(who) {
+    if (who) return escapeHtml(who);
+    return '+';
   }
 
   function attachmentsHtml(names) {
@@ -431,8 +707,17 @@ export function mount(container) {
         // own keys) -- only the displayed text drops the leading "N. "
         // ordering prefix, by request ("they were only for forcing order").
         const colour = categoryColoursCache?.[c];
-        const style = colour ? ` style="color:${escapeHtml(colour)};border-color:${escapeHtml(colour)}"` : '';
-        return `<span class="hdm-category"${style}>${escapeHtml(stripCategoryOrderPrefix(c))}</span>`;
+        let style = colour ? `color:${colour};border-color:${colour}` : '';
+        // Action-required categories (by request, Dec 2026) get a
+        // toned-down FILL of their own colour too, not just outline --
+        // color-mix() works regardless of whether `colour` is a hex
+        // value (the live/HELPDESK_CATEGORY_COLOURS source) or a plain
+        // CSS name like "mediumpurple" (the transcribed fallback), so
+        // this needs no format-specific handling either way.
+        if (colour && actionCategoriesCache?.has(c)) {
+          style += `;background:color-mix(in srgb, ${colour} 20%, var(--bg))`;
+        }
+        return `<span class="hdm-category"${style ? ` style="${escapeHtml(style)}"` : ''}>${escapeHtml(stripCategoryOrderPrefix(c))}</span>`;
       })
       .join(' ');
   }

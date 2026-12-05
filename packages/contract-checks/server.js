@@ -775,39 +775,91 @@ async function loadEnrichedItems(processType, sinceIso) {
 const router = express.Router();
 router.use(express.json());
 
+// Groups already-matched orders by client, same shape/sort buildResponse()
+// itself produces for its own byClient -- shared so the Order # search
+// path below returns something the client's existing rendering code
+// (which only ever reads byClient/statusCounts/totalCount, never the
+// filter pipeline that produced them) can display completely unchanged.
+function groupByClient(matched) {
+  const byClientMap = new Map();
+  for (const o of matched) {
+    const key = o.customerId || o.clientName || 'unknown';
+    if (!byClientMap.has(key)) byClientMap.set(key, { customerId: o.customerId, clientName: o.clientName, orders: [] });
+    byClientMap.get(key).orders.push(o);
+  }
+  const byClient = [...byClientMap.values()]
+    .map((g) => ({ ...g, count: g.orders.length }))
+    .sort((a, b) => (a.clientName || '').localeCompare(b.clientName || ''));
+  const statusCounts = {};
+  for (const o of matched) {
+    const key = o.status || 'unknown';
+    statusCounts[key] = (statusCounts[key] || 0) + 1;
+  }
+  return { totalCount: matched.length, statusCounts, byClient };
+}
+
 router.get('/', async (req, res) => {
+  // Order # search ignores EVERY other filter/exclusion, by request (Dec
+  // 2026, confirmed explicitly after asking: "Don't hide anything when
+  // searching order #") -- including the Since/All Dates restriction (a
+  // known order number should be findable regardless of when it was
+  // created), so this is checked BEFORE the since/all validation below,
+  // which would otherwise reject a request that (correctly, per the
+  // client's own load()) sends nothing but orderNumber. This also means
+  // hasHiddenProduct()'s own noise filter (normally applied everywhere
+  // else on this page, unconditionally) is deliberately SKIPPED here --
+  // a true "find this exact order, full stop" tool, nothing hides it.
+  const orderNumberTerm = (req.query.orderNumber || '').trim();
+
   // "All" checkbox in the filter bar, by request -- no date restriction at
   // all, so "since" isn't required in this case (and is ignored if sent
   // anyway -- the checkbox also disables the Since input client-side).
   const allDates = req.query.all === 'true';
   const sinceDate = req.query.since;
-  if (!allDates && (!sinceDate || !/^\d{4}-\d{2}-\d{2}$/.test(sinceDate))) {
+  if (!orderNumberTerm && !allDates && (!sinceDate || !/^\d{4}-\d{2}-\d{2}$/.test(sinceDate))) {
     return res.status(400).json({ error: 'Query param "since" is required in YYYY-MM-DD format (or pass all=true).' });
   }
   try {
-    const startISO = allDates ? null : aestDayBoundsIso(sinceDate).startISO; // AEST midnight of the selected date, not UTC
     const processType = req.query.processType || PROCESS_TYPE;
-    const items = await loadEnrichedItems(processType, startISO);
 
-    const filterTerm = req.query.client;
-    const statusTerm = req.query.status;
-    const productTerm = req.query.product;
-    const includeRenewals = req.query.includeRenewals === 'true';
-    const includeAllRenewals = req.query.includeAllRenewals === 'true';
-    const includeCancelled = req.query.includeCancelled === 'true';
-    const showAllDone = req.query.showAllDone === 'true';
-    const hideRenewalOrProcessingOnly = req.query.hideRenewalOrProcessingOnly === 'true';
+    let totalCount, statusCounts, byClient, filterTerm, statusTerm, productTerm;
+    let includeRenewals, includeAllRenewals, includeCancelled, showAllDone, hideRenewalOrProcessingOnly;
 
-    const { totalCount, statusCounts, byClient } = buildResponse(items, {
-      filterTerm,
-      statusTerm,
-      productTerm,
-      includeRenewals,
-      includeAllRenewals,
-      includeCancelled,
-      showAllDone,
-      hideRenewalOrProcessingOnly,
-    });
+    if (orderNumberTerm) {
+      const items = await loadEnrichedItems(processType, null); // unbounded -- ignores since/all entirely
+      const matched = items.filter((o) => matchesWildcard(o.orderNumber || '', orderNumberTerm));
+      ({ totalCount, statusCounts, byClient } = groupByClient(matched));
+      // Reported back as "nothing excluded" -- true here, since every
+      // one of these gates was skipped, not just defaulted.
+      includeRenewals = true;
+      includeAllRenewals = true;
+      includeCancelled = true;
+      showAllDone = true;
+      hideRenewalOrProcessingOnly = false;
+    } else {
+      const startISO = allDates ? null : aestDayBoundsIso(sinceDate).startISO; // AEST midnight of the selected date, not UTC
+      const items = await loadEnrichedItems(processType, startISO);
+
+      filterTerm = req.query.client;
+      statusTerm = req.query.status;
+      productTerm = req.query.product;
+      includeRenewals = req.query.includeRenewals === 'true';
+      includeAllRenewals = req.query.includeAllRenewals === 'true';
+      includeCancelled = req.query.includeCancelled === 'true';
+      showAllDone = req.query.showAllDone === 'true';
+      hideRenewalOrProcessingOnly = req.query.hideRenewalOrProcessingOnly === 'true';
+
+      ({ totalCount, statusCounts, byClient } = buildResponse(items, {
+        filterTerm,
+        statusTerm,
+        productTerm,
+        includeRenewals,
+        includeAllRenewals,
+        includeCancelled,
+        showAllDone,
+        hideRenewalOrProcessingOnly,
+      }));
+    }
     // Only the orders actually being returned, by request -- see
     // attachTicketDetails()'s own comment for why this runs after
     // filtering, not before. Run together, not sequentially -- they hit
@@ -821,9 +873,10 @@ router.get('/', async (req, res) => {
 
     res.json({
       asOf: new Date().toISOString(),
-      sinceDate: allDates ? null : sinceDate,
-      allDates,
+      sinceDate: orderNumberTerm || allDates ? null : sinceDate,
+      allDates: orderNumberTerm ? true : allDates, // true here reflects reality -- the search was unbounded, not defaulted
       processType,
+      orderNumberTerm: orderNumberTerm || null,
       filterTerm: filterTerm || null,
       statusTerm: statusTerm || null,
       productTerm: productTerm || null,

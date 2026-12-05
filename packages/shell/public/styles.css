@@ -8582,6 +8582,133 @@ tbody tr[draggable="true"] {
 .hdm-col-move {
   white-space: nowrap;
 }
+/* "Who" column -- a button styled like a plain name chip (by request,
+   with a reference screenshot), but yellow-shaded rather than the
+   screenshot's own grey. Unset shows just "+" in a dashed variant, by
+   request ("just have the +", not "+ Who" stacked, which was tried
+   first and was wrong) -- a set name is plain text, same button. */
+.hdm-who-btn {
+  border: 1px solid #eab308;
+  border-radius: 6px;
+  background: #fef9c3;
+  color: #713f12;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.hdm-who-btn:hover {
+  background: #fef08a;
+}
+.hdm-who-btn--unset {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+}
+.hdm-who-btn--unset:hover {
+  background: #fef9c3;
+}
+/* "Who" entry popup -- same position:fixed/click-anchored/dismiss
+   mechanics as .hdm-move-confirm-popup, but with a text input the
+   dismiss listener must NOT fire for (see showWhoPopup()'s own
+   popup.contains(e.target) guard). */
+.hdm-who-popup {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  padding: 0.6rem;
+  width: 15rem;
+}
+.hdm-who-popup-input {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
+}
+.hdm-who-popup-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+.hdm-who-popup-clear,
+.hdm-who-popup-cancel {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.25rem 0.7rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.hdm-categories-cell {
+  cursor: pointer;
+}
+.hdm-categories-cell:hover {
+  background: var(--card);
+}
+/* "Set Categories" popup -- a checklist, roughly 3 columns wide, by
+   request ("a popup with all the choices but in about 3 x 4"). Inside
+   the shared .history-modal-panel/.history-modal-body shell. */
+.hdm-category-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem 0.6rem;
+  margin-bottom: 0.75rem;
+}
+.hdm-category-option {
+  --hdm-category-colour: var(--muted);
+  display: block;
+  position: relative;
+  cursor: pointer;
+}
+/* The real checkbox is visually hidden but still a real, focusable,
+   keyboard-operable input -- `input:checked + .hdm-category-pill` is
+   what reflects the toggle, a plain CSS sibling selector, so the
+   checked/unchecked look stays correct with no JS re-render needed. */
+.hdm-category-option input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+/* Styled like the same coloured pills the table itself already shows
+   categories as (by request) -- unchecked is an outline in that colour,
+   checked fills solid. A category with no assigned colour (see
+   HELPDESK_CATEGORY_COLOURS) falls back to the neutral --muted border/
+   text, same as the table's own uncoloured pills. */
+.hdm-category-pill {
+  display: block;
+  text-align: center;
+  padding: 0.3rem 0.5rem;
+  border-radius: 999px;
+  border: 1.5px solid var(--hdm-category-colour);
+  color: var(--hdm-category-colour);
+  background: transparent;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.hdm-category-option input:checked + .hdm-category-pill {
+  background: var(--hdm-category-colour);
+  color: white;
+}
+.hdm-category-option input:focus-visible + .hdm-category-pill {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.hdm-category-modal-actions {
+  display: flex;
+  gap: 0.5rem;
+}
 /* Bigger than the browser default, by request ("a little bit bigger so
    that it's easier to tick") -- applies to both the per-row checkbox and
    the header's "select all". */
