@@ -138,6 +138,71 @@ function installErrorSanitizer(axiosInstance) {
     }
   );
 }
+
+// Global, PROCESS-WIDE concurrency gate on the one shared client.axios
+// instance (by request, Dec 2026, after a real, repeated "API Threshold
+// exceeded" email storm). Root cause, confirmed by reading the actual
+// code: Today Things' own warmCache() fires 6 things concurrently via
+// one Promise.all, one of which (buildThisWeek()) calls straight into
+// Coming Soon's buildAllSections(), which fires its OWN Promise.all
+// across 2 sections, one of which fires its OWN
+// mapWithConcurrency(ids, 3, ...) for contract quantities. Every one of
+// those LOCAL throttles correctly caps itself at 3 -- but none of them
+// know about each other, so on a cold cache the REAL concurrent request
+// count at the network level can spike well past 3 when several of
+// these batches happen to overlap. mapWithConcurrency() above only ever
+// reduces what ONE call site fires; this is the complementary, GLOBAL
+// layer underneath all of them: no matter how many different features,
+// pages, or background warmers try to fire Autotask calls at the same
+// moment, the actual outgoing HTTP request count across the WHOLE
+// process never exceeds Autotask's own real thread limit. Implemented
+// as axios interceptors (request acquires a slot, response/error always
+// releases it) rather than touching every call site, so it automatically
+// protects any future code that calls through getClient() too, not just
+// what's fixed today. Registered AFTER installErrorSanitizer (both are
+// response interceptors) deliberately -- a 429 retry there replays the
+// request as a brand-new one that acquires its own fresh slot, while the
+// ORIGINAL request's slot is only released once that whole retry chain
+// finally settles; worst case this holds a slot slightly longer during a
+// rare 429-retry storm (fewer available slots for other work briefly),
+// never longer than that and never the other way around (the gate is
+// never bypassed, only ever conservative).
+const AUTOTASK_GLOBAL_CONCURRENCY_LIMIT = 3;
+function installConcurrencyGate(axiosInstance, limit) {
+  if (!axiosInstance || axiosInstance.__concurrencyGateInstalled) return;
+  axiosInstance.__concurrencyGateInstalled = true;
+  let inFlight = 0;
+  const queue = [];
+  function acquire() {
+    if (inFlight < limit) {
+      inFlight += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => queue.push(resolve));
+  }
+  function release() {
+    inFlight -= 1;
+    const next = queue.shift();
+    if (next) {
+      inFlight += 1;
+      next();
+    }
+  }
+  axiosInstance.interceptors.request.use(async (config) => {
+    await acquire();
+    return config;
+  });
+  axiosInstance.interceptors.response.use(
+    (response) => {
+      release();
+      return response;
+    },
+    (error) => {
+      release();
+      return Promise.reject(error);
+    }
+  );
+}
 // Patches the bare axios module itself (the default export every OTHER
 // external client on this dashboard -- ingram-client/itglue-client/
 // saasalerts-client/strety-client -- calls directly via axios.get/post(),
@@ -167,6 +232,9 @@ function getClient() {
       // from the default axios export, so this needs its own explicit
       // patch call.
       installErrorSanitizer(client.axios);
+      // Registered AFTER installErrorSanitizer -- see installConcurrencyGate()'s
+      // own header comment for why that order matters.
+      installConcurrencyGate(client.axios, AUTOTASK_GLOBAL_CONCURRENCY_LIMIT);
       // autotask-node ties RESPONSE decompression to the same enableCompression
       // flag we set to false above (it passes `decompress: enableCompression`
       // to axios.create()) -- so disabling REQUEST gzip (the actual fix needed,

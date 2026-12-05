@@ -9173,6 +9173,18 @@ tbody tr[draggable="true"] {
   font-size: 0.85rem;
   line-height: 1;
   padding: 0 0.1rem;
+  /* The download button is an <a>, not a <button> (see
+     downloadEmlButtonHtml()) -- without this, the browser's default
+     link underline showed through (by request, Dec 2026, "the worst
+     part"). Harmless on the actual <button> uses of this class too,
+     since those never had an underline to begin with. */
+  text-decoration: none;
+  display: inline-block;
+}
+/* Bigger than the shared default (by request, Dec 2026) -- the envelope
+   reads small/cramped next to the bulb at the base size. */
+.hdm-download-eml-btn {
+  font-size: 1.15rem;
 }
 .hdm-learn-btn:hover {
   opacity: 0.7;

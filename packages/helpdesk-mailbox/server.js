@@ -630,6 +630,48 @@ router.get('/messages/:id/body', async (req, res) => {
   }
 });
 
+// Download the real .eml (by request, Dec 2026 -- "I'd like to be able
+// to answer an email from here ... open the email (.eml file) in
+// Outlook"): the exact same raw MIME content Create Ticket's own
+// attachment already uses (getMessageRawMime()), just served directly
+// to the browser as a download instead of uploaded to Autotask. Windows
+// hands the downloaded file to whatever's set as the default .eml
+// handler (Outlook, if that's the default) -- this dashboard has no way
+// to know or control that, by design (simplest, most reliable option,
+// by request, over a deep-link into a specific Outlook client).
+//
+// `subject` is an optional query param purely for a readable filename --
+// supplied by the client (which already has it loaded), not re-fetched
+// here. Stripped of anything that isn't safe in a filename/HTTP header
+// value, since it's untrusted user-controllable input even though it's
+// "our own" client sending it.
+function safeEmlFilename(subject, messageId) {
+  const cleaned = String(subject || '')
+    .replace(/[\r\n"]/g, ' ')
+    .replace(/[\\/:*?<>|]/g, '_')
+    .trim()
+    .slice(0, 120);
+  return (cleaned || messageId || 'email') + '.eml';
+}
+router.get('/messages/:id/eml', async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  try {
+    const rawMime = await getMessageRawMime(req.params.id);
+    const buffer = Buffer.from(rawMime, 'base64');
+    const filename = safeEmlFilename(req.query.subject, req.params.id);
+    res.setHeader('Content-Type', 'message/rfc822');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, "'")}"`);
+    res.send(buffer);
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to download .eml:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to download the email.' });
+  }
+});
+
 // "Who" is purely this dashboard's own bookkeeping -- never written to
 // the mailbox via Graph, see db.js's own comment on message_who. A
 // blank/missing `who` clears the assignment (db.setWho() deletes the

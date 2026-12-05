@@ -19,7 +19,7 @@ let activeTab = 'new'; // default tab on open, by request
 // single column at a time (click again to flip direction, click a
 // different column to switch to it); filters are independent per-column
 // substring matches, applied on top of whichever tab is active. "Flags"
-// here means the Learned Rules badge column (the 📡/✅/❌/⚠️ column,
+// here means the Learned Rules badge column (the ❓/✅/❌/✔️/ℹ️/⚠️ column,
 // Dec 2026's own learned-rule feature) -- named differently from the
 // pre-existing "Flag" column (notFlagged/flagged/complete) to avoid
 // confusing the two in code.
@@ -810,14 +810,18 @@ export function mount(container) {
     // counterpart, and those need to read as different at a glance, not
     // just as "both urgent"). Only when NO outcome is set does it fall
     // back to a target-specific default glyph -- ⚠️ for Critical/Urgent,
-    // 📡 for Monitoring. The red-bar/bigger-size styling (see
-    // .hdm-learned-badge--critical in styles.css) is what still marks
-    // something as Critical, independent of which glyph is shown.
+    // ❓ for Monitoring (a deliberate "this needs attention" look, by
+    // request, Dec 2026, after 📡 didn't render well -- also a genuinely
+    // useful nudge, since a missing Outcome is itself worth noticing,
+    // same as the real rule #11 gap this page already caught once). The
+    // red-bar/bigger-size styling (see .hdm-learned-badge--critical in
+    // styles.css) is what still marks something as Critical, independent
+    // of which glyph is shown.
     if (outcome === 'success') return '✅';
     if (outcome === 'failure') return '❌';
     if (outcome === 'resolution') return '✔️';
     if (outcome === 'informational') return 'ℹ️';
-    return targetTab === 'critical' ? '⚠️' : '📡';
+    return targetTab === 'critical' ? '⚠️' : '❓';
   }
   function learnedBadgeHtml(m) {
     if (m.monitoringRule) {
@@ -878,12 +882,26 @@ export function mount(container) {
   // still land directly under the first N buttons of every data row --
   // only the trailing Learn button has no bulk-row counterpart.
   function learnButtonHtml(m) {
-    return `<button type="button" class="hdm-learn-btn" data-id="${escapeHtml(m.id)}" title="Learn: mark as Monitoring/Critical and teach this pattern">📡</button>`;
+    return `<button type="button" class="hdm-learn-btn" data-id="${escapeHtml(m.id)}" title="Learn: mark as Monitoring/Critical and teach this pattern">💡</button>`;
+  }
+
+  // Download the real .eml (by request, Dec 2026 -- "I'd like to be
+  // able to answer an email from here ... open the email (.eml file) in
+  // Outlook"). A plain anchor with Content-Disposition: attachment on
+  // the server side, not a JS-wired button -- clicking it just triggers
+  // a normal browser download, nothing to wire up. Windows hands the
+  // downloaded file to whatever's the default .eml app; this dashboard
+  // has no way to know or target a specific one (the simplest, most
+  // reliable option, by request, over a deep-link into a specific
+  // Outlook client that may not even be what's installed).
+  function downloadEmlButtonHtml(m) {
+    const url = `/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/eml?subject=${encodeURIComponent(m.subject || '')}`;
+    return `<a class="hdm-learn-btn hdm-download-eml-btn" href="${escapeHtml(url)}" title="Download this email (.eml) to open in your mail app">📧</a>`;
   }
 
   function moveButtonsHtml(m) {
     const buttons = destinationsCache ? destinationsCache.map((d) => destinationButtonHtml(d, `data-id="${escapeHtml(m.id)}"`)).join('') : '';
-    return `<div class="hdm-move-buttons">${buttons}${learnButtonHtml(m)}</div>`;
+    return `<div class="hdm-move-buttons">${buttons}${learnButtonHtml(m)}${downloadEmlButtonHtml(m)}</div>`;
   }
 
   // Wires BOTH the per-row quick-move buttons (unchanged single-message
@@ -1529,7 +1547,7 @@ export function mount(container) {
 
     function render() {
       if (allRules.length === 0) {
-        body.innerHTML = '<p class="status">No learned rules yet -- use the 📡 button in the Move column to teach one from a real email.</p>';
+        body.innerHTML = '<p class="status">No learned rules yet -- use the 💡 button in the Move column to teach one from a real email.</p>';
         return;
       }
       const rules = applyRulesFilterSort(allRules);
