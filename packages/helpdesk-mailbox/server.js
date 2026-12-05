@@ -338,13 +338,17 @@ router.get('/messages', async (req, res) => {
       fromAddress: m.from?.emailAddress?.address || null,
       subject: m.subject || '',
     }));
-    const [learnedMonitoringMap, learnedCriticalMap] = await Promise.all([
+    const [learnedMonitoringMap, learnedCriticalMap, learnedDeleteMap] = await Promise.all([
       matchLearnedRulesForTab(ruleCandidates, 'monitoring').catch((err) => {
         console.error('Helpdesk Mailbox: failed to evaluate learned Monitoring rules:', err.message);
         return new Map();
       }),
       matchLearnedRulesForTab(ruleCandidates, 'critical').catch((err) => {
         console.error('Helpdesk Mailbox: failed to evaluate learned Critical rules:', err.message);
+        return new Map();
+      }),
+      matchLearnedRulesForTab(ruleCandidates, 'delete').catch((err) => {
+        console.error('Helpdesk Mailbox: failed to evaluate learned Delete rules:', err.message);
         return new Map();
       }),
     ]);
@@ -382,12 +386,18 @@ router.get('/messages', async (req, res) => {
         hasTicket: subjectHasTicketNumber(subject),
         isMonitoring: isMonitoringMessage(fromAddress, subject) || learnedMonitoringMap.has(m.id),
         isCritical: isCriticalMessage(subject, importance) || learnedCriticalMap.has(m.id),
+        // Classification-only, same as Monitoring/Critical -- NEVER
+        // actually deletes anything itself (by request, Dec 2026: "just
+        // mark an email to be deleted"), just tags it for a technician
+        // to review and delete themselves.
+        isMarkedForDeletion: learnedDeleteMap.has(m.id),
         // Which learned rule matched (if any) + its outcome/note, for the
         // Monitoring tab's own badge/colour (by request, Dec 2026 --
         // "recognise monitoring items as success notifications" etc.)
         // and so a technician can see WHY something's flagged.
         monitoringRule: learnedMonitoringMap.get(m.id) || null,
         criticalRule: learnedCriticalMap.get(m.id) || null,
+        deleteRule: learnedDeleteMap.get(m.id) || null,
       };
     });
     res.json({ mailbox: MAILBOX, messages });
@@ -1529,7 +1539,12 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
 // Validation lives here (not db.js), same split as every other
 // route/db.js pair in this file -- db.js stores whatever it's given,
 // the route decides whether that's a valid rule.
-const RULE_TARGET_TABS = ['monitoring', 'critical'];
+// "delete" (by request, Dec 2026 -- "I need an option to just mark an
+// email to be deleted") is classification-only, same philosophy as
+// monitoring/critical -- it never actually deletes anything itself, it
+// just tags a message so a technician can review and delete it
+// themselves (a new "To Delete" tab + badge).
+const RULE_TARGET_TABS = ['monitoring', 'critical', 'delete'];
 const RULE_OUTCOMES = ['success', 'failure', 'informational', 'resolution'];
 function parseRuleBody(body) {
   const targetTab = String(body.targetTab || '').trim();

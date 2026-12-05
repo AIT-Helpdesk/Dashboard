@@ -9212,6 +9212,11 @@ tbody tr[draggable="true"] {
   border-left-color: #dc2626;
   font-size: 1.05rem;
 }
+/* "To Delete" (by request, Dec 2026) -- same grey as its tab, so the
+   badge and the tab always read as the same category at a glance. */
+.hdm-learned-badge--delete {
+  border-left-color: #57534e;
+}
 
 /* Learned Rules management modal (by request, Dec 2026) -- wider than
    the default .history-modal-panel, same override pattern as
@@ -9466,6 +9471,15 @@ tbody tr[draggable="true"] {
 .rmmf-tab.hdm-tab--purple:hover {
   background: #9333ea;
   border-color: #9333ea;
+  color: #fff;
+}
+/* "To Delete" (by request, Dec 2026) -- a muted grey, reading as "this
+   is going away" rather than another bright attention-grabbing hue,
+   distinct from every other tab colour already in use. */
+.rmmf-tab.hdm-tab--grey,
+.rmmf-tab.hdm-tab--grey:hover {
+  background: #57534e;
+  border-color: #57534e;
   color: #fff;
 }
 /* Monitoring's own colour (by request, Dec 2026 -- "distinct from all

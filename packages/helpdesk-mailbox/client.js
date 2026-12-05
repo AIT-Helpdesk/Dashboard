@@ -26,11 +26,13 @@ let activeTab = 'new'; // default tab on open, by request
 let hdmSort = { column: null, direction: 'asc' };
 let hdmFilters = { receivedDateTime: '', fromName: '', who: '', categories: '', subject: '', learnedBadge: '' };
 function hdmFlagSortKey(m) {
-  if (m.criticalRule) return '0-critical';
-  if (m.monitoringRule) return `1-monitoring-${m.monitoringRule.outcome || 'none'}`;
-  return '2-none';
+  if (m.deleteRule) return '0-delete';
+  if (m.criticalRule) return '1-critical';
+  if (m.monitoringRule) return `2-monitoring-${m.monitoringRule.outcome || 'none'}`;
+  return '3-none';
 }
 function hdmFlagFilterValue(m) {
+  if (m.deleteRule) return 'delete';
   if (m.criticalRule) return 'critical';
   if (m.monitoringRule) return `monitoring:${m.monitoringRule.outcome || 'none'}`;
   return 'none';
@@ -103,6 +105,7 @@ const HDM_TABS = [
   { key: 'hasTicket', label: 'Has a Ticket', colorClass: 'hdm-tab--blue-dark' },
   { key: 'monitoring', label: 'Monitoring', colorClass: 'hdm-tab--teal' },
   { key: 'critical', label: 'Critical/Urgent', colorClass: 'hdm-tab--red' },
+  { key: 'toDelete', label: 'To Delete', colorClass: 'hdm-tab--grey' },
   { key: 'allocated', label: 'Allocated', colorClass: 'hdm-tab--yellow', workflow: true },
   { key: 'fromInternal', label: 'From Internal', colorClass: 'hdm-tab--purple' },
   { key: 'other', label: 'Other' },
@@ -121,6 +124,8 @@ function messageMatchesTab(m, tabKey) {
       return !!m.isMonitoring;
     case 'critical':
       return !!m.isCritical;
+    case 'toDelete':
+      return !!m.isMarkedForDeletion;
     case 'allocated':
       return !!m.who;
     case 'fromInternal':
@@ -718,6 +723,7 @@ export function mount(container) {
   // the way sharing one cell did the first time this was tried.
   const HDM_LEARNED_FILTER_OPTIONS = [
     { value: '', label: 'All' },
+    { value: 'delete', label: 'To Delete' },
     { value: 'critical', label: 'Critical/Urgent' },
     { value: 'monitoring:success', label: 'Monitoring: Success' },
     { value: 'monitoring:failure', label: 'Monitoring: Failure' },
@@ -802,6 +808,11 @@ export function mount(container) {
   // PREVIEW column, by request, Dec 2026 -- "show which icon will
   // appear on these rule rows") -- one glyph mapping, used both places,
   // so they can never drift out of sync with each other.
+  function targetTabLabel(targetTab) {
+    if (targetTab === 'critical') return 'Critical/Urgent';
+    if (targetTab === 'delete') return 'To Delete';
+    return 'Monitoring';
+  }
   function learnedGlyphFor(targetTab, outcome) {
     // Outcome drives the glyph regardless of target (by request, Dec
     // 2026 -- "why do these failure and resolution have the same
@@ -817,13 +828,35 @@ export function mount(container) {
     // red-bar/bigger-size styling (see .hdm-learned-badge--critical in
     // styles.css) is what still marks something as Critical, independent
     // of which glyph is shown.
+    // "delete" ignores outcome entirely -- classification-only (by
+    // request, Dec 2026: "just mark an email to be deleted"), it never
+    // actually deletes anything itself, so there's no success/failure
+    // concept here, just one consistent "marked for review/deletion"
+    // glyph.
+    if (targetTab === 'delete') return '🗑️';
     if (outcome === 'success') return '✅';
     if (outcome === 'failure') return '❌';
     if (outcome === 'resolution') return '✔️';
     if (outcome === 'informational') return 'ℹ️';
     return targetTab === 'critical' ? '⚠️' : '❓';
   }
+  // Which CSS modifier (left-bar colour/size) a target gets -- shared by
+  // both the real message badge and the Rules list's own icon preview,
+  // so the two can never drift apart.
+  function learnedBadgeClassFor(targetTab) {
+    if (targetTab === 'critical') return ' hdm-learned-badge--critical';
+    if (targetTab === 'delete') return ' hdm-learned-badge--delete';
+    return '';
+  }
   function learnedBadgeHtml(m) {
+    // Delete takes top precedence (by request, Dec 2026) -- if something's
+    // been marked for deletion, that's the most actionable thing to show,
+    // ahead of whatever else it might also match.
+    if (m.deleteRule) {
+      const glyph = learnedGlyphFor('delete', m.deleteRule.outcome);
+      const title = m.deleteRule.note ? `Learned (To Delete): ${m.deleteRule.note}` : 'Learned: marked for deletion';
+      return `<span class="hdm-learned-badge${learnedBadgeClassFor('delete')}" title="${escapeHtml(title)}">${glyph}</span> `;
+    }
     if (m.monitoringRule) {
       const glyph = learnedGlyphFor('monitoring', m.monitoringRule.outcome);
       const title = m.monitoringRule.note ? `Learned (Monitoring): ${m.monitoringRule.note}` : 'Learned Monitoring match';
@@ -832,14 +865,13 @@ export function mount(container) {
     if (m.criticalRule) {
       const glyph = learnedGlyphFor('critical', m.criticalRule.outcome);
       const title = m.criticalRule.note ? `Learned (Critical/Urgent): ${m.criticalRule.note}` : 'Learned Critical/Urgent match';
-      return `<span class="hdm-learned-badge hdm-learned-badge--critical" title="${escapeHtml(title)}">${glyph}</span> `;
+      return `<span class="hdm-learned-badge${learnedBadgeClassFor('critical')}" title="${escapeHtml(title)}">${glyph}</span> `;
     }
     return '';
   }
   function ruleIconHtml(rule) {
     const glyph = learnedGlyphFor(rule.targetTab, rule.outcome);
-    const criticalClass = rule.targetTab === 'critical' ? ' hdm-learned-badge--critical' : '';
-    return `<span class="hdm-learned-badge${criticalClass}">${glyph}</span>`;
+    return `<span class="hdm-learned-badge${learnedBadgeClassFor(rule.targetTab)}">${glyph}</span>`;
   }
 
   function messageRowHtml(m) {
@@ -1273,17 +1305,21 @@ export function mount(container) {
         <div class="history-modal-body">
           <label class="hdm-ticket-field-label">Classify matching emails as</label>
           <select class="hdm-learn-target-select">
-            <option value="monitoring"${initial.targetTab === 'critical' ? '' : ' selected'}>Monitoring</option>
+            <option value="monitoring"${initial.targetTab === 'critical' || initial.targetTab === 'delete' ? '' : ' selected'}>Monitoring</option>
             <option value="critical"${initial.targetTab === 'critical' ? ' selected' : ''}>Critical / Urgent</option>
+            <option value="delete"${initial.targetTab === 'delete' ? ' selected' : ''}>To Delete</option>
           </select>
-          <label class="hdm-ticket-field-label">Outcome <span class="hdm-ticket-optional-hint">(Monitoring only)</span></label>
-          <select class="hdm-learn-outcome-select">
-            <option value=""${initial.outcome ? '' : ' selected'}>(none)</option>
-            <option value="success"${initial.outcome === 'success' ? ' selected' : ''}>Success</option>
-            <option value="failure"${initial.outcome === 'failure' ? ' selected' : ''}>Failure</option>
-            <option value="informational"${initial.outcome === 'informational' ? ' selected' : ''}>Informational</option>
-            <option value="resolution"${initial.outcome === 'resolution' ? ' selected' : ''}>Resolution</option>
-          </select>
+          <div class="hdm-learn-outcome-row"${initial.targetTab === 'delete' ? ' hidden' : ''}>
+            <label class="hdm-ticket-field-label">Outcome <span class="hdm-ticket-optional-hint">(Monitoring only)</span></label>
+            <select class="hdm-learn-outcome-select">
+              <option value=""${initial.outcome ? '' : ' selected'}>(none)</option>
+              <option value="success"${initial.outcome === 'success' ? ' selected' : ''}>Success</option>
+              <option value="failure"${initial.outcome === 'failure' ? ' selected' : ''}>Failure</option>
+              <option value="informational"${initial.outcome === 'informational' ? ' selected' : ''}>Informational</option>
+              <option value="resolution"${initial.outcome === 'resolution' ? ' selected' : ''}>Resolution</option>
+            </select>
+          </div>
+          <p class="hdm-ticket-optional-hint hdm-learn-delete-hint"${initial.targetTab === 'delete' ? '' : ' hidden'}>"To Delete" is classification-only -- it never deletes anything itself, it just tags matching emails on the new "To Delete" tab so a technician can review and delete them.</p>
           <p class="hdm-ticket-optional-hint">Edit any field below to generalise it -- use * for the part that varies between emails of this kind, e.g. "Bootable Screenshot for * SUCCEEDED". Leave a field blank to not match on it at all.</p>
           <label class="hdm-ticket-field-label">Sender name</label>
           <input type="text" class="hdm-learn-sendername-input" value="${escapeHtml(initial.senderNamePattern || '')}" />
@@ -1322,6 +1358,12 @@ export function mount(container) {
       if (e.target === overlay) close();
     });
     overlay.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
+    overlay.querySelector('.hdm-learn-target-select').addEventListener('change', (e) => {
+      const isDelete = e.target.value === 'delete';
+      overlay.querySelector('.hdm-learn-outcome-row').hidden = isDelete;
+      overlay.querySelector('.hdm-learn-delete-hint').hidden = !isDelete;
+      if (isDelete) overlay.querySelector('.hdm-learn-outcome-select').value = '';
+    });
     overlay.querySelector('.hdm-learn-save-btn').addEventListener('click', async (e) => {
       const saveBtn = e.currentTarget;
       const errorEl = overlay.querySelector('.hdm-learn-error');
@@ -1500,7 +1542,7 @@ export function mount(container) {
     let rulesSort = { column: null, direction: 'asc' };
     const RULES_SORT_GETTERS = {
       id: (r) => r.id,
-      targetTab: (r) => (r.targetTab === 'critical' ? 'Critical/Urgent' : 'Monitoring'),
+      targetTab: (r) => targetTabLabel(r.targetTab),
       matches: (r) => ruleMatchSummary(r),
       note: (r) => r.note || '',
       active: (r) => (r.active ? 1 : 0),
@@ -1579,7 +1621,7 @@ export function mount(container) {
               <tr data-rule-id="${r.id}"${r.active ? '' : ' class="at-status-inactive-row"'}>
                 <td>#${r.id}</td>
                 <td class="hdm-col-center">${ruleIconHtml(r)}</td>
-                <td>${r.targetTab === 'critical' ? 'Critical/Urgent' : 'Monitoring'}${r.outcome ? `<div class="hdm-rule-outcome-sub">${escapeHtml(r.outcome)}</div>` : ''}</td>
+                <td>${targetTabLabel(r.targetTab)}${r.outcome ? `<div class="hdm-rule-outcome-sub">${escapeHtml(r.outcome)}</div>` : ''}</td>
                 <td>${ruleMatchSummaryHtml(r)}</td>
                 <td>${escapeHtml(r.note || '—')}</td>
                 <td class="hdm-col-center">${r.active ? 'Yes' : 'No'}</td>
