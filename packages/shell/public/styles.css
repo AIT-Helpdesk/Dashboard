@@ -8834,6 +8834,30 @@ tbody tr[draggable="true"] {
   font: inherit;
   font-size: 0.85rem;
 }
+/* Learn Rule / Edit Rule modal fields (by request, Dec 2026 -- "make all
+   these fields wider") -- these had no width rule at all before, so
+   each one sized itself to its own browser-default width instead of
+   filling the modal. */
+.hdm-learn-target-select,
+.hdm-learn-outcome-select,
+.hdm-learn-sendername-input,
+.hdm-learn-senderaddress-input,
+.hdm-learn-recipient-input,
+.hdm-learn-subject-input,
+.hdm-learn-body-input,
+.hdm-learn-note-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+  font-size: 0.85rem;
+  margin-bottom: 0.6rem;
+}
 .hdm-ticket-description-input,
 .hdm-ticket-additional-note-input {
   font-family: inherit;
@@ -9054,6 +9078,41 @@ tbody tr[draggable="true"] {
   font-weight: 400;
   color: var(--muted);
 }
+.hdm-bulk-bar-count .hdm-clear-filters-btn {
+  margin-left: 0.6rem;
+}
+/* Sort/filter (by request, Dec 2026). Sortable column headers get a
+   pointer cursor and a subtle hover, same "this is clickable" affordance
+   convention as every other clickable header/cell on this dashboard. */
+.hdm-sortable {
+  cursor: pointer;
+  user-select: none;
+}
+.hdm-sortable:hover {
+  color: var(--accent);
+}
+/* The filter row sits directly under the real header row -- same
+   "shaded-row-adjacent" idea as the bulk-action row above it, just one
+   row lower. Inputs/selects sized to fit a narrow header cell, not the
+   full-width form-field look .hdm-ticket-* inputs use elsewhere. */
+.hdm-filter-row th {
+  padding: 0.2rem 0.4rem;
+  border-top: none;
+}
+.hdm-filter-input,
+.hdm-filter-select {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 400;
+  text-transform: none;
+  padding: 0.2rem 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+}
 /* Tighter rows, by request ("like other pages") -- same compact-table
    sizing convention as .contract-services-table/.chk-tce-table elsewhere,
    overriding the dashboard-wide th/td default (0.5rem 1rem / 0.9rem). */
@@ -9102,6 +9161,125 @@ tbody tr[draggable="true"] {
 .hdm-move-btn--yellow {
   background: #fde047;
   color: #1a1a1a;
+}
+/* Learn Rule button (by request, Dec 2026) -- "a symbol representing
+   monitoring", visually distinct from the pill-shaped move-destination
+   buttons it sits beside (plain icon, no fill), since it doesn't move
+   the email anywhere -- it opens the "teach a pattern" modal instead. */
+.hdm-learn-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0 0.1rem;
+}
+.hdm-learn-btn:hover {
+  opacity: 0.7;
+}
+/* Learned-rule badge next to Subject -- see learnedBadgeHtml() in
+   client.js. Plain inline glyph, no background, so it reads as an
+   annotation rather than another coloured pill competing with the
+   category/flag pills elsewhere on the row. */
+/* A thin coloured left bar (by request, Dec 2026 -- the boxed-icon
+   look tried first "looks too ugly") -- teal for Monitoring, red for
+   Critical/Urgent, same two colours as their own tabs, so the two are
+   told apart at a glance on the New tab without boxing the glyph
+   itself. */
+.hdm-learned-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 0.4rem;
+  padding-left: 0.4rem;
+  border-left: 3px solid #0d9488;
+  font-size: 0.85rem;
+}
+/* Also bigger, by request ("make the yellow triangle warning icon a
+   little bigger"). */
+.hdm-learned-badge--critical {
+  border-left-color: #dc2626;
+  font-size: 1.05rem;
+}
+
+/* Learned Rules management modal (by request, Dec 2026) -- wider than
+   the default .history-modal-panel, same override pattern as
+   .hdm-ticket-modal-panel. */
+.hdm-rules-modal-panel {
+  max-width: 64rem;
+}
+.hdm-rules-filter-row {
+  margin-bottom: 0.6rem;
+}
+.hdm-rules-filter-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.hdm-rules-table {
+  width: 100%;
+}
+/* Smaller text (by request, Dec 2026) -- same "reads as too chunky
+   otherwise" reasoning as DNS Check's/Autotask Codes' own tighter-row
+   overrides. */
+.hdm-rules-table td,
+.hdm-rules-table th {
+  font-size: 0.78rem;
+  padding: 0.3rem 0.6rem;
+}
+.hdm-rules-table td {
+  vertical-align: top;
+}
+/* "Matches on" column's own stacked lines (by request -- "separate rows
+   for each entry, bold the label") -- see ruleMatchSummaryHtml(). */
+.hdm-rules-table td div + div {
+  margin-top: 0.2rem;
+}
+/* Outcome shown under the Target value (by request, Dec 2026) instead
+   of its own column -- small/muted, same "secondary info" treatment as
+   .hdm-ticket-optional-hint elsewhere on this page. */
+.hdm-rule-outcome-sub {
+  margin-top: 0.15rem;
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--muted);
+}
+.hdm-rule-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  align-items: flex-start;
+  white-space: nowrap;
+}
+.hdm-rule-delete-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.78rem;
+  padding: 0;
+  text-decoration: underline;
+}
+.hdm-rule-delete-btn--confirm {
+  color: #dc2626;
+  font-weight: 700;
+}
+.hdm-rule-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.hdm-rule-history-list li {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.5rem;
 }
 
 /* Tiny click-anchored confirm popup for a move action, by request ("so
@@ -9241,6 +9419,16 @@ tbody tr[draggable="true"] {
 .rmmf-tab.hdm-tab--purple:hover {
   background: #9333ea;
   border-color: #9333ea;
+  color: #fff;
+}
+/* Monitoring's own colour (by request, Dec 2026 -- "distinct from all
+   the others, especially Critical/Urgent") -- teal, clearly its own hue
+   against green/red/yellow/both blues/purple already in use, and reads
+   as "status/monitoring" rather than "alert" the way red does. */
+.rmmf-tab.hdm-tab--teal,
+.rmmf-tab.hdm-tab--teal:hover {
+  background: #0d9488;
+  border-color: #0d9488;
   color: #fff;
 }
 .pgr-form-body {

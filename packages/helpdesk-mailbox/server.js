@@ -155,12 +155,124 @@ function isCriticalMessage(subject, importance) {
   return CRITICAL_KEYWORDS.some((kw) => s.includes(kw));
 }
 
+// Learned Rules (by request, Dec 2026) -- extends the deterministic
+// MONITORING_PATTERNS/CRITICAL_KEYWORDS matching above with a UI-managed,
+// per-rule, multi-field matcher (db.js's learned_rules table), ADDITIVELY
+// -- isMonitoring/isCritical further down are true if EITHER the
+// original env-based check OR a learned rule matches, never instead of
+// it, so nothing already working changes. Deliberately NOT auto-moving/
+// auto-ticketing anything -- confirmed: "our actions as a result of
+// these recognitions ... will only relate to which tab they appear on
+// and how we might colour or flag the item ... human oversight will
+// still apply".
+//
+// `*` is a wildcard ANYWHERE in a pattern (not just the edges, unlike
+// matchesWildcard() above) -- confirmed real example: a subject like
+// "Bootable Screenshot for AH-VM-PC01 on AspleyHornets (208810b6d9f0)
+// SUCCEEDED" needs to generalize to "Bootable Screenshot for * SUCCEEDED",
+// wildcard in the MIDDLE. Built as a case-insensitive regex, literal text
+// escaped, `*` -> `.*?`; tested UNANCHORED (a real subject can carry a
+// "RE:"/"FW:" prefix Outlook added, so requiring an exact start/end match
+// would be too brittle). A pattern with no `*` at all is just a plain
+// substring/"contains" match, same convention as every other search box
+// on this dashboard.
+function patternToRegex(pattern) {
+  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, (ch) => (ch === '*' ? '\u0000' : `\\${ch}`));
+  const withWildcards = escaped.split('\u0000').join('.*?');
+  return new RegExp(withWildcards, 'i');
+}
+function matchesPattern(value, pattern) {
+  if (!pattern) return true; // unset field -- not a constraint, always "matches"
+  return patternToRegex(pattern).test(value || '');
+}
+
+// Cheap fields are already in every inbox listing (sender name/address,
+// subject); recipient/body need one extra per-message Graph call (see
+// getMessageBody() -- it already returns both together), so a rule is
+// only ever "expensive" if it sets recipientPattern and/or bodyPattern.
+function ruleIsExpensive(rule) {
+  return !!(rule.recipientPattern || rule.bodyPattern);
+}
+function ruleCheapFieldsMatch(rule, fromName, fromAddress, subject) {
+  return matchesPattern(fromName, rule.senderNamePattern) && matchesPattern(fromAddress, rule.senderAddressPattern) && matchesPattern(subject, rule.subjectPattern);
+}
+function ruleExpensiveFieldsMatch(rule, recipients, body) {
+  const recipientMatch = !rule.recipientPattern || recipients.some((r) => matchesPattern(r.address, rule.recipientPattern) || matchesPattern(r.name, rule.recipientPattern));
+  return recipientMatch && matchesPattern(body, rule.bodyPattern);
+}
+
+// Cap on how many messages get an expensive (body/recipient) check per
+// Inbox load -- a rule using recipient/body is a real, deliberate choice
+// (the rule-editing UI says so plainly), but a single huge inbox load
+// shouldn't trigger dozens of extra Graph calls; this is a safety
+// ceiling, not a design target. Concurrency-limited, same "don't hammer
+// the API" carefulness as this dashboard's Autotask calls elsewhere.
+const LEARNED_RULE_EXPENSIVE_CHECK_CAP = 40;
+const LEARNED_RULE_EXPENSIVE_CONCURRENCY = 4;
+
+// Evaluates ONE target tab's active rules against every message in one
+// Inbox load. Rule order = priority -- the FIRST rule (by id) whose
+// cheap fields match is "the" candidate for that message; if it also
+// needs an expensive check and that check fails, the message is simply
+// not matched by this tab's rules at all (no falling through to a
+// second candidate rule) -- keeps this at one fetch per message, worst
+// case, and predictable: tighten/reorder rules for more precision.
+// Returns messageId -> {ruleId, outcome, note}.
+async function matchLearnedRulesForTab(candidates, targetTab) {
+  const rules = db.listActiveRulesFor(targetTab);
+  const result = new Map();
+  if (rules.length === 0) return result;
+
+  const expensiveCandidates = [];
+  for (const m of candidates) {
+    for (const rule of rules) {
+      if (!ruleCheapFieldsMatch(rule, m.fromName, m.fromAddress, m.subject)) continue;
+      if (!ruleIsExpensive(rule)) {
+        result.set(m.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note });
+      } else if (expensiveCandidates.length < LEARNED_RULE_EXPENSIVE_CHECK_CAP) {
+        expensiveCandidates.push({ message: m, rule });
+      } else {
+        console.error(`Helpdesk Mailbox: learned-rule expensive-check cap (${LEARNED_RULE_EXPENSIVE_CHECK_CAP}) reached for "${targetTab}" -- some messages were not checked against recipient/body rules this load.`);
+      }
+      break; // first matching rule wins for this message
+    }
+  }
+
+  let i = 0;
+  async function worker() {
+    while (i < expensiveCandidates.length) {
+      const { message, rule } = expensiveCandidates[i++];
+      try {
+        const { body, toRecipients, ccRecipients } = await getMessageBody(message.id);
+        const recipients = [...toRecipients, ...ccRecipients];
+        if (ruleExpensiveFieldsMatch(rule, recipients, body)) {
+          result.set(message.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note });
+        }
+      } catch (err) {
+        console.error(`Helpdesk Mailbox: failed to fetch body for learned-rule check on message ${message.id}:`, err.message);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: LEARNED_RULE_EXPENSIVE_CONCURRENCY }, worker));
+  return result;
+}
+
 // Every route on this router runs behind the shell's own requireAuth, so
 // req.session.user is always present -- same actorFrom() shape
 // packages/packages-received/server.js's own helper already uses,
 // resolving who's acting from the session, never from the request body.
 function actorFrom(req) {
   return { email: req.session.user.email, name: req.session.user.name };
+}
+// db.js's audit-trail functions (setTicket/setWho/recordMove, and now
+// the Learned Rules ones below) all take {userEmail, userName}, not
+// actorFrom()'s own {email, name} shape -- every existing call site
+// remaps this inline (e.g. `{ userEmail: actor.email, userName: actor.name }`);
+// this is that same remap, factored out since the Learned Rules routes
+// call it four times.
+function dbActor(req) {
+  const actor = actorFrom(req);
+  return { userEmail: actor.email, userName: actor.name };
 }
 
 // Excludes two kinds of noise from the Attached column (by request, Dec
@@ -217,6 +329,25 @@ router.get('/messages', async (req, res) => {
     const internetMessageIds = raw.map((m) => m.internetMessageId).filter(Boolean);
     const whoMap = db.getWhoMap(internetMessageIds);
     const ticketMap = db.getTicketMap(internetMessageIds);
+    // Learned Rules (by request, Dec 2026) -- evaluated once per Inbox
+    // load, additively alongside the env-based checks above (see
+    // matchLearnedRulesForTab()'s own header comment).
+    const ruleCandidates = raw.map((m) => ({
+      id: m.id,
+      fromName: m.from?.emailAddress?.name || null,
+      fromAddress: m.from?.emailAddress?.address || null,
+      subject: m.subject || '',
+    }));
+    const [learnedMonitoringMap, learnedCriticalMap] = await Promise.all([
+      matchLearnedRulesForTab(ruleCandidates, 'monitoring').catch((err) => {
+        console.error('Helpdesk Mailbox: failed to evaluate learned Monitoring rules:', err.message);
+        return new Map();
+      }),
+      matchLearnedRulesForTab(ruleCandidates, 'critical').catch((err) => {
+        console.error('Helpdesk Mailbox: failed to evaluate learned Critical rules:', err.message);
+        return new Map();
+      }),
+    ]);
     const messages = raw.map((m) => {
       const fromAddress = m.from?.emailAddress?.address || null;
       const subject = m.subject || '';
@@ -249,8 +380,14 @@ router.get('/messages', async (req, res) => {
         isFromClient: !!(fromAddress && fromClientMap[fromAddress.trim().toLowerCase()] && !fromInternalMap[fromAddress.trim().toLowerCase()]),
         isFromInternal: !!(fromAddress && fromInternalMap[fromAddress.trim().toLowerCase()]),
         hasTicket: subjectHasTicketNumber(subject),
-        isMonitoring: isMonitoringMessage(fromAddress, subject),
-        isCritical: isCriticalMessage(subject, importance),
+        isMonitoring: isMonitoringMessage(fromAddress, subject) || learnedMonitoringMap.has(m.id),
+        isCritical: isCriticalMessage(subject, importance) || learnedCriticalMap.has(m.id),
+        // Which learned rule matched (if any) + its outcome/note, for the
+        // Monitoring tab's own badge/colour (by request, Dec 2026 --
+        // "recognise monitoring items as success notifications" etc.)
+        // and so a technician can see WHY something's flagged.
+        monitoringRule: learnedMonitoringMap.get(m.id) || null,
+        criticalRule: learnedCriticalMap.get(m.id) || null,
       };
     });
     res.json({ mailbox: MAILBOX, messages });
@@ -1342,6 +1479,103 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
   } catch (err) {
     console.error('Helpdesk Mailbox: failed to add to existing ticket:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.' });
+  }
+});
+
+// Learned Rules management (by request, Dec 2026) -- "a lookup button
+// at the top of the page to delete, edit, and duplicate these rules".
+// Validation lives here (not db.js), same split as every other
+// route/db.js pair in this file -- db.js stores whatever it's given,
+// the route decides whether that's a valid rule.
+const RULE_TARGET_TABS = ['monitoring', 'critical'];
+const RULE_OUTCOMES = ['success', 'failure', 'informational', 'resolution'];
+function parseRuleBody(body) {
+  const targetTab = String(body.targetTab || '').trim();
+  if (!RULE_TARGET_TABS.includes(targetTab)) throw new Error(`targetTab must be one of: ${RULE_TARGET_TABS.join(', ')}.`);
+  const outcome = body.outcome ? String(body.outcome).trim() : null;
+  if (outcome && !RULE_OUTCOMES.includes(outcome)) throw new Error(`outcome must be one of: ${RULE_OUTCOMES.join(', ')}.`);
+  const fields = {
+    targetTab,
+    outcome,
+    senderNamePattern: body.senderNamePattern ? String(body.senderNamePattern).trim() : null,
+    senderAddressPattern: body.senderAddressPattern ? String(body.senderAddressPattern).trim() : null,
+    recipientPattern: body.recipientPattern ? String(body.recipientPattern).trim() : null,
+    subjectPattern: body.subjectPattern ? String(body.subjectPattern).trim() : null,
+    bodyPattern: body.bodyPattern ? String(body.bodyPattern).trim() : null,
+    note: body.note ? String(body.note).trim() : null,
+    active: body.active !== false,
+  };
+  if (!fields.senderNamePattern && !fields.senderAddressPattern && !fields.recipientPattern && !fields.subjectPattern && !fields.bodyPattern) {
+    throw new Error('At least one match field (sender name/address, recipient, subject, or body) is required.');
+  }
+  return fields;
+}
+
+router.get('/learned-rules', (req, res) => {
+  try {
+    res.json({ rules: db.listRules() });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to list learned rules:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/learned-rules/:id/history', (req, res) => {
+  try {
+    res.json({ history: db.listRuleHistory(Number(req.params.id)) });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to load learned rule history:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/learned-rules', express.json(), (req, res) => {
+  try {
+    const fields = parseRuleBody(req.body || {});
+    const rule = db.createRule(fields, dbActor(req));
+    res.json({ rule });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.put('/learned-rules/:id', express.json(), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getRule(id);
+    if (!existing) return res.status(404).json({ error: 'Rule not found.' });
+    // Merged against the existing row so a partial edit (e.g. just the
+    // note) still passes full validation, same "merge then validate"
+    // shape client.js's own ticket-note editing already uses.
+    const fields = parseRuleBody({ ...existing, ...req.body });
+    const rule = db.updateRule(id, fields, dbActor(req));
+    res.json({ rule });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/learned-rules/:id', (req, res) => {
+  try {
+    const deleted = db.deleteRule(Number(req.params.id), dbActor(req));
+    if (!deleted) return res.status(404).json({ error: 'Rule not found.' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to delete learned rule:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/learned-rules/:id/duplicate', express.json(), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getRule(id);
+    if (!existing) return res.status(404).json({ error: 'Rule not found.' });
+    const overrides = req.body && Object.keys(req.body).length > 0 ? parseRuleBody({ ...existing, ...req.body }) : {};
+    const rule = db.duplicateRule(id, overrides, dbActor(req));
+    res.json({ rule });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 

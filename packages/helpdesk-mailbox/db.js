@@ -282,6 +282,267 @@ function listRecentMoves(limit = 200) {
   return db.prepare('SELECT * FROM move_log ORDER BY at DESC LIMIT $limit').all({ $limit: Math.min(limit, 1000) });
 }
 
+// Learned Rules (by request, Dec 2026) -- "a learning system for
+// Monitoring emails ... a set of these will need to be kept in a table
+// ... a lookup button ... to delete, edit, and duplicate these rules ...
+// who marked the item ... should be recorded and a history of changes
+// ... maintained". Deliberately NOT auto-moving/auto-ticketing anything
+// (confirmed: "our actions as a result of these recognitions ... will
+// only relate to which tab they appear on and how we might colour or
+// flag the item ... human oversight will still apply") -- a rule only
+// ever feeds the existing isMonitoring/isCritical tab-membership flags
+// plus an outcome badge, same shape as the pre-existing env-var-driven
+// MONITORING_PATTERNS/CRITICAL_KEYWORDS this extends (additively, not a
+// replacement -- see server.js).
+//
+// Every match field is OPTIONAL and independent -- a blank field is
+// never checked; every field that IS set must match (AND) for the rule
+// to fire. sender_name/sender_address/subject are "cheap" (already in
+// every inbox listing); recipient/body need an extra per-message Graph
+// call (see server.js's matchLearnedRules()), so they're short-circuited
+// to only run once the cheap fields already match.
+//
+// learned_rules_history is append-only and deliberately NOT cascade-
+// deleted when a rule is removed -- same "audit trail outlives the
+// editable state it describes" reasoning as move_log vs. message_who --
+// so "what did rule #12 used to say before it was deleted" stays
+// answerable.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS learned_rules (
+    id INTEGER PRIMARY KEY,
+    target_tab TEXT NOT NULL,
+    outcome TEXT,
+    sender_name_pattern TEXT,
+    sender_address_pattern TEXT,
+    recipient_pattern TEXT,
+    subject_pattern TEXT,
+    body_pattern TEXT,
+    note TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    created_by_email TEXT NOT NULL,
+    created_by_name TEXT,
+    updated_at TEXT NOT NULL,
+    updated_by_email TEXT NOT NULL,
+    updated_by_name TEXT
+  );
+`);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS learned_rules_history (
+    id INTEGER PRIMARY KEY,
+    rule_id INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    user_email TEXT NOT NULL,
+    user_name TEXT,
+    action TEXT NOT NULL,
+    summary TEXT NOT NULL
+  );
+`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_learned_rules_history_rule_id ON learned_rules_history (rule_id)');
+
+// Guarded migration (by request, Dec 2026 -- "Can we not reuse
+// numbers"): learned_rules' first version used a plain
+// `INTEGER PRIMARY KEY`, which SQLite reuses (the lowest unused rowid)
+// after a delete -- a later rule could then get an already-deleted
+// rule's old id, making listRuleHistory() show BOTH rules' history
+// mixed together as if they were one. AUTOINCREMENT (backed by SQLite's
+// own sqlite_sequence tracking table) guarantees a strictly-increasing
+// id for the life of this table, even across every row ever deleted.
+// SQLite can't ALTER a PRIMARY KEY in place, so this recreates the
+// table (copying every existing row over unchanged) the same one-time
+// way message_who's own schema migration above does. Verified against
+// a full copy of the real data.db before shipping: all rows preserved
+// identically, idempotent on re-run, and a deleted id is never reused
+// afterward -- see the session this was built in for the test.
+const learnedRulesTableInfo = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='learned_rules'").get();
+if (learnedRulesTableInfo && !/AUTOINCREMENT/i.test(learnedRulesTableInfo.sql)) {
+  db.exec('ALTER TABLE learned_rules RENAME TO learned_rules_old');
+  db.exec(`
+    CREATE TABLE learned_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      target_tab TEXT NOT NULL,
+      outcome TEXT,
+      sender_name_pattern TEXT,
+      sender_address_pattern TEXT,
+      recipient_pattern TEXT,
+      subject_pattern TEXT,
+      body_pattern TEXT,
+      note TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      created_by_email TEXT NOT NULL,
+      created_by_name TEXT,
+      updated_at TEXT NOT NULL,
+      updated_by_email TEXT NOT NULL,
+      updated_by_name TEXT
+    );
+  `);
+  db.exec(`
+    INSERT INTO learned_rules (id, target_tab, outcome, sender_name_pattern, sender_address_pattern, recipient_pattern, subject_pattern, body_pattern, note, active, created_at, created_by_email, created_by_name, updated_at, updated_by_email, updated_by_name)
+    SELECT id, target_tab, outcome, sender_name_pattern, sender_address_pattern, recipient_pattern, subject_pattern, body_pattern, note, active, created_at, created_by_email, created_by_name, updated_at, updated_by_email, updated_by_name
+    FROM learned_rules_old
+  `);
+  db.exec('DROP TABLE learned_rules_old');
+  // Seeded past the highest id EVER used -- current rows AND
+  // history-only ids from an already-deleted rule -- not just the
+  // highest row that happens to still exist right now.
+  const maxFromRules = db.prepare('SELECT MAX(id) AS m FROM learned_rules').get()?.m || 0;
+  const maxFromHistory = db.prepare('SELECT MAX(rule_id) AS m FROM learned_rules_history').get()?.m || 0;
+  const seed = Math.max(maxFromRules, maxFromHistory);
+  const existingSeqRow = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'learned_rules'").get();
+  if (existingSeqRow) {
+    if (existingSeqRow.seq < seed) db.prepare('UPDATE sqlite_sequence SET seq = ? WHERE name = ?').run(seed, 'learned_rules');
+  } else if (seed > 0) {
+    db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run('learned_rules', seed);
+  }
+}
+
+const RULE_FIELDS = ['targetTab', 'outcome', 'senderNamePattern', 'senderAddressPattern', 'recipientPattern', 'subjectPattern', 'bodyPattern', 'note', 'active'];
+const RULE_COLUMN_FOR = {
+  targetTab: 'target_tab',
+  outcome: 'outcome',
+  senderNamePattern: 'sender_name_pattern',
+  senderAddressPattern: 'sender_address_pattern',
+  recipientPattern: 'recipient_pattern',
+  subjectPattern: 'subject_pattern',
+  bodyPattern: 'body_pattern',
+  note: 'note',
+  active: 'active',
+};
+
+function rowToRule(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    targetTab: row.target_tab,
+    outcome: row.outcome || null,
+    senderNamePattern: row.sender_name_pattern || null,
+    senderAddressPattern: row.sender_address_pattern || null,
+    recipientPattern: row.recipient_pattern || null,
+    subjectPattern: row.subject_pattern || null,
+    bodyPattern: row.body_pattern || null,
+    note: row.note || null,
+    active: !!row.active,
+    createdAt: row.created_at,
+    createdByEmail: row.created_by_email,
+    createdByName: row.created_by_name,
+    updatedAt: row.updated_at,
+    updatedByEmail: row.updated_by_email,
+    updatedByName: row.updated_by_name,
+  };
+}
+
+function addHistory(ruleId, action, summary, { userEmail, userName }) {
+  db.prepare(
+    `INSERT INTO learned_rules_history (rule_id, at, user_email, user_name, action, summary)
+     VALUES ($ruleId, $at, $userEmail, $userName, $action, $summary)`
+  ).run({ $ruleId: ruleId, $at: new Date().toISOString(), $userEmail: userEmail, $userName: userName || null, $action: action, $summary: summary });
+}
+
+// One line per field describing what the rule actually says, for both
+// the "created" history entry and for diffing on update -- e.g.
+// "target: monitoring, outcome: failure, sender address: *@n-able.com,
+// subject: \"backup failed\", note: \"N-able backup failure alerts\"".
+function describeRuleFields(fields) {
+  const parts = [`target: ${fields.targetTab}`];
+  if (fields.outcome) parts.push(`outcome: ${fields.outcome}`);
+  if (fields.senderNamePattern) parts.push(`sender name: "${fields.senderNamePattern}"`);
+  if (fields.senderAddressPattern) parts.push(`sender address: "${fields.senderAddressPattern}"`);
+  if (fields.recipientPattern) parts.push(`recipient: "${fields.recipientPattern}"`);
+  if (fields.subjectPattern) parts.push(`subject: "${fields.subjectPattern}"`);
+  if (fields.bodyPattern) parts.push(`body: "${fields.bodyPattern}"`);
+  if (fields.note) parts.push(`note: "${fields.note}"`);
+  if (fields.active === false) parts.push('(inactive)');
+  return parts.join(', ');
+}
+
+function listRules() {
+  return db.prepare('SELECT * FROM learned_rules ORDER BY target_tab, id').all().map(rowToRule);
+}
+
+function listActiveRulesFor(targetTab) {
+  return db.prepare('SELECT * FROM learned_rules WHERE target_tab = $targetTab AND active = 1 ORDER BY id').all({ $targetTab: targetTab }).map(rowToRule);
+}
+
+function getRule(id) {
+  return rowToRule(db.prepare('SELECT * FROM learned_rules WHERE id = $id').get({ $id: id }));
+}
+
+function createRule(fields, { userEmail, userName }) {
+  const at = new Date().toISOString();
+  const result = db
+    .prepare(
+      `INSERT INTO learned_rules (
+        target_tab, outcome, sender_name_pattern, sender_address_pattern, recipient_pattern, subject_pattern, body_pattern, note, active,
+        created_at, created_by_email, created_by_name, updated_at, updated_by_email, updated_by_name
+      ) VALUES (
+        $targetTab, $outcome, $senderNamePattern, $senderAddressPattern, $recipientPattern, $subjectPattern, $bodyPattern, $note, $active,
+        $at, $userEmail, $userName, $at, $userEmail, $userName
+      )`
+    )
+    .run({
+      $targetTab: fields.targetTab,
+      $outcome: fields.outcome || null,
+      $senderNamePattern: fields.senderNamePattern || null,
+      $senderAddressPattern: fields.senderAddressPattern || null,
+      $recipientPattern: fields.recipientPattern || null,
+      $subjectPattern: fields.subjectPattern || null,
+      $bodyPattern: fields.bodyPattern || null,
+      $note: fields.note || null,
+      $active: fields.active === false ? 0 : 1,
+      $at: at,
+      $userEmail: userEmail,
+      $userName: userName || null,
+    });
+  const id = Number(result.lastInsertRowid);
+  addHistory(id, 'created', describeRuleFields(fields), { userEmail, userName });
+  return getRule(id);
+}
+
+function updateRule(id, fields, { userEmail, userName }) {
+  const existing = getRule(id);
+  if (!existing) return null;
+  const merged = { ...existing, ...fields };
+  const sets = [];
+  const params = { $id: id, $at: new Date().toISOString(), $userEmail: userEmail, $userName: userName || null };
+  for (const key of RULE_FIELDS) {
+    if (!(key in fields)) continue;
+    const column = RULE_COLUMN_FOR[key];
+    const paramName = `$${key}`;
+    sets.push(`${column} = ${paramName}`);
+    params[paramName] = key === 'active' ? (fields[key] === false ? 0 : 1) : fields[key] || null;
+  }
+  if (sets.length > 0) {
+    db.prepare(`UPDATE learned_rules SET ${sets.join(', ')}, updated_at = $at, updated_by_email = $userEmail, updated_by_name = $userName WHERE id = $id`).run(params);
+  }
+  addHistory(id, 'updated', describeRuleFields(merged), { userEmail, userName });
+  return getRule(id);
+}
+
+function deleteRule(id, { userEmail, userName }) {
+  const existing = getRule(id);
+  if (!existing) return false;
+  addHistory(id, 'deleted', describeRuleFields(existing), { userEmail, userName });
+  db.prepare('DELETE FROM learned_rules WHERE id = $id').run({ $id: id });
+  return true;
+}
+
+// Duplicate keeps every field (including `active`) by default; the
+// caller (the rules UI) can pass overrides -- e.g. a tweaked sender
+// pattern -- same as a fresh createRule(), just pre-filled.
+function duplicateRule(id, overrides, { userEmail, userName }) {
+  const existing = getRule(id);
+  if (!existing) return null;
+  const fields = { ...existing, ...overrides };
+  const created = createRule(fields, { userEmail, userName });
+  addHistory(created.id, 'duplicated', `duplicated from rule #${id}`, { userEmail, userName });
+  return created;
+}
+
+function listRuleHistory(ruleId) {
+  return db.prepare('SELECT * FROM learned_rules_history WHERE rule_id = $ruleId ORDER BY at DESC').all({ $ruleId: ruleId });
+}
+
 module.exports = {
   recordMove,
   listRecentMoves,
@@ -293,4 +554,12 @@ module.exports = {
   setFromClientBatch,
   getFromInternalMap,
   setFromInternalBatch,
+  listRules,
+  listActiveRulesFor,
+  getRule,
+  createRule,
+  updateRule,
+  deleteRule,
+  duplicateRule,
+  listRuleHistory,
 };
