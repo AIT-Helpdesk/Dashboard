@@ -2271,6 +2271,33 @@ h1 {
   margin: 1.5rem 0;
 }
 
+/* Heading + intro text share one column, pinned to the TOP of
+   .page-header's flex row -- by request ("Ingram Orders [heading]
+   should be at the top but isn't"). .page-header's own align-items:
+   center (shared dashboard-wide) was vertically centering the short,
+   single-line h1 next to the filter form's own 3 tall rows, so it never
+   actually looked like it was at the top -- align-self overrides that
+   for just this one flex child, without touching the shared rule. */
+.ingram-orders-heading-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  align-self: flex-start;
+}
+
+/* The page's own intro text, by request -- a short list instead of one
+   dense paragraph. Tighter than the browser default (smaller left
+   indent, no extra top/bottom margin) so it still reads as a compact
+   status line, not a big block. */
+.ingram-orders-intro-list {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.78rem;
+}
+
 .ingram-orders-table {
   table-layout: fixed;
 }
@@ -8561,16 +8588,24 @@ tbody tr[draggable="true"] {
   cursor: default;
   border-bottom: 1px dotted var(--muted);
 }
+/* Shaped/sized like the Move buttons now, by request ("I like the Move
+   tags better... particularly the smallerness") -- same rounded-pill
+   shape and compact padding/font-size as .hdm-move-btn, no border (a
+   solid fill replaces the border for colour now -- see categoriesHtml()
+   in client.js). background/color here are just the no-colour fallback
+   for a category absent from HELPDESK_CATEGORY_COLOURS -- every coloured
+   category overrides both via its own inline style. */
 .hdm-category {
   display: inline-block;
   background: var(--surface-alt, #eef2f7);
-  border: 1px solid var(--border);
-  border-radius: 0.25rem;
-  padding: 0.05rem 0.4rem;
-  font-size: 0.8rem;
+  color: var(--fg);
+  border: none;
+  border-radius: 999px;
+  padding: 0.15rem 0.55rem;
+  font-size: 0.72rem;
+  font-weight: 600;
   margin: 0 0.15rem 0.15rem 0;
   white-space: nowrap;
-  font-weight: 500;
 }
 /* An Outlook-like flag glyph (a flag on a pole) for "flagged", a green
    tick for "complete" -- by request. */

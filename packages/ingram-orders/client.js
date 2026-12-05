@@ -33,7 +33,19 @@ let activeRender = null;
 export function mount(container) {
   container.innerHTML = `
     <header class="page-header">
-      <h1>Ingram Orders</h1>
+      <div class="ingram-orders-heading-group">
+        <h1>Ingram Orders</h1>
+        <div id="status" class="status">
+          <ul class="ingram-orders-intro-list">
+            <li>Pick a date, optionally filter by client/status/product (wildcards with *), then click Refresh.</li>
+            <li>Every order since that date shows, whatever its status -- renewals and cancelled orders are excluded by default.</li>
+            <li><b>Show Renewals</b> -- include renewals only for clients that already have another order showing.</li>
+            <li><b>Show ALL Renewals</b> -- include every renewal, regardless.</li>
+            <li><b>Show Cancelled</b> -- include cancelled orders.</li>
+            <li>PO numbers and products aren't loaded up front -- click a client's name to fetch theirs, use "Load All Products &amp; Licenses" to fetch everyone's at once, or set a Product filter (loads automatically).</li>
+          </ul>
+        </div>
+      </div>
       <form id="filter-form" class="date-form date-form--stacked">
         <div class="date-form-row">
           <label for="since-input">Since</label>
@@ -67,7 +79,6 @@ export function mount(container) {
         </div>
       </form>
     </header>
-    <p id="status" class="status">Pick a date, optionally filter by client/status/product (wildcards with *), then click Refresh. Every order since that date is included, whatever its status -- renewal orders and cancelled orders are excluded by default. Tick "Show Renewals" to include renewals only for clients that already have another order in the results, "Show ALL Renewals" to include every renewal regardless, or "Show Cancelled" to include cancelled-status orders. PO numbers and products aren't loaded up front -- click a client's name to fetch theirs, use "Load All Products &amp; Licenses" above to fetch every client's at once, or set a Product filter (which needs that same detail, so fetches it automatically).</p>
     <div id="summary" class="summary" hidden></div>
     <div id="results" class="results"></div>
   `;

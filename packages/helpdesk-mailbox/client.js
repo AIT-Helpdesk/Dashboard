@@ -699,6 +699,25 @@ export function mount(container) {
     return `<span class="hdm-attachments" title="${escapeHtml(names.join('\n'))}">${names.length}</span>`;
   }
 
+  // A small, known exception list for colours too light for white text to
+  // read on, same "hardcode the handful of real exceptions" approach
+  // MOVE_BUTTON_STYLE's own yellow button already uses, rather than real
+  // colour-science (computing perceived lightness generically for both
+  // hex values and arbitrary CSS colour names is a lot of machinery for
+  // a handful of known values).
+  const CATEGORY_LIGHT_TEXT_COLOURS = new Set(['gold', 'yellow', 'lightsalmon', '#fff100', '#fde047']);
+  function categoryTextColourFor(colour) {
+    return CATEGORY_LIGHT_TEXT_COLOURS.has(colour.toLowerCase()) ? '#1a1a1a' : 'white';
+  }
+
+  // Styled like the Move buttons now, by request ("I like the Move tags
+  // better than the category tags... try something like that",
+  // "Particularly the smallerness") -- solid-filled, rounded pills
+  // instead of outline-only (see .hdm-category in styles.css for the
+  // matching shape/size change). Action-required categories keep
+  // standing out from the rest, just via fill STRENGTH now instead of
+  // "has a fill at all": full-strength solid fill for them, a lighter
+  // tint for everything else.
   function categoriesHtml(categories) {
     if (!categories || categories.length === 0) return '—';
     return categories
@@ -707,15 +726,11 @@ export function mount(container) {
         // own keys) -- only the displayed text drops the leading "N. "
         // ordering prefix, by request ("they were only for forcing order").
         const colour = categoryColoursCache?.[c];
-        let style = colour ? `color:${colour};border-color:${colour}` : '';
-        // Action-required categories (by request, Dec 2026) get a
-        // toned-down FILL of their own colour too, not just outline --
-        // color-mix() works regardless of whether `colour` is a hex
-        // value (the live/HELPDESK_CATEGORY_COLOURS source) or a plain
-        // CSS name like "mediumpurple" (the transcribed fallback), so
-        // this needs no format-specific handling either way.
-        if (colour && actionCategoriesCache?.has(c)) {
-          style += `;background:color-mix(in srgb, ${colour} 20%, var(--bg))`;
+        let style = '';
+        if (colour) {
+          style = actionCategoriesCache?.has(c)
+            ? `background:${colour};color:${categoryTextColourFor(colour)}`
+            : `background:color-mix(in srgb, ${colour} 22%, var(--bg));color:${colour}`;
         }
         return `<span class="hdm-category"${style ? ` style="${escapeHtml(style)}"` : ''}>${escapeHtml(stripCategoryOrderPrefix(c))}</span>`;
       })

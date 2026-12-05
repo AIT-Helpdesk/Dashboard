@@ -23,7 +23,6 @@ let lastData = null;
 // that no longer exists.
 let activeRender = null;
 
-let lastSince = null;
 let lastFilter = '';
 let lastStatusFilter = '';
 let lastProductFilter = '';
@@ -32,7 +31,6 @@ let lastIncludeAllRenewals = false;
 let lastIncludeCancelled = true; // on by default, per request
 let lastShowAllDone = false; // off by default, per request -- ALL DONE items start hidden
 let lastHideRenewalOrProcessingOnly = true; // on by default, per request
-let lastAllDates = false; // off by default -- the "All" checkbox that removes the Since restriction entirely
 
 // Same pattern TC Elite Rollout's client.js uses for its own Amber-only
 // gate (COLUMN_ADMIN_EMAIL there) -- populated via /api/me in mount()
@@ -133,11 +131,6 @@ export function mount(container) {
       </div>
       <form id="filter-form" class="date-form date-form--stacked">
         <div class="date-form-row">
-          <label for="all-dates-input" class="inline-checkbox-label">
-            <input type="checkbox" id="all-dates-input" /> All
-          </label>
-          <label for="since-input">Since</label>
-          <input type="date" id="since-input" name="since" required />
           <label for="client-input">Client</label>
           <input type="text" id="client-input" name="client" placeholder="optional, e.g. Acme* (wildcards with *)" />
           <label for="order-number-input">Order #</label>
@@ -174,15 +167,13 @@ export function mount(container) {
       </form>
     </header>
     ${window.location.hostname === 'localhost' ? '<p class="wsp-localhost-warning">TICKETS NOT UPDATED FROM localhost DEV ENVIRONMENTS</p>' : ''}
-    <p id="status" class="status">Pick a date, optionally filter by client/status/product (wildcards with *), then click Refresh. A row still "processing" always shows regardless of the Since date -- that's exactly the kind of outstanding item this page exists to surface. "Check IM for More" pulls anything new (or changed) from Ingram Micro into this page's own database -- every other control here reads from that database, not Ingram live. A terminated subscription is flagged once, the first time it's seen, and shows up in this same list -- Type "Termination", Status "Terminated".</p>
+    <p id="status" class="status">Optionally filter by client/status/product (wildcards with *), or search by Order #, then click Refresh -- every synced order shows, regardless of age. "Check IM for More" pulls anything new (or changed) from Ingram Micro into this page's own database -- every other control here reads from that database, not Ingram live. A terminated subscription is flagged once, the first time it's seen, and shows up in this same list -- Type "Termination", Status "Terminated".</p>
     <div id="summary" class="summary" hidden></div>
     <div id="results" class="results"></div>
     </div>
   `;
 
   const form = container.querySelector('#filter-form');
-  const allDatesInput = container.querySelector('#all-dates-input');
-  const sinceInput = container.querySelector('#since-input');
   const clientInput = container.querySelector('#client-input');
   const orderNumberInput = container.querySelector('#order-number-input');
   const statusInput = container.querySelector('#status-input');
@@ -254,7 +245,6 @@ export function mount(container) {
     const targetMonth = day < 7 ? month - 1 : month;
     return new Date(Date.UTC(year, targetMonth, 1)).toISOString().slice(0, 10);
   }
-  sinceInput.value = lastSince || defaultSinceISO();
   clientInput.value = lastFilter;
   statusInput.value = lastStatusFilter;
   productInput.value = lastProductFilter;
@@ -263,21 +253,10 @@ export function mount(container) {
   includeAllRenewalsInput.checked = lastIncludeAllRenewals;
   showAllDoneInput.checked = lastShowAllDone;
   hideRenewalOrProcessingOnlyInput.checked = lastHideRenewalOrProcessingOnly;
-  allDatesInput.checked = lastAllDates;
-  sinceInput.disabled = lastAllDates;
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     load();
-  });
-
-  // "All" removes the Since restriction entirely (server.js treats
-  // since as optional when all=true), by request -- disabling the Since
-  // input greys it out and also exempts it from its own `required`
-  // constraint, so submitting the form with All checked doesn't get
-  // blocked by an empty/stale Since value.
-  allDatesInput.addEventListener('change', () => {
-    sinceInput.disabled = allDatesInput.checked;
   });
 
   syncButton.addEventListener('click', async () => {
@@ -309,17 +288,11 @@ export function mount(container) {
   });
 
   async function load() {
-    const allDates = allDatesInput.checked;
-    const since = sinceInput.value;
     const orderNumber = orderNumberInput.value.trim();
     refreshButton.disabled = true;
     statusEl.hidden = false;
     statusEl.className = 'status';
-    statusEl.textContent = orderNumber
-      ? `Searching for order # "${orderNumber}"...`
-      : allDates
-        ? 'Loading all contract checks...'
-        : `Loading contract checks since ${since}...`;
+    statusEl.textContent = orderNumber ? `Searching for order # "${orderNumber}"...` : 'Loading all contract checks...';
     summaryEl.hidden = true;
     resultsEl.innerHTML = '';
 
@@ -328,15 +301,11 @@ export function mount(container) {
       // by request -- not just client-side convenience, server.js's own
       // route genuinely skips its whole other filter pipeline when this
       // param is present, so this is the ONLY param sent in that case.
-      const params = orderNumber
-        ? new URLSearchParams({ orderNumber })
-        : new URLSearchParams();
+      // No Since/All control any more either (by request, Dec 2026 --
+      // "don't need the All checkbox and Since date") -- every load is
+      // now what "All" used to mean, unconditionally.
+      const params = orderNumber ? new URLSearchParams({ orderNumber }) : new URLSearchParams({ all: 'true' });
       if (!orderNumber) {
-        if (allDates) {
-          params.set('all', 'true');
-        } else {
-          params.set('since', since);
-        }
         if (clientInput.value) params.set('client', clientInput.value);
         if (statusInput.value) params.set('status', statusInput.value);
         if (productInput.value) params.set('product', productInput.value);
@@ -349,8 +318,6 @@ export function mount(container) {
 
       const data = await fetchJson(`/api/contract-checks?${params.toString()}`, 'GET');
       lastData = data;
-      lastAllDates = allDates;
-      lastSince = since;
       lastFilter = clientInput.value;
       lastStatusFilter = statusInput.value;
       lastProductFilter = productInput.value;
