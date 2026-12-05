@@ -1567,10 +1567,10 @@ export function mount(container) {
                 <td class="hdm-col-center">${r.active ? 'Yes' : 'No'}</td>
                 <td>${escapeHtml(r.createdByName || r.createdByEmail)}</td>
                 <td class="hdm-rule-actions">
-                  <button type="button" class="button-link button-link--small hdm-rule-edit-btn">Edit</button>
-                  <button type="button" class="button-link button-link--small hdm-rule-duplicate-btn">Duplicate</button>
-                  <button type="button" class="button-link button-link--small hdm-rule-history-btn">History</button>
-                  <button type="button" class="hdm-rule-delete-btn">Delete</button>
+                  <button type="button" class="hdm-rule-icon-btn hdm-rule-edit-btn" title="Edit">✏️</button>
+                  <button type="button" class="hdm-rule-icon-btn hdm-rule-duplicate-btn" title="Duplicate"><span class="hdm-duplicate-pages"><span>📄</span><span>📄</span></span></button>
+                  <button type="button" class="hdm-rule-icon-btn hdm-rule-history-btn" title="History">🕘</button>
+                  <button type="button" class="hdm-rule-icon-btn hdm-rule-delete-btn" title="Delete">🗑️</button>
                 </td>
               </tr>`
                     )

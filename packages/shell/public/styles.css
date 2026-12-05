@@ -9249,23 +9249,58 @@ tbody tr[draggable="true"] {
   font-style: italic;
   color: var(--muted);
 }
+/* Icon buttons (by request, Dec 2026) -- a compact row instead of
+   stacked text links. */
 .hdm-rule-actions {
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  align-items: flex-start;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.35rem;
   white-space: nowrap;
 }
-.hdm-rule-delete-btn {
+.hdm-rule-icon-btn {
   border: none;
   background: transparent;
-  color: var(--muted);
   cursor: pointer;
-  font-size: 0.78rem;
-  padding: 0;
-  text-decoration: underline;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0.1rem;
 }
+.hdm-rule-icon-btn:hover {
+  opacity: 0.7;
+}
+/* "Duplicate" built as two overlapping pages (by request, Dec 2026 --
+   "the more traditional 2 overlapped pages") -- composed from two
+   offset page-emoji spans rather than a single obscure symbol glyph, so
+   it renders consistently (colourful emoji, same style as the other
+   action icons) instead of depending on font support for a rarer
+   Unicode "copy" character. */
+.hdm-duplicate-pages {
+  position: relative;
+  display: inline-block;
+  width: 1.1em;
+  height: 1em;
+  vertical-align: middle;
+}
+.hdm-duplicate-pages span {
+  position: absolute;
+  font-size: 0.78em;
+}
+.hdm-duplicate-pages span:first-child {
+  top: -3px;
+  left: 4px;
+  opacity: 0.55;
+}
+.hdm-duplicate-pages span:last-child {
+  top: 2px;
+  left: 0;
+}
+/* Delete's own two-step confirm swaps the icon for readable text (by
+   request originally -- a safety-critical confirmation should stay
+   literal text, not another icon that could be misread), so it needs
+   its own looser sizing/no-underline override once in that state. */
 .hdm-rule-delete-btn--confirm {
+  font-size: 0.78rem;
   color: #dc2626;
   font-weight: 700;
 }
