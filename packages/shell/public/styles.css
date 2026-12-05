@@ -8565,11 +8565,6 @@ tbody tr[draggable="true"] {
   white-space: normal;
   min-width: 20ch;
 }
-.hdm-header-note {
-  color: var(--muted);
-  font-size: 0.85rem;
-  margin: 0 0 0.5rem;
-}
 /* Single-glyph, not text labels -- High/Low importance as Outlook-style
    icons: a red "!" for High, a blue inverted "!" (an upside-down "!",
    literally U+00A1) for Low, by request. */
@@ -8668,6 +8663,27 @@ tbody tr[draggable="true"] {
   color: var(--fg);
   padding: 0.3rem 0.5rem;
   font-size: 0.85rem;
+}
+/* Ticket column (Dec 2026) -- the format is ALWAYS exactly 14 characters
+   (TYYYYMMDD.NNNN), so this is sized to fit that exactly, not guessed --
+   a monospace font makes `ch` sizing reliable (in a proportional font,
+   `ch` is only the width of "0", which under- or overshoots other
+   characters and made the box too small last time). box-sizing keeps the
+   padding inside that width rather than adding to it. */
+.hdm-ticket-input {
+  box-sizing: border-box;
+  width: calc(14ch + 0.5rem);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.15rem 0.25rem;
+  font-size: 0.72rem;
+}
+.hdm-ticket-input:focus {
+  border-color: var(--accent);
+  outline: none;
 }
 .hdm-who-popup-actions {
   display: flex;
@@ -8826,6 +8842,49 @@ tbody tr[draggable="true"] {
    the mouse doesn't have to move") -- same position:fixed/z-index/
    border/shadow recipe as .nav-context-menu elsewhere on this dashboard,
    just with its own text+button content instead of a list of actions. */
+/* Subject hover popup (Dec 2026) -- replaced the first attempt's native
+   title="" tooltip of Graph's bodyPreview field, which was too often
+   mostly disclaimer/banner boilerplate and rendered as a cramped native
+   OS tooltip. Shows the full plain-text body instead (fetched on hover,
+   see client.js's own comment), scrollable for a long email. */
+.hdm-body-preview-popup {
+  position: fixed;
+  z-index: 1000;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  padding: 0.6rem 0.75rem;
+  width: 44rem;
+  max-width: calc(100vw - 16px);
+  max-height: 22rem;
+  overflow-y: auto;
+}
+.hdm-body-preview-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--fg);
+}
+/* A really obvious marker between each quoted email in a reply/forward
+   trail (by request, Dec 2026), inserted where client.js's own
+   splitEmailTrail() detects one email's plain-text header starting
+   (an underscore divider line, "From: ...", "On ... wrote:", or
+   "-----Original Message-----"). */
+.hdm-body-trail-divider {
+  height: 3px;
+  background: var(--accent);
+  border-radius: 999px;
+  margin: 0.6rem 0;
+}
+.hdm-body-from-line {
+  font-weight: 700;
+  color: #2563eb;
+}
+.hdm-body-sent-line {
+  font-weight: 700;
+}
 .hdm-move-confirm-popup {
   position: fixed;
   z-index: 1000;
@@ -8861,6 +8920,62 @@ tbody tr[draggable="true"] {
 }
 .hdm-flag-complete {
   color: #16a34a;
+}
+.hdm-flag-notFlagged {
+  color: var(--border);
+}
+.hdm-flag-cell {
+  cursor: pointer;
+}
+.hdm-flag-cell:hover {
+  background: var(--card);
+}
+/* Inbox tab colour accents (by request, Dec 2026 -- "colour the TAB
+   rather than the text") -- a solid fill on the whole tab, same
+   regardless of active/hover state (the existing position-shift/fused-
+   bottom-border .rmmf-tab--active already gives is still visible on top
+   of a solid fill, so active vs. inactive still reads clearly).
+   Compound .rmmf-tab.hdm-tab--* (not bare .hdm-tab--*) is deliberate --
+   these rules live BEFORE .rmmf-tab's own in this file, so a same-
+   specificity selector here would lose on tied source order; the extra
+   class makes every one of these more specific than
+   .rmmf-tab/.rmmf-tab--active/their :hover forms (0,2,0 vs. their
+   0,1,0/0,2,0), so it wins regardless of position. */
+.rmmf-tab.hdm-tab--green,
+.rmmf-tab.hdm-tab--green:hover {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #fff;
+}
+.rmmf-tab.hdm-tab--red,
+.rmmf-tab.hdm-tab--red:hover {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+.rmmf-tab.hdm-tab--yellow,
+.rmmf-tab.hdm-tab--yellow:hover {
+  background: #fde047;
+  border-color: #fde047;
+  color: #1a1a1a;
+}
+.rmmf-tab.hdm-tab--blue-light,
+.rmmf-tab.hdm-tab--blue-light:hover {
+  background: #60a5fa;
+  border-color: #60a5fa;
+  color: #fff;
+}
+.rmmf-tab.hdm-tab--blue-dark,
+.rmmf-tab.hdm-tab--blue-dark:hover {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #fff;
+}
+.rmmf-tab.hdm-tab--purple,
+.rmmf-tab.hdm-tab--purple:hover {
+  background: #9333ea;
+  border-color: #9333ea;
+  color: #fff;
 }
 .pgr-form-body {
   padding: 0.75rem 1rem 1rem;

@@ -169,7 +169,7 @@ const PRESET_COLOR_HEX = {
 //
 // Format: semicolon-separated real folder DISPLAY names, each resolved
 // directly under Inbox -- e.g. "Actioned; No Action; Checked OK;
-// --Invoices" (confirmed, Dec 2026: a literal "--" prefix some real
+// -- Invoices" (confirmed, Dec 2026: a literal "-- " prefix some real
 // folder names here actually have, e.g. to sort them to one end of the
 // folder list in Outlook -- NOT a path separator or any other marker).
 // `key` is a slug derived from the label (lowercased, non-alphanumeric
@@ -252,11 +252,55 @@ async function setMessageCategories(messageId, categories) {
   );
 }
 
+// Full PLAIN-TEXT body on demand (by request, Dec 2026 -- the Subject
+// hover's first attempt used the bulk-listed bodyPreview field, a ~255-
+// char auto-generated snippet; real emails often start with a long
+// disclaimer/security-banner before anything useful, so that snippet
+// was mostly boilerplate). `Prefer: outlook.body-content-type="text"`
+// asks Graph to convert the body to plain text server-side -- the
+// client renders this via textContent/escapeHtml, NEVER innerHTML, since
+// it's untrusted external content; getting plain text up front (rather
+// than HTML we'd have to sanitize) is what makes that safe. One call per
+// message, on hover -- not part of the bulk list.
+//
+// Also returns To/Cc (by request, Dec 2026 -- "have this content like
+// From, Sent, To, CC, Subject at the top of the current email too"), so
+// client.js can build a synthetic From/Sent/To/Cc/Subject header for the
+// CURRENT email matching the style of a real quoted header further down
+// the trail -- everything else that header needs (From, Sent, Subject)
+// is already on the message object from the bulk /messages list.
+async function getMessageBody(messageId) {
+  const token = await getToken();
+  const res = await axios.get(`${baseUrl()}/messages/${encodeURIComponent(messageId)}?$select=body,toRecipients,ccRecipients`, {
+    headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' },
+  });
+  const toRecipient = (r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null });
+  return {
+    body: res.data.body?.content || '',
+    toRecipients: (res.data.toRecipients || []).map(toRecipient),
+    ccRecipients: (res.data.ccRecipients || []).map(toRecipient),
+  };
+}
+
+// Single-click 3-stage cycle (by request, Dec 2026): notFlagged ->
+// flagged -> complete -> notFlagged. Same PATCH-the-field shape as
+// setMessageCategories above, just a different field.
+async function setMessageFlag(messageId, flagStatus) {
+  const token = await getToken();
+  await axios.patch(
+    `${baseUrl()}/messages/${encodeURIComponent(messageId)}`,
+    { flag: { flagStatus } },
+    { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }
+  );
+}
+
 module.exports = {
   helpdeskMailboxConfigured,
   listInboxMessages,
   moveMessageToFolder,
   setMessageCategories,
+  setMessageFlag,
+  getMessageBody,
   getMasterCategories,
   PRESET_COLOR_HEX,
   ALLOWED_DESTINATIONS,

@@ -103,6 +103,161 @@ function getWhoMap(internetMessageIds) {
   return map;
 }
 
+// Ticket column (by request, Dec 2026) -- editable, initially populated
+// from whatever ticket number server.js's own extractTicketNumber() finds
+// in the subject, but a technician can correct it (the auto-detect can
+// be a false match, or a reply's subject can carry a DIFFERENT ticket's
+// number than the one that actually applies).
+//
+// Unlike message_who above, a blank edit does NOT delete the row. The
+// row's mere EXISTENCE is what distinguishes "never touched -- keep
+// showing the subject's auto-detected number" from "a technician
+// deliberately cleared it" -- if blank deleted the row the same way Who
+// does, a deliberate clear would silently snap back to the (possibly
+// wrong) auto-detected value on the very next load, which defeats the
+// point of being able to correct it.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS message_ticket (
+    internet_message_id TEXT PRIMARY KEY,
+    ticket TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by_email TEXT NOT NULL,
+    updated_by_name TEXT
+  );
+`);
+
+function setTicket(internetMessageId, ticket, { userEmail, userName }) {
+  const trimmed = (ticket || '').trim();
+  db.prepare(
+    `INSERT INTO message_ticket (internet_message_id, ticket, updated_at, updated_by_email, updated_by_name)
+     VALUES ($id, $ticket, $at, $userEmail, $userName)
+     ON CONFLICT(internet_message_id) DO UPDATE SET ticket = excluded.ticket, updated_at = excluded.updated_at,
+       updated_by_email = excluded.updated_by_email, updated_by_name = excluded.updated_by_name`
+  ).run({ $id: internetMessageId, $ticket: trimmed, $at: new Date().toISOString(), $userEmail: userEmail, $userName: userName || null });
+  return trimmed;
+}
+
+// Only messages with an EXPLICIT stored row come back here (including a
+// deliberately-blank one) -- server.js's own fallback to the subject's
+// auto-detected number only applies to a message that's absent from this
+// map entirely.
+function getTicketMap(internetMessageIds) {
+  if (!internetMessageIds || internetMessageIds.length === 0) return {};
+  const placeholders = internetMessageIds.map((_, i) => `$id${i}`).join(', ');
+  const params = {};
+  internetMessageIds.forEach((id, i) => {
+    params[`$id${i}`] = id;
+  });
+  const rows = db.prepare(`SELECT internet_message_id, ticket FROM message_ticket WHERE internet_message_id IN (${placeholders})`).all(params);
+  const map = {};
+  for (const row of rows) map[row.internet_message_id] = row.ticket;
+  return map;
+}
+
+// "From Client" tab support (Dec 2026) -- keyed on the SENDER ADDRESS,
+// not the message, since "is this address a known Autotask contact" is a
+// property of the address, not any one email. Persisted (not just an
+// in-memory TTL cache) so a CONFIRMED contact is never re-queried again.
+//
+// A "no" is NOT cached forever, though -- caught live (Dec 2026): a
+// permanent "no" means a brand new client's or a brand new employee's
+// very first-ever email gets permanently marked "not a client", even
+// after they're added as a real Autotask Contact five minutes later.
+// "Once assessed, don't reprocess" only holds for a confirmed YES; a "no"
+// is really "not a contact AS OF this check" and has to be allowed to go
+// stale and get re-checked, or new contacts could never self-correct.
+const FROM_CLIENT_NEGATIVE_RECHECK_MS = 4 * 60 * 60 * 1000; // 4 hours
+db.exec(`
+  CREATE TABLE IF NOT EXISTS from_client_cache (
+    sender_address TEXT PRIMARY KEY,
+    is_from_client INTEGER NOT NULL,
+    checked_at TEXT NOT NULL
+  );
+`);
+
+function getFromClientMap(senderAddresses) {
+  if (!senderAddresses || senderAddresses.length === 0) return {};
+  const placeholders = senderAddresses.map((_, i) => `$a${i}`).join(', ');
+  const params = {};
+  senderAddresses.forEach((a, i) => {
+    params[`$a${i}`] = a;
+  });
+  const rows = db
+    .prepare(`SELECT sender_address, is_from_client, checked_at FROM from_client_cache WHERE sender_address IN (${placeholders})`)
+    .all(params);
+  const map = {};
+  const now = Date.now();
+  for (const row of rows) {
+    const isFromClient = !!row.is_from_client;
+    // A stale "no" is treated as if it were never cached at all -- the
+    // caller (resolveFromClientFlags) re-queries Autotask for anything
+    // missing from this map, so leaving it out here is what triggers the
+    // re-check.
+    if (!isFromClient && now - new Date(row.checked_at).getTime() > FROM_CLIENT_NEGATIVE_RECHECK_MS) continue;
+    map[row.sender_address] = isFromClient;
+  }
+  return map;
+}
+
+function setFromClientBatch(entries) {
+  const at = new Date().toISOString();
+  const stmt = db.prepare(
+    `INSERT INTO from_client_cache (sender_address, is_from_client, checked_at)
+     VALUES ($addr, $isFromClient, $at)
+     ON CONFLICT(sender_address) DO UPDATE SET is_from_client = excluded.is_from_client, checked_at = excluded.checked_at`
+  );
+  for (const { senderAddress, isFromClient } of entries) {
+    stmt.run({ $addr: senderAddress, $isFromClient: isFromClient ? 1 : 0, $at: at });
+  }
+}
+
+// "From Internal" tab support (Dec 2026) -- same shape/reasoning as
+// from_client_cache above (persisted per sender address, a confirmed
+// match cached forever, a "no" re-checked periodically so a newly-hired
+// staff member isn't stuck "not internal" forever), just checked against
+// Autotask Resources instead of Contacts -- see server.js's
+// resolveFromInternalFlags().
+const FROM_INTERNAL_NEGATIVE_RECHECK_MS = 4 * 60 * 60 * 1000; // 4 hours
+db.exec(`
+  CREATE TABLE IF NOT EXISTS from_internal_cache (
+    sender_address TEXT PRIMARY KEY,
+    is_from_internal INTEGER NOT NULL,
+    checked_at TEXT NOT NULL
+  );
+`);
+
+function getFromInternalMap(senderAddresses) {
+  if (!senderAddresses || senderAddresses.length === 0) return {};
+  const placeholders = senderAddresses.map((_, i) => `$a${i}`).join(', ');
+  const params = {};
+  senderAddresses.forEach((a, i) => {
+    params[`$a${i}`] = a;
+  });
+  const rows = db
+    .prepare(`SELECT sender_address, is_from_internal, checked_at FROM from_internal_cache WHERE sender_address IN (${placeholders})`)
+    .all(params);
+  const map = {};
+  const now = Date.now();
+  for (const row of rows) {
+    const isFromInternal = !!row.is_from_internal;
+    if (!isFromInternal && now - new Date(row.checked_at).getTime() > FROM_INTERNAL_NEGATIVE_RECHECK_MS) continue;
+    map[row.sender_address] = isFromInternal;
+  }
+  return map;
+}
+
+function setFromInternalBatch(entries) {
+  const at = new Date().toISOString();
+  const stmt = db.prepare(
+    `INSERT INTO from_internal_cache (sender_address, is_from_internal, checked_at)
+     VALUES ($addr, $isFromInternal, $at)
+     ON CONFLICT(sender_address) DO UPDATE SET is_from_internal = excluded.is_from_internal, checked_at = excluded.checked_at`
+  );
+  for (const { senderAddress, isFromInternal } of entries) {
+    stmt.run({ $addr: senderAddress, $isFromInternal: isFromInternal ? 1 : 0, $at: at });
+  }
+}
+
 function recordMove({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, destinationKey, destinationLabel }) {
   db.prepare(
     `INSERT INTO move_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, destination_key, destination_label)
@@ -127,4 +282,15 @@ function listRecentMoves(limit = 200) {
   return db.prepare('SELECT * FROM move_log ORDER BY at DESC LIMIT $limit').all({ $limit: Math.min(limit, 1000) });
 }
 
-module.exports = { recordMove, listRecentMoves, setWho, getWhoMap };
+module.exports = {
+  recordMove,
+  listRecentMoves,
+  setWho,
+  getWhoMap,
+  setTicket,
+  getTicketMap,
+  getFromClientMap,
+  setFromClientBatch,
+  getFromInternalMap,
+  setFromInternalBatch,
+};

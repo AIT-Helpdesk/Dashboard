@@ -7,10 +7,76 @@ export const label = "Helpdesk Mailbox";
 let lastMessages = null;
 let lastMailbox = null;
 
+// Inbox tabs (by request, Dec 2026) -- NOT mutually exclusive, a message
+// can match several of these at once (server.js computes each flag
+// independently). "Other" is derived purely client-side (none of the
+// other four), so it needs no server field of its own. Module-scope, same
+// "survives navigate away and back" convention as lastMessages above.
+let activeTab = 'new'; // default tab on open, by request
+// `workflow: true` marks a tab about HANDLING state (has someone looked
+// at/claimed this?) rather than WHAT the email is -- New and Allocated
+// are orthogonal to From Client/Has a Ticket/Monitoring/Critical, not
+// competing with them, so a message can be e.g. both New AND From Client
+// (by request, Dec 2026: "things that are in New should appear on other
+// tabs too if appropriate"). Other's own dynamic definition below
+// excludes workflow tabs for the same reason -- "no content
+// classification matched" and "nobody's triaged this yet" are two
+// different questions, so New shouldn't narrow what counts as Other.
+const HDM_TABS = [
+  { key: 'all', label: 'All' },
+  { key: 'new', label: 'New', colorClass: 'hdm-tab--green', workflow: true },
+  { key: 'fromClient', label: 'From Client', colorClass: 'hdm-tab--blue-light' },
+  { key: 'hasTicket', label: 'Has a Ticket', colorClass: 'hdm-tab--blue-dark' },
+  { key: 'monitoring', label: 'Monitoring' },
+  { key: 'critical', label: 'Critical/Urgent', colorClass: 'hdm-tab--red' },
+  { key: 'allocated', label: 'Allocated', colorClass: 'hdm-tab--yellow', workflow: true },
+  { key: 'fromInternal', label: 'From Internal', colorClass: 'hdm-tab--purple' },
+  { key: 'other', label: 'Other' },
+];
+function messageMatchesTab(m, tabKey) {
+  switch (tabKey) {
+    case 'all':
+      return true;
+    case 'new':
+      return (!m.categories || m.categories.length === 0) && m.flagStatus === 'notFlagged';
+    case 'fromClient':
+      return !!m.isFromClient;
+    case 'hasTicket':
+      return !!m.hasTicket;
+    case 'monitoring':
+      return !!m.isMonitoring;
+    case 'critical':
+      return !!m.isCritical;
+    case 'allocated':
+      return !!m.who;
+    case 'fromInternal':
+      return !!m.isFromInternal;
+    case 'other':
+      // Catches whatever every OTHER CONTENT-classification tab doesn't --
+      // by request ("don't show the email in Other if it appears on any
+      // tab other than All"), checked dynamically against HDM_TABS rather
+      // than a hardcoded list of flags, so adding a new content tab later
+      // can't silently leave Other stale again. Workflow tabs (New,
+      // Allocated) are deliberately excluded from this check -- see their
+      // own `workflow: true` comment above.
+      return !HDM_TABS.some((t) => !t.workflow && t.key !== 'all' && t.key !== 'other' && messageMatchesTab(m, t.key));
+    default:
+      return true;
+  }
+}
+
 // Whichever mount() is CURRENTLY on screen registers its own renderResults
 // here -- fixes the same "a stale mount's in-flight fetch writes into
 // detached DOM" bug class documented in packages-received/client.js.
 let activeRenderResults = null;
+
+// Subject hover popup's full-body cache -- module-scope (survives a
+// navigate-away-and-back, same convention as lastMessages), keyed on
+// Graph's own message id. A message is only ever fetched once per
+// session; the "Who"-style re-key-on-move concern doesn't apply here
+// since this cache only needs to last as long as the message stays
+// visible in one load anyway.
+const bodyPreviewCache = new Map();
 
 // The fixed destination catalog (server.js's own ALLOWED_DESTINATIONS,
 // label+key only) -- fetched once and cached module-scope, same
@@ -42,8 +108,13 @@ let actionCategoriesCache = null;
 // exclamation mark (an upside-down "!") in blue rather than Outlook's own
 // downward-arrow glyph, since that's what was asked for specifically.
 const IMPORTANCE_GLYPH = { high: '!', low: '¡' }; // '!' / '¡' = '¡'
-const FLAG_GLYPH = { flagged: '⚑', complete: '✓' }; // '⚑' = flag ('⚑'), '✓' = check ('✓')
-const FLAG_TITLES = { flagged: 'Flagged', complete: 'Flagged complete' };
+// Single-click 3-stage cycle (by request, Dec 2026): "turn the flag on,
+// Complete, and clear" -- notFlagged -> flagged -> complete -> notFlagged.
+// notFlagged now gets its own (outline) glyph too, not blank, so there's
+// something to click to start the cycle.
+const FLAG_GLYPH = { notFlagged: '⚐', flagged: '⚑', complete: '✓' };
+const FLAG_TITLES = { notFlagged: 'Click to flag', flagged: 'Flagged -- click to mark complete', complete: 'Complete -- click to clear' };
+const FLAG_NEXT = { notFlagged: 'flagged', flagged: 'complete', complete: 'notFlagged' };
 
 // Short button text + colour per destination key, by request -- purely a
 // display choice for the Move column's buttons, separate from the real
@@ -139,6 +210,141 @@ function showMoveConfirmPopup(anchorEl, messageHtml, colorClassName, onConfirm) 
   openMoveConfirmPopup = close;
 }
 
+// Best-effort split of a plain-text reply/forward trail into one chunk
+// per quoted email (by request, Dec 2026 -- "a really obvious coloured
+// line between when each different email starts"). Plain-text quoting
+// has no single standard format, so this matches the handful of markers
+// real mail clients actually generate: an underscore divider line
+// (Outlook), a "From: ...@..." header line, a "-----Original
+// Message-----" line, or a "On ... wrote:" attribution (Gmail/Apple
+// Mail/Thunderbird). The 3-line cooldown after a split stops Outlook's
+// own underscore-line-then-From-line pair (the real example this was
+// built against) from counting as two separate boundaries instead of one.
+function splitEmailTrail(text) {
+  const BOUNDARY_PATTERNS = [/^_{5,}$/, /^From:\s*.+@.+/i, /^On .+\bwrote:\s*$/i, /^-{3,}\s*Original Message\s*-{3,}$/i];
+  const lines = (text || '').split('\n');
+  const blocks = [];
+  let current = [];
+  let linesSinceSplit = Infinity;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const isBoundary = BOUNDARY_PATTERNS.some((re) => re.test(trimmed));
+    if (isBoundary && current.length > 0 && linesSinceSplit > 3) {
+      blocks.push(current.join('\n'));
+      current = [line];
+      linesSinceSplit = 0;
+    } else {
+      current.push(line);
+      linesSinceSplit++;
+    }
+  }
+  if (current.length > 0) blocks.push(current.join('\n'));
+  return blocks;
+}
+
+// Bolds a "From:" line (blue) and a "Sent:" line (by request, Dec 2026)
+// within one block -- still line-by-line textContent/createTextNode,
+// never innerHTML, since this is untrusted external content; only the
+// WRAPPING element differs per line, nothing is ever parsed as markup.
+function appendStyledBlock(container, blockText) {
+  const lines = blockText.split('\n');
+  lines.forEach((line, i) => {
+    const trimmed = line.trim();
+    let el = null;
+    if (/^From:/i.test(trimmed)) {
+      el = document.createElement('span');
+      el.className = 'hdm-body-from-line';
+    } else if (/^Sent:/i.test(trimmed)) {
+      el = document.createElement('span');
+      el.className = 'hdm-body-sent-line';
+    }
+    if (el) {
+      el.textContent = line;
+      container.appendChild(el);
+    } else {
+      container.appendChild(document.createTextNode(line));
+    }
+    if (i < lines.length - 1) container.appendChild(document.createTextNode('\n'));
+  });
+}
+
+// Hover-anchored, not click-anchored -- dismisses on leaving BOTH the
+// cell and the popup itself (with a short delay, so moving the mouse
+// diagonally from one to the other doesn't flicker-close it), rather
+// than on an outside click. Text only, via textContent -- NEVER
+// innerHTML -- since the body is untrusted external content; that's also
+// why graph-client.js asks Graph for plain text rather than HTML.
+let openBodyPreviewPopup = null;
+function closeBodyPreviewPopup() {
+  if (openBodyPreviewPopup) openBodyPreviewPopup();
+}
+function showBodyPreviewPopup(anchorEl, bodyText) {
+  closeBodyPreviewPopup();
+
+  const popup = document.createElement('div');
+  popup.className = 'hdm-body-preview-popup';
+  const blocks = splitEmailTrail(bodyText || '(No content)');
+  blocks.forEach((block, i) => {
+    if (i > 0) {
+      const divider = document.createElement('div');
+      divider.className = 'hdm-body-trail-divider';
+      popup.appendChild(divider);
+    }
+    const blockEl = document.createElement('div');
+    blockEl.className = 'hdm-body-preview-text';
+    appendStyledBlock(blockEl, block);
+    popup.appendChild(blockEl);
+  });
+  document.body.appendChild(popup);
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popupRect = popup.getBoundingClientRect();
+  const left = Math.min(Math.max(8, rect.left), window.innerWidth - popupRect.width - 8);
+  const top = Math.min(rect.bottom + 4, window.innerHeight - popupRect.height - 8);
+  popup.style.left = `${Math.max(8, left)}px`;
+  popup.style.top = `${Math.max(8, top)}px`;
+
+  let closeTimer = null;
+  const scheduleClose = () => {
+    closeTimer = setTimeout(close, 200);
+  };
+  const cancelClose = () => {
+    if (closeTimer) clearTimeout(closeTimer);
+  };
+  const close = () => {
+    cancelClose();
+    popup.remove();
+    anchorEl.removeEventListener('mouseleave', scheduleClose);
+    anchorEl.removeEventListener('mouseenter', cancelClose);
+    popup.removeEventListener('mouseleave', scheduleClose);
+    popup.removeEventListener('mouseenter', cancelClose);
+    document.removeEventListener('scroll', onDocumentScroll, true);
+    document.removeEventListener('keydown', onKeydown);
+    openBodyPreviewPopup = null;
+  };
+  const onKeydown = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  // Scrolling the PAGE invalidates the popup's fixed position, so that
+  // should dismiss it -- but scrolling INSIDE the popup itself (it's a
+  // long email, the box is scrollable) also fires a 'scroll' event that
+  // bubbles up to this same capture-phase listener. Without this check
+  // the popup closed itself the instant you tried to scroll it (caught
+  // live, Dec 2026).
+  const onDocumentScroll = (e) => {
+    if (popup.contains(e.target)) return;
+    close();
+  };
+  anchorEl.addEventListener('mouseleave', scheduleClose);
+  anchorEl.addEventListener('mouseenter', cancelClose);
+  popup.addEventListener('mouseleave', scheduleClose);
+  popup.addEventListener('mouseenter', cancelClose);
+  document.addEventListener('scroll', onDocumentScroll, true);
+  document.addEventListener('keydown', onKeydown);
+
+  openBodyPreviewPopup = close;
+}
+
 // Same single-open-instance/click-anchored/dismiss-on-outside-click-or-
 // Escape mechanics as showMoveConfirmPopup() above, but with a text
 // input and three actions instead of a message and one -- by request, a
@@ -223,11 +429,11 @@ export function mount(container) {
         <div class="date-form date-form--stacked hdm-controls">
           <div class="date-form-row">
             <button type="button" id="hdm-refresh-button" class="refresh-button--emphasis">Refresh</button>
-            <span id="hdm-message-count" class="hdm-header-note"></span>
           </div>
         </div>
       </header>
 
+      <div id="hdm-tabs" class="rmmf-tabs" hidden></div>
       <p id="hdm-status" class="status">Loading...</p>
       <div id="hdm-results"></div>
     </div>
@@ -236,9 +442,25 @@ export function mount(container) {
   const statusEl = container.querySelector('#hdm-status');
   const resultsEl = container.querySelector('#hdm-results');
   const refreshButton = container.querySelector('#hdm-refresh-button');
-  const messageCountEl = container.querySelector('#hdm-message-count');
+  const tabsEl = container.querySelector('#hdm-tabs');
 
   refreshButton.addEventListener('click', () => loadMessages());
+
+  function renderTabs(messages) {
+    tabsEl.hidden = false;
+    tabsEl.innerHTML = HDM_TABS.map((t) => {
+      const count = messages.filter((m) => messageMatchesTab(m, t.key)).length;
+      const activeClass = t.key === activeTab ? ' rmmf-tab--active' : '';
+      const colorClass = t.colorClass ? ` ${t.colorClass}` : '';
+      return `<button type="button" class="rmmf-tab${activeClass}${colorClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
+    }).join('');
+    tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.tabKey;
+        renderResults(lastMessages, lastMailbox);
+      });
+    });
+  }
 
   async function loadMessages() {
     refreshButton.disabled = true;
@@ -292,17 +514,22 @@ export function mount(container) {
   }
 
   function renderResults(messages, mailbox) {
-    // By request -- up next to the Refresh button, not the mailbox
-    // address, just the count.
-    messageCountEl.textContent = `${messages.length} message${messages.length === 1 ? '' : 's'} in the Inbox.`;
+    // No separate message-count text any more -- the "All" tab's own
+    // "(N)" label covers it now that tabs have counts (by request).
+    renderTabs(messages);
+    const visible = messages.filter((m) => messageMatchesTab(m, activeTab));
     resultsEl.innerHTML = '';
     if (messages.length === 0) {
       resultsEl.innerHTML = '<p class="status">Inbox is empty.</p>';
       return;
     }
-    const tableGroup = buildTableGroup(messages);
+    if (visible.length === 0) {
+      resultsEl.innerHTML = '<p class="status">No messages on this tab.</p>';
+      return;
+    }
+    const tableGroup = buildTableGroup(visible);
     resultsEl.appendChild(tableGroup);
-    wireSelectionAndMoves(tableGroup, messages);
+    wireSelectionAndMoves(tableGroup, visible);
   }
 
   // The bulk-action bar lives as its OWN header row, directly above the
@@ -325,7 +552,7 @@ export function mount(container) {
       <table class="hdm-table">
         <thead>
           <tr class="hdm-bulk-row">
-            <th colspan="9" class="hdm-bulk-bar-count">No messages selected</th>
+            <th colspan="10" class="hdm-bulk-bar-count">No messages selected</th>
             <th class="hdm-col-move"><div class="hdm-move-buttons">${bulkButtons}</div></th>
           </tr>
           <tr class="shaded-row">
@@ -335,6 +562,7 @@ export function mount(container) {
             <th class="hdm-col-center">Who</th>
             <th>Categories</th>
             <th>Flag</th>
+            <th>Ticket</th>
             <th>Subject</th>
             <th class="hdm-col-center">Attached</th>
             <th class="hdm-col-center"><input type="checkbox" class="hdm-select-all" title="Select all" /></th>
@@ -358,8 +586,9 @@ export function mount(container) {
         <td>${fromHtml(m)}</td>
         <td class="hdm-col-center">${whoButtonHtml(m)}</td>
         <td class="hdm-categories-cell" data-id="${escapeHtml(m.id)}" title="Click to set categories">${categoriesHtml(m.categories)}</td>
-        <td class="hdm-col-center">${flagHtml(m.flagStatus)}</td>
-        <td class="hdm-col-subject">${escapeHtml(m.subject) || '—'}</td>
+        <td class="hdm-col-center hdm-flag-cell" data-id="${escapeHtml(m.id)}">${flagHtml(m.flagStatus)}</td>
+        <td><input type="text" class="hdm-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" /></td>
+        <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
         <td class="hdm-col-center"><input type="checkbox" class="hdm-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-col-move">${moveButtonsHtml(m)}</td>
@@ -422,12 +651,105 @@ export function mount(container) {
       });
     });
 
+    // Ticket column (by request, Dec 2026) -- inline-editable, initially
+    // showing whatever ticket number server.js auto-detected in the
+    // subject. Saves on blur or Enter, only if the value actually
+    // changed (an unmodified field shouldn't fire a save on every blur).
+    group.querySelectorAll('.hdm-ticket-input').forEach((input) => {
+      const saveTicket = async () => {
+        const m = messages.find((x) => x.id === input.dataset.id);
+        if (!m) return;
+        const value = input.value.trim();
+        if (value === (m.ticket || '')) return;
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/ticket`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ticket: value, internetMessageId: m.internetMessageId || null }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          m.ticket = data.ticket;
+          input.value = data.ticket;
+        } catch (err) {
+          alert(`Error saving ticket: ${err.message}`);
+          input.value = m.ticket || '';
+        }
+      };
+      input.addEventListener('blur', saveTicket);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') input.blur();
+      });
+    });
+
     // Click the Categories cell to open the "Set Categories" popup, by
     // request (Dec 2026).
     group.querySelectorAll('.hdm-categories-cell').forEach((cell) => {
       cell.addEventListener('click', () => {
         const m = messages.find((x) => x.id === cell.dataset.id);
         if (m) openSetCategoriesModal(cell, m);
+      });
+    });
+
+    // Flag cell -- single click cycles the 3 real Graph flag states in
+    // order (by request, Dec 2026: "turn the flag on, Complete, and
+    // clear"). Updates the cell's own content in place on success -- same
+    // "no full re-render needed for a one-field change" convention the
+    // Who button already uses below.
+    group.querySelectorAll('.hdm-flag-cell').forEach((cell) => {
+      cell.addEventListener('click', async () => {
+        const m = messages.find((x) => x.id === cell.dataset.id);
+        if (!m) return;
+        const next = FLAG_NEXT[m.flagStatus] || 'flagged';
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/flag`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ flagStatus: next }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          m.flagStatus = next;
+          cell.innerHTML = flagHtml(next);
+        } catch (err) {
+          alert(`Error updating flag: ${err.message}`);
+        }
+      });
+    });
+
+    // Subject hover -- full plain-text body, debounced (350ms) so a quick
+    // mouse pass over several rows doesn't fire a fetch per row, and
+    // cached per message id (bodyPreviewCache) so hovering the SAME
+    // message again never re-fetches.
+    group.querySelectorAll('.hdm-subject-cell').forEach((cell) => {
+      let hoverTimer = null;
+      let isHovering = false;
+      cell.addEventListener('mouseenter', () => {
+        isHovering = true;
+        hoverTimer = setTimeout(async () => {
+          if (!isHovering) return;
+          const m = messages.find((x) => x.id === cell.dataset.id);
+          if (!m) return;
+          if (bodyPreviewCache.has(m.id)) {
+            showBodyPreviewPopup(cell, bodyPreviewCache.get(m.id));
+            return;
+          }
+          showBodyPreviewPopup(cell, 'Loading email...');
+          try {
+            const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/body`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+            const fullText = `${buildCurrentEmailHeader(m, data.toRecipients, data.ccRecipients)}\n\n${data.body}`;
+            bodyPreviewCache.set(m.id, fullText);
+            if (isHovering) showBodyPreviewPopup(cell, fullText);
+          } catch (err) {
+            if (isHovering) showBodyPreviewPopup(cell, `Error loading email: ${err.message}`);
+          }
+        }, 350);
+      });
+      cell.addEventListener('mouseleave', () => {
+        isHovering = false;
+        if (hoverTimer) clearTimeout(hoverTimer);
       });
     });
 
@@ -742,9 +1064,8 @@ export function mount(container) {
   }
 
   function flagHtml(flagStatus) {
-    const glyph = FLAG_GLYPH[flagStatus];
-    if (!glyph) return '';
-    return `<span class="hdm-flag hdm-flag-${escapeHtml(flagStatus)}" title="${FLAG_TITLES[flagStatus]}">${glyph}</span>`;
+    const status = FLAG_GLYPH[flagStatus] ? flagStatus : 'notFlagged';
+    return `<span class="hdm-flag hdm-flag-${escapeHtml(status)}" title="${escapeHtml(FLAG_TITLES[status])}">${FLAG_GLYPH[status]}</span>`;
   }
 
   // This mount is now the active one -- see activeRenderResults' own
@@ -774,6 +1095,42 @@ function formatReceived(iso) {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+// Same fixed-AEST convention as formatReceived() above, just the fuller
+// Outlook-style "Sent:" format ("Tuesday, December 1, 2026 9:56 AM")
+// instead of that function's compact table-cell form.
+function formatFullSent(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString('en-AU', {
+    timeZone: 'Australia/Brisbane',
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function recipientListText(recipients) {
+  return (recipients || [])
+    .map((r) => (r.name ? `${r.name} <${r.address || ''}>` : r.address || ''))
+    .filter(Boolean)
+    .join('; ');
+}
+
+// Synthesizes a From/Sent/To/Cc/Subject header for the CURRENT email,
+// matching the look of a real quoted header further down the trail (by
+// request, Dec 2026) -- everything but To/Cc is already on the message
+// object from the bulk /messages list; To/Cc come from the per-message
+// body fetch (see graph-client.js's own comment on getMessageBody()).
+function buildCurrentEmailHeader(m, toRecipients, ccRecipients) {
+  const lines = [`From: ${m.fromName || ''} <${m.fromAddress || ''}>`, `Sent: ${formatFullSent(m.receivedDateTime)}`, `To: ${recipientListText(toRecipients)}`];
+  const cc = recipientListText(ccRecipients);
+  if (cc) lines.push(`Cc: ${cc}`);
+  lines.push(`Subject: ${m.subject || ''}`);
+  return lines.join('\n');
 }
 
 function escapeHtml(str) {

@@ -40,4 +40,34 @@ router.get('/', async (req, res) => {
   }
 });
 
+// Same field-metadata endpoint, same shape, just the "priority" field
+// instead of "status" -- by request (Dec 2026, "Autotask Priority List"
+// tab). Cached the same way, for the same reason.
+let cachedPriorities = null;
+async function getTicketPriorities() {
+  if (cachedPriorities) return cachedPriorities;
+  const client = await getClient();
+  const res = await client.tickets.axios.get(`${client.tickets.endpoint}/entityInformation/fields`);
+  const field = (res.data?.fields || []).find((f) => f.name === 'priority');
+  cachedPriorities = (field?.picklistValues || []).map((pv) => ({
+    value: Number(pv.value),
+    label: pv.label,
+    isActive: !!pv.isActive,
+    isDefaultValue: !!pv.isDefaultValue,
+    isSystem: !!pv.isSystem,
+    sortOrder: pv.sortOrder,
+  }));
+  return cachedPriorities;
+}
+
+router.get('/priorities', async (req, res) => {
+  try {
+    const priorities = await getTicketPriorities();
+    res.json({ priorities });
+  } catch (err) {
+    console.error('AT Status: failed to load ticket priority picklist:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;
