@@ -866,6 +866,25 @@ async function getResourceName(client, resourceId) {
   return name;
 }
 
+// Autotask rejects assigning a resource to a ticket unless
+// assignedResourceRoleID is ALSO set on the same create/patch (confirmed
+// live, Dec 2026: "Data violation: When assigning a Resource, you must
+// assign both a assignedResourceID and assignedResourceRoleID."). Same
+// "Resources.defaultServiceDeskRoleID is unreliable, read ResourceRoles
+// instead" fact Check-Up already confirmed live (packages/check-up/
+// server.js) -- a resource can hold one row per department, but every
+// real row checked there shared the same roleID regardless of
+// department, so any one active row is a safe, consistent choice.
+const resourceRoleIdCache = new Map();
+async function getResourceRoleId(client, resourceId) {
+  if (resourceRoleIdCache.has(resourceId)) return resourceRoleIdCache.get(resourceId);
+  const rows = await fetchByFieldIn(client.resourceRoles, 'resourceID', [resourceId]);
+  const active = rows.find((r) => r.isActive !== false) || rows[0];
+  const roleId = active ? Number(active.roleID) : null;
+  resourceRoleIdCache.set(resourceId, roleId);
+  return roleId;
+}
+
 router.get('/assignable-resources', async (req, res) => {
   try {
     res.json({ resources: await getAssignableResources() });
@@ -1235,7 +1254,13 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     if (queueId) ticketFields.queueID = queueId;
     if (sourceId) ticketFields.source = sourceId;
     if (body.category) ticketFields.ticketCategory = Number(body.category);
-    if (body.assignedResourceId) ticketFields.assignedResourceID = Number(body.assignedResourceId);
+    if (body.assignedResourceId) {
+      const assignedResourceId = Number(body.assignedResourceId);
+      const roleId = await getResourceRoleId(client, assignedResourceId);
+      if (!roleId) throw new Error(`Resource #${assignedResourceId} has no active ResourceRoles row -- can't assign a Resource without a Role.`);
+      ticketFields.assignedResourceID = assignedResourceId;
+      ticketFields.assignedResourceRoleID = roleId;
+    }
     if (body.dueDate) {
       const due = new Date(body.dueDate);
       if (!isNaN(due.getTime())) ticketFields.dueDateTime = due.toISOString();
@@ -1434,7 +1459,13 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     }
     if (appendStatus) { patchFields.status = appendStatus; hasPatch = true; }
     if (appendPriority) { patchFields.priority = appendPriority; hasPatch = true; }
-    if (appendAssignedResourceId) { patchFields.assignedResourceID = appendAssignedResourceId; hasPatch = true; }
+    if (appendAssignedResourceId) {
+      const roleId = await getResourceRoleId(client, appendAssignedResourceId);
+      if (!roleId) throw new Error(`Resource #${appendAssignedResourceId} has no active ResourceRoles row -- can't assign a Resource without a Role.`);
+      patchFields.assignedResourceID = appendAssignedResourceId;
+      patchFields.assignedResourceRoleID = roleId;
+      hasPatch = true;
+    }
     if (appendDueDateIso) { patchFields.dueDateTime = appendDueDateIso; hasPatch = true; }
     if (hasPatch) {
       await client.tickets.patch(ticketId, patchFields).catch((err) => {
