@@ -8,14 +8,27 @@
 // still needs before it works.
 const express = require('express');
 const db = require('./db.js');
-const { getClient, fetchByFieldIn, matchesWildcard } = require('@dashboard/autotask-client');
+const {
+  getClient,
+  listAll,
+  fetchByFieldIn,
+  matchesWildcard,
+  resolveSingleCompany,
+  getTicketUrl,
+  resolveResourceIdByEmail,
+  fetchServiceDeskAndProfessionalServicesMembership,
+} = require('@dashboard/autotask-client');
 const {
   helpdeskMailboxConfigured,
   listInboxMessages,
   moveMessageToFolder,
+  moveMessageToTicketFolder,
   setMessageCategories,
   setMessageFlag,
   getMessageBody,
+  getMessageRawMime,
+  getMessageAttachments,
+  getMessageAttachmentContent,
   getMasterCategories,
   PRESET_COLOR_HEX,
   ALLOWED_DESTINATIONS,
@@ -165,9 +178,11 @@ function actorFrom(req) {
 //    real small-but-legitimate attachment (e.g. a short .txt/.vcf) ever
 //    gets hidden by it, or if noise still slips through above it.
 const MIN_ATTACHMENT_SIZE_BYTES = 3072;
+function realAttachments(attachments) {
+  return (attachments || []).filter((a) => !a.isInline && (a.size || 0) >= MIN_ATTACHMENT_SIZE_BYTES);
+}
 function realAttachmentNames(attachments) {
-  return (attachments || [])
-    .filter((a) => !a.isInline && (a.size || 0) >= MIN_ATTACHMENT_SIZE_BYTES)
+  return realAttachments(attachments)
     .map((a) => a.name)
     .filter(Boolean);
 }
@@ -225,8 +240,13 @@ router.get('/messages', async (req, res) => {
         flagStatus: m.flag?.flagStatus || 'notFlagged',
         // Inbox tabs (by request, Dec 2026) -- NOT mutually exclusive;
         // the client filters the same list by whichever of these is
-        // true, a message can show under several tabs at once.
-        isFromClient: !!(fromAddress && fromClientMap[fromAddress.trim().toLowerCase()]),
+        // true, a message can show under several tabs at once. From
+        // Internal takes precedence over From Client specifically,
+        // though (caught live, Dec 2026: an internal staff address can
+        // ALSO be registered as an Autotask Contact somewhere, which
+        // made the two tabs overlap) -- an internal sender should never
+        // also read as "a client", regardless of what Contacts says.
+        isFromClient: !!(fromAddress && fromClientMap[fromAddress.trim().toLowerCase()] && !fromInternalMap[fromAddress.trim().toLowerCase()]),
         isFromInternal: !!(fromAddress && fromInternalMap[fromAddress.trim().toLowerCase()]),
         hasTicket: subjectHasTicketNumber(subject),
         isMonitoring: isMonitoringMessage(fromAddress, subject),
@@ -501,6 +521,704 @@ router.post('/messages/:id/ticket', express.json(), (req, res) => {
   const actor = actorFrom(req);
   const saved = db.setTicket(key, ticket, { userEmail: actor.email, userName: actor.name });
   res.json({ ok: true, ticket: saved });
+});
+
+// ---- Create Ticket (by request, Dec 2026) -- every Autotask field/
+// picklist id and named preset is read from env, never hardcoded ("I
+// will want to define most decisions in the .env file... Don't hard code
+// this. use the .env value"). See the plan this was built from
+// (moonlit-swinging-reef.md) for the full design/reasoning.
+
+function parseFieldValueList(raw) {
+  // "priority=4; status=28; dueDate=today" -> {priority:'4', status:'28', dueDate:'today'}
+  // A bare segment with no "=" is the preset's own button colour instead
+  // (by request, Dec 2026): "#FF0000; priority=4; status=28" or
+  // "Green; priority=2; status=28" -- hex or a plain CSS colour name,
+  // either way just whatever's there with no "=" in it.
+  const out = {};
+  for (const pair of parseSemicolonList(raw)) {
+    const eq = pair.indexOf('=');
+    if (eq === -1) {
+      const value = pair.trim();
+      // A bare 6-digit hex code (no "#") gets one added -- by request,
+      // Dec 2026, so the leading "#" never has to appear in .env at all
+      // (it's the thing that needed quoting in the first place). A CSS
+      // colour name like "Green" is already fine as-is.
+      out.color = /^[0-9a-fA-F]{6}$/.test(value) ? `#${value}` : value;
+      continue;
+    }
+    const key = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (key) out[key] = value;
+  }
+  return out;
+}
+function presetEnvKey(prefix, name) {
+  return prefix + name.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+function loadPresets(namesVar, prefix) {
+  return parseSemicolonList(process.env[namesVar])
+    .map((name) => {
+      const envKey = presetEnvKey(prefix, name);
+      const raw = process.env[envKey];
+      if (raw === undefined) {
+        console.error(`Helpdesk Mailbox: ${namesVar} lists "${name}" but ${envKey} is not set in .env -- this preset will be skipped.`);
+        return null;
+      }
+      const { color, ...fields } = parseFieldValueList(raw);
+      return { name, color: color || null, fields };
+    })
+    .filter(Boolean);
+}
+const TICKET_PRESETS = loadPresets('HELPDESK_TICKET_PRESET_NAMES', 'HELPDESK_TICKET_PRESET_');
+// Add to Existing Ticket's own presets (by request, Dec 2026) -- a
+// SEPARATE set of .env vars from the Create Ticket ones above, since an
+// existing ticket's own status/priority/due date are what's being
+// changed here, not a new ticket's. Only status/priority/dueDate are
+// supported for now (queue/category/color still parse the same way via
+// parseFieldValueList, but aren't read/applied anywhere yet).
+const APPEND_TICKET_PRESETS = loadPresets('HELPDESK_TICKET_APPEND_PRESET_NAMES', 'HELPDESK_TICKET_APPEND_PRESET_');
+const TICKET_FALLBACK_COMPANY_ID = Number(process.env.HELPDESK_TICKET_FALLBACK_COMPANY_ID) || null;
+const TICKET_QUEUE_ID = Number(process.env.HELPDESK_TICKET_QUEUE_ID) || null;
+const TICKET_SOURCE_ID = Number(process.env.HELPDESK_TICKET_SOURCE_ID) || null;
+const TICKET_ATTACHMENT_PUBLISH_ID = Number(process.env.HELPDESK_TICKET_ATTACHMENT_PUBLISH_ID) || null;
+// Add to Existing Ticket (Dec 2026) -- the note's own noteType picklist
+// id, real value confirmed for this tenant via the same method
+// packages/workshop/server.js's own TICKET_NOTE_TYPE already used
+// (autotask_get_field_info): this tenant has no generic "General/
+// Internal Note" option, so "Task Notes" (3) is the closest fit. Read
+// from env, never hardcoded, same as everything else in this section.
+const TICKET_NOTE_TYPE_ID = Number(process.env.HELPDESK_TICKET_NOTE_TYPE_ID) || null;
+// Which status ids should show RED in the "Ticket Current Status" line
+// (Dec 2026) -- "Complete" (5) and "Billing - Contract" (20, confirmed
+// live: an INACTIVE status -- no longer selectable for new tickets, but
+// still a real value an existing ticket can hold). Read from env, same
+// as everything else here.
+const TICKET_WARNING_STATUS_IDS = new Set(parseSemicolonList(process.env.HELPDESK_TICKET_WARNING_STATUS_IDS).map(Number));
+
+// Real, live dropdown labels for the Create Ticket form -- never
+// hardcoded/guessed client-side. Same entityInformation/fields endpoint
+// packages/at-status's own getTicketStatuses()/getTicketPriorities()
+// already use (duplicated locally rather than imported, same "each
+// package keeps its own small Autotask wrapper" convention
+// sharepoint-client.js follows elsewhere) -- one call covers status,
+// priority, queueID AND source together, since they're all picklist
+// fields on the same Tickets entity. Cached in-process; a genuine
+// picklist change shows up after a restart, same as AT Status's own.
+let cachedTicketEntityFields = null;
+async function getTicketEntityFields() {
+  if (cachedTicketEntityFields) return cachedTicketEntityFields;
+  const client = await getClient();
+  const res = await client.tickets.axios.get(`${client.tickets.endpoint}/entityInformation/fields`);
+  cachedTicketEntityFields = res.data?.fields || [];
+  return cachedTicketEntityFields;
+}
+
+let cachedTicketFieldOptions = null;
+async function getTicketFieldOptions() {
+  if (cachedTicketFieldOptions) return cachedTicketFieldOptions;
+  const fields = await getTicketEntityFields();
+  const picklistFor = (name) =>
+    (fields.find((f) => f.name === name)?.picklistValues || [])
+      .filter((pv) => pv.isActive)
+      .map((pv) => ({ value: Number(pv.value), label: pv.label }));
+  cachedTicketFieldOptions = {
+    statuses: picklistFor('status'),
+    priorities: picklistFor('priority'),
+    queues: picklistFor('queueID'),
+    sources: picklistFor('source'),
+    categories: picklistFor('ticketCategory'),
+  };
+  return cachedTicketFieldOptions;
+}
+
+// "Allocate to Me" / assigned-resource dropdown (by request, Dec 2026).
+// Scoped to Service Desk + Professional Services + Leadership Team, by
+// request -- same real department ids @dashboard/about-me's own resource
+// picker already resolves (fetchServiceDeskAndProfessionalServicesMembership,
+// see @dashboard/autotask-client), just unioning all THREE of its sets
+// instead of about-me's narrower two (that page deliberately keeps
+// Leadership out of ITS OWN picker list, reserving it for a separate
+// viewer-authorization check -- not relevant here, where Leadership is a
+// real assignee option like anyone else).
+const API_USER_LICENSE_TYPE = 7; // same real fact @dashboard/about-me's own README confirms
+let cachedAssignableResources = null;
+async function getAssignableResources() {
+  if (cachedAssignableResources) return cachedAssignableResources;
+  const client = await getClient();
+  const membership = await fetchServiceDeskAndProfessionalServicesMembership(client);
+  const ids = [...new Set([...membership.serviceDesk, ...membership.professionalServices, ...membership.leadership])];
+  if (ids.length === 0) {
+    cachedAssignableResources = [];
+    return cachedAssignableResources;
+  }
+  const resources = await fetchByFieldIn(client.resources, 'id', ids);
+  cachedAssignableResources = resources
+    .filter((r) => r.licenseType !== API_USER_LICENSE_TYPE)
+    .map((r) => ({ id: r.id, name: [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || `Resource #${r.id}` }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return cachedAssignableResources;
+}
+
+// Small name cache, separate from getAssignableResources()'s own list
+// above -- the ticket CURRENTLY assigned resource might not be in that
+// Service Desk/PS/Leadership scope at all (e.g. assigned to someone
+// outside it, or via some other process), so showing its current value
+// (by request, Dec 2026, same reasoning as Status/Priority/Due Date)
+// needs a direct lookup, not just a filter against the dropdown's own
+// narrower list.
+const resourceNameCache = new Map();
+async function getResourceName(client, resourceId) {
+  if (resourceNameCache.has(resourceId)) return resourceNameCache.get(resourceId);
+  const matches = await fetchByFieldIn(client.resources, 'id', [resourceId]);
+  const r = matches[0];
+  const name = r ? [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || `Resource #${resourceId}` : `Resource #${resourceId}`;
+  resourceNameCache.set(resourceId, name);
+  return name;
+}
+
+router.get('/assignable-resources', async (req, res) => {
+  try {
+    res.json({ resources: await getAssignableResources() });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to load assignable resources:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to load assignable resources.' });
+  }
+});
+
+// Separate from the dropdown's own active-only list above -- resolving
+// an EXISTING ticket's CURRENT status (for "Ticket Current Status = ...",
+// Dec 2026) needs every value, active or not. Status 20 ("Billing -
+// Contract") is a confirmed real example: retired from new assignment,
+// but still a value an existing ticket can genuinely hold.
+let cachedAllTicketStatuses = null;
+async function getAllTicketStatusLabels() {
+  if (cachedAllTicketStatuses) return cachedAllTicketStatuses;
+  const fields = await getTicketEntityFields();
+  const picklistValues = fields.find((f) => f.name === 'status')?.picklistValues || [];
+  cachedAllTicketStatuses = new Map(picklistValues.map((pv) => [Number(pv.value), pv.label]));
+  return cachedAllTicketStatuses;
+}
+
+// Same all-values (not just active) reasoning as getAllTicketStatusLabels()
+// above, for priority -- an existing ticket could in principle hold a
+// since-retired priority value too, same as status 20 does.
+let cachedAllTicketPriorities = null;
+async function getAllTicketPriorityLabels() {
+  if (cachedAllTicketPriorities) return cachedAllTicketPriorities;
+  const fields = await getTicketEntityFields();
+  const picklistValues = fields.find((f) => f.name === 'priority')?.picklistValues || [];
+  cachedAllTicketPriorities = new Map(picklistValues.map((pv) => [Number(pv.value), pv.label]));
+  return cachedAllTicketPriorities;
+}
+
+router.get('/ticket-field-options', async (req, res) => {
+  try {
+    res.json(await getTicketFieldOptions());
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to load ticket field options:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to load ticket field options.' });
+  }
+});
+
+// Resolves a validly-formatted ticket number to its real Autotask URL --
+// by request, Dec 2026 ("provide a button next to the ticket box to open
+// the ticket for any ticket with a validly formatted ticket number").
+// TICKET_NUMBER_PATTERN itself matches anywhere in a longer string (for
+// scanning a subject); this needs the WHOLE value to be clean, so it's
+// anchored here instead.
+const TICKET_NUMBER_EXACT_PATTERN = /^T\d{8}\.\d{4}$/;
+router.get('/ticket-url', async (req, res) => {
+  const number = String(req.query.number || '').trim();
+  if (!TICKET_NUMBER_EXACT_PATTERN.test(number)) {
+    return res.status(400).json({ error: 'Not a validly formatted ticket number.' });
+  }
+  try {
+    const client = await getClient();
+    const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: number }]);
+    if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${number}".` });
+    const url = await getTicketUrl(matches[0].id);
+    res.json({ url });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to resolve ticket URL:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to resolve ticket URL.' });
+  }
+});
+
+// "Ticket Current Status = ..." (by request, Dec 2026) -- shown in the
+// Add to Existing Ticket modal so a technician can see at a glance
+// whether the ticket they're about to append to is already Complete (or
+// similar) BEFORE adding to it, rather than finding out after.
+router.get('/ticket-status', async (req, res) => {
+  const number = String(req.query.number || '').trim();
+  if (!TICKET_NUMBER_EXACT_PATTERN.test(number)) {
+    return res.status(400).json({ error: 'Not a validly formatted ticket number.' });
+  }
+  try {
+    const client = await getClient();
+    const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: number }]);
+    if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${number}".` });
+    const ticket = matches[0];
+    const statusId = Number(ticket.status);
+    const [statusLabels, priorityLabels] = await Promise.all([getAllTicketStatusLabels(), getAllTicketPriorityLabels()]);
+    // Priority/due date (by request, Dec 2026 -- "it would be helpful to
+    // know what Status, Priority & Due Date currently are otherwise we
+    // don't know whether we need to change them") piggyback on this same
+    // existing lookup rather than a separate route, since it's already
+    // fetching this one ticket by number for the status line.
+    const priorityId = ticket.priority ? Number(ticket.priority) : null;
+    const assignedResourceId = ticket.assignedResourceID ? Number(ticket.assignedResourceID) : null;
+    const assignedResourceName = assignedResourceId ? await getResourceName(client, assignedResourceId) : null;
+    res.json({
+      statusId,
+      status: statusLabels.get(statusId) || `Unknown (${statusId})`,
+      isWarning: TICKET_WARNING_STATUS_IDS.has(statusId),
+      priorityId,
+      priority: priorityId ? priorityLabels.get(priorityId) || `Unknown (${priorityId})` : null,
+      dueDateTime: ticket.dueDateTime || null,
+      assignedResourceId,
+      assignedResourceName,
+    });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to resolve ticket status:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to resolve ticket status.' });
+  }
+});
+
+router.get('/ticket-config', async (req, res) => {
+  try {
+    const client = await getClient();
+    // "Allocate to Me" (by request, Dec 2026) -- the logged-in dashboard
+    // user's own Autotask Resource id, resolved once per modal-open
+    // alongside everything else it already fetches up front. null if this
+    // user's session email doesn't match any real Resource.
+    const myResourceId = await resolveResourceIdByEmail(client, actorFrom(req).email);
+    res.json({
+      fallbackCompanyId: TICKET_FALLBACK_COMPANY_ID,
+      queueId: TICKET_QUEUE_ID,
+      sourceId: TICKET_SOURCE_ID,
+      presets: TICKET_PRESETS,
+      appendPresets: APPEND_TICKET_PRESETS,
+      myResourceId,
+    });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to load ticket config:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to load ticket config.' });
+  }
+});
+
+// One-off (not cached/bulk the way From Client's own tab-support lookup
+// is) resolution of a sender address to a real Contact + its Company --
+// this only ever runs at the moment of opening the Create Ticket form,
+// not on every Inbox load. Same 3-email-field check as From Client (see
+// resolveFromClientFlags above), confirmed: "Set contact on ticket if the
+// email address of the sender is found in Contacts for the client."
+async function resolveContactForAddress(address) {
+  const normalized = (address || '').trim().toLowerCase();
+  if (!normalized) return null;
+  const client = await getClient();
+  for (const field of ['emailAddress', 'emailAddress2', 'emailAddress3']) {
+    const matches = await fetchByFieldIn(client.contacts, field, [normalized]);
+    const match = matches.find((c) => (c[field] || '').trim().toLowerCase() === normalized);
+    if (match) {
+      const companyRes = await client.companies.get(match.companyID).catch(() => null);
+      return {
+        contactId: match.id,
+        companyId: match.companyID,
+        contactName: [match.firstName, match.lastName].filter(Boolean).join(' ') || null,
+        companyName: companyRes?.data?.companyName || null,
+      };
+    }
+  }
+  return null;
+}
+
+router.get('/resolve-contact', async (req, res) => {
+  const address = req.query.address || '';
+  try {
+    const resolved = await resolveContactForAddress(address);
+    res.json({ resolved });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to resolve contact for address:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to resolve contact.' });
+  }
+});
+
+// Company picker's search step (unknown-sender flow) -- thin wrapper
+// around resolveSingleCompany, same {status: 'ok'|'ambiguous'|'not-found'}
+// shape every other company picker on this dashboard already returns.
+router.get('/companies/search', async (req, res) => {
+  const q = (req.query.q || '').trim();
+  if (!q) return res.status(400).json({ error: 'Query param "q" is required.' });
+  try {
+    const client = await getClient();
+    const result = await resolveSingleCompany(client, q, null);
+    res.json(result);
+  } catch (err) {
+    console.error('Helpdesk Mailbox: company search failed:', err.message);
+    res.status(502).json({ error: err.message || 'Company search failed.' });
+  }
+});
+
+// Company picker's second step -- contacts within the ONE already-chosen
+// company. `q` is optional (blank lists everyone in that company); name
+// matched OR-across firstName/lastName, same nested-OR-group convention
+// Contact Search already confirmed this Autotask instance supports.
+router.get('/companies/:id/contacts/search', async (req, res) => {
+  const companyId = Number(req.params.id);
+  const q = (req.query.q || '').trim();
+  if (!companyId) return res.status(400).json({ error: 'Invalid company id.' });
+  try {
+    const client = await getClient();
+    const filter = [{ op: 'eq', field: 'companyID', value: companyId }];
+    if (q) {
+      filter.push({
+        op: 'or',
+        items: [
+          { op: 'contains', field: 'firstName', value: q },
+          { op: 'contains', field: 'lastName', value: q },
+        ],
+      });
+    }
+    const matches = await listAll(client.contacts, filter);
+    res.json({
+      contacts: matches.map((c) => ({
+        id: c.id,
+        name: [c.firstName, c.lastName].filter(Boolean).join(' '),
+        email: c.emailAddress || null,
+        isActive: c.isActive,
+      })),
+    });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: contact search failed:', err.message);
+    res.status(502).json({ error: err.message || 'Contact search failed.' });
+  }
+});
+
+// Autotask's own 8000-char cap on description/Process-Instructions --
+// truncate rather than let the create call fail on an unusually long
+// email thread.
+function truncateForAutotask(text, maxLen = 8000) {
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  const marker = '\n\n[... truncated, see the attached original email for the full content ...]';
+  return text.slice(0, Math.max(0, maxLen - marker.length)) + marker;
+}
+
+// Shared by both Create Ticket and Add to Existing Ticket -- uploads the
+// whole original email (.eml, always) plus its real non-signature
+// attachments (unless includeAttachments === false) to one ticket.
+// Best-effort per file, never all-or-nothing (mirrors
+// packages/workshop/server.js's own photo-upload route) -- one bad file
+// shouldn't lose the others, and the caller decides what a partial
+// failure means for its own flow.
+async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { title, ticketNumber, includeAttachments }) {
+  const attachmentResults = { uploaded: 0, failed: [] };
+  async function uploadAttachment(attTitle, fullPath, contentType, data) {
+    try {
+      await client.ticketAttachments.axios.post(`/Tickets/${ticketId}/Attachments`, {
+        title: attTitle.slice(0, 255),
+        fullPath,
+        contentType,
+        data,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+        attachmentType: 'FILE_ATTACHMENT',
+      });
+      attachmentResults.uploaded += 1;
+    } catch (err) {
+      console.error(`Helpdesk Mailbox: failed to attach "${fullPath}" to ticket ${ticketId}:`, err.response?.data || err.message);
+      attachmentResults.failed.push({ name: fullPath, error: err.response?.data?.error?.message || err.message });
+    }
+  }
+
+  // The whole original email, always -- confirmed: "We definitely need
+  // to attach the whole email too."
+  try {
+    const rawMime = await getMessageRawMime(messageId);
+    await uploadAttachment(`Original Email - ${title}`, `${ticketNumber || 'original-email'}.eml`, 'message/rfc822', rawMime);
+  } catch (err) {
+    console.error(`Helpdesk Mailbox: failed to fetch raw MIME for ticket ${ticketId}:`, err.response?.data || err.message);
+    attachmentResults.failed.push({ name: 'Original email (.eml)', error: err.message });
+  }
+
+  // Real (non-signature) attachments -- excluded if the technician
+  // unticked "Include attachments" in the form.
+  if (includeAttachments !== false) {
+    try {
+      const rawAttachments = realAttachments(await getMessageAttachments(messageId));
+      for (const a of rawAttachments) {
+        const contentBytes = await getMessageAttachmentContent(messageId, a.id).catch((err) => {
+          console.error(`Helpdesk Mailbox: failed to fetch content for attachment "${a.name}":`, err.message);
+          return null;
+        });
+        if (!contentBytes) {
+          attachmentResults.failed.push({ name: a.name, error: 'Could not fetch attachment content.' });
+          continue;
+        }
+        await uploadAttachment(a.name, a.name, a.contentType || 'application/octet-stream', contentBytes);
+      }
+    } catch (err) {
+      console.error('Helpdesk Mailbox: failed to load attachments:', err.message);
+    }
+  }
+  return attachmentResults;
+}
+
+// Creates a real Autotask ticket from this email, attaches the whole
+// original email (.eml) plus its real attachments, writes the real
+// ticket number into the Ticket column, and moves the email to
+// HELPDESK_MOVE_AFTER_TICKET. Best-effort on attachments/move (mirrors
+// packages/workshop/server.js's own photo-upload route) -- a failed
+// attachment or move is reported back, never silently dropped, but never
+// blocks the ticket itself from being created once the core fields
+// succeed.
+router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  const messageId = req.params.id;
+  const body = req.body || {};
+  const companyId = Number(body.companyId) || TICKET_FALLBACK_COMPANY_ID;
+  if (!companyId) {
+    return res.status(400).json({ error: 'No company resolved/picked, and HELPDESK_TICKET_FALLBACK_COMPANY_ID is not configured.' });
+  }
+  const title = String(body.title || '').trim().slice(0, 255);
+  if (!title) return res.status(400).json({ error: 'Title is required.' });
+  const priority = Number(body.priority);
+  const status = Number(body.status);
+  if (!priority || !status) return res.status(400).json({ error: 'Priority and status are required.' });
+  // Note (by request, Dec 2026): the email itself -- ALWAYS becomes its
+  // own real ticket note (below), with no Description/Resolution tie-in.
+  // Additional Note (by request, Dec 2026) is a SEPARATE, optional,
+  // technician-typed note, added as its own ticket note right after the
+  // email note -- THIS is the one the two checkboxes apply to.
+  const note = truncateForAutotask(String(body.note || ''));
+  const additionalNote = truncateForAutotask(String(body.additionalNote || ''));
+  const includeAdditionalNoteInDescription = body.includeAdditionalNoteInDescription === true;
+  const includeAdditionalNoteInResolution = body.includeAdditionalNoteInResolution === true;
+  const description = includeAdditionalNoteInDescription && additionalNote ? additionalNote : '';
+
+  try {
+    const client = await getClient();
+    const queueId = body.queue !== undefined && body.queue !== null && body.queue !== '' ? Number(body.queue) : TICKET_QUEUE_ID;
+    const sourceId = body.source !== undefined && body.source !== null && body.source !== '' ? Number(body.source) : TICKET_SOURCE_ID;
+
+    const ticketFields = {
+      companyID: companyId,
+      title,
+      description,
+      // Process/Instructions is a required custom field -- always carries
+      // the note text (independent of the Description checkbox) so it's
+      // never left blank.
+      'Process/Instructions': note || title,
+      priority,
+      status,
+    };
+    if (includeAdditionalNoteInResolution && additionalNote) ticketFields.resolution = truncateForAutotask(additionalNote, 32000);
+    if (body.contactId) ticketFields.contactID = Number(body.contactId);
+    if (queueId) ticketFields.queueID = queueId;
+    if (sourceId) ticketFields.source = sourceId;
+    if (body.category) ticketFields.ticketCategory = Number(body.category);
+    if (body.assignedResourceId) ticketFields.assignedResourceID = Number(body.assignedResourceId);
+    if (body.dueDate) {
+      const due = new Date(body.dueDate);
+      if (!isNaN(due.getTime())) ticketFields.dueDateTime = due.toISOString();
+    }
+
+    // Autotask's own create response is just {itemId: <id>} -- NOT the
+    // full created entity (confirmed live, Dec 2026, after the first
+    // real attempt showed "Ticket #undefined created" and all 4
+    // attachment uploads 400ing against a literal "/Tickets/undefined/
+    // Attachments" URL). ticketNumber specifically only exists on the
+    // real record, so a follow-up get() is required, not optional.
+    const created = await client.tickets.create(ticketFields);
+    const ticketId = created.data?.itemId;
+    if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
+    const ticketRes = await client.tickets.get(ticketId);
+    const ticketNumber = ticketRes.data?.ticketNumber || null;
+
+    // Always add the email as a real TicketNote first -- independent of
+    // Description/Resolution, so it survives either being edited later.
+    if (note) {
+      await client.ticketNotes.create(ticketId, {
+        title: `Email added via Helpdesk Mailbox`,
+        description: note,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      }).catch((err) => {
+        console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to add the note:`, err.response?.data || err.message);
+      });
+    }
+    // Additional Note (by request, Dec 2026) -- a second, optional note,
+    // created AFTER the email note above (sequential, not parallel) so it
+    // reads later in the ticket's note history.
+    if (additionalNote) {
+      await client.ticketNotes.create(ticketId, {
+        title: `Additional Note - Helpdesk Mailbox`,
+        description: additionalNote,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      }).catch((err) => {
+        console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to add the additional note:`, err.response?.data || err.message);
+      });
+    }
+
+    const attachmentResults = await uploadEmailAttachmentsToTicket(client, ticketId, messageId, {
+      title,
+      ticketNumber,
+      includeAttachments: body.includeAttachments,
+    });
+
+    // Only ever writes a REAL ticket number -- never force a blank into
+    // the Ticket column just because something else here came back
+    // empty (caught live, Dec 2026: the earlier itemId bug meant
+    // ticketNumber was undefined even though a real ticket WAS created,
+    // which wiped a correct auto-detected subject match with a stored
+    // blank override). A ticket was genuinely created either way (the
+    // error, if any, is already reported in the response below), so
+    // this just leaves the column as it was rather than guessing.
+    if (ticketNumber) {
+      const actor = actorFrom(req);
+      const ticketColumnKey = body.internetMessageId || messageId;
+      db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
+    } else {
+      console.error(`Helpdesk Mailbox: ticket ${ticketId} created but no ticketNumber came back -- Ticket column left untouched.`);
+    }
+
+    let moved = true;
+    try {
+      await moveMessageToTicketFolder(messageId);
+    } catch (err) {
+      moved = false;
+      console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+    }
+
+    const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to create ticket:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
+  }
+});
+
+// Add to Existing Ticket (by request, Dec 2026) -- for a reply in an
+// already-ticketed thread: adds the email as a TicketNote (same proven
+// client.ticketNotes.create(ticketId, {...}) shape
+// packages/workshop/server.js already uses) plus the same .eml/real-
+// attachment upload Create Ticket uses, on a ticket that already
+// exists -- never creates a new one. The target ticket is ONLY ever the
+// Ticket column's own current value (by request -- no separate search
+// step), so it's validated the same way the Open Ticket button is.
+router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  const messageId = req.params.id;
+  const body = req.body || {};
+  const ticketNumber = String(body.ticketNumber || '').trim();
+  if (!TICKET_NUMBER_EXACT_PATTERN.test(ticketNumber)) {
+    return res.status(400).json({ error: 'Not a validly formatted ticket number.' });
+  }
+  // The email itself -- ALWAYS becomes its own real ticket note, no
+  // Description/Resolution tie-in. Additional Note (by request, Dec
+  // 2026) is a SEPARATE, optional, technician-typed note, added as its
+  // own ticket note right after the email note -- the two checkboxes
+  // apply to THIS one, on top of whatever's already there.
+  const note = truncateForAutotask(String(body.note || ''));
+  const additionalNote = truncateForAutotask(String(body.additionalNote || ''));
+  const includeAdditionalNoteInDescription = body.includeAdditionalNoteInDescription === true;
+  const includeAdditionalNoteInResolution = body.includeAdditionalNoteInResolution === true;
+  // Append presets (by request, Dec 2026 -- separate .env vars from
+  // Create Ticket's own presets): optionally also updates the EXISTING
+  // ticket's own status/priority/due date. Unset (no preset picked, or
+  // the technician left a dropdown on "no change") means exactly that --
+  // never silently touched just because this route ran.
+  const appendStatus = body.status ? Number(body.status) : null;
+  const appendPriority = body.priority ? Number(body.priority) : null;
+  const appendAssignedResourceId = body.assignedResourceId ? Number(body.assignedResourceId) : null;
+  let appendDueDateIso = null;
+  if (body.dueDate) {
+    const due = new Date(body.dueDate);
+    if (!isNaN(due.getTime())) appendDueDateIso = due.toISOString();
+  }
+
+  try {
+    const client = await getClient();
+    const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: ticketNumber }]);
+    if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
+    const ticketId = matches[0].id;
+
+    // Always add the email as a real TicketNote first.
+    if (note) {
+      await client.ticketNotes.create(ticketId, {
+        title: `Email added via Helpdesk Mailbox`,
+        description: note,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    }
+    // Additional Note -- a second, optional note, created AFTER the email
+    // note above (sequential, not parallel) so it reads later in the
+    // ticket's note history.
+    if (additionalNote) {
+      await client.ticketNotes.create(ticketId, {
+        title: `Additional Note - Helpdesk Mailbox`,
+        description: additionalNote,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    }
+
+    const patchFields = { id: ticketId };
+    let hasPatch = false;
+    if (additionalNote && includeAdditionalNoteInDescription) {
+      const current = String(matches[0].description || '').trim();
+      patchFields.description = truncateForAutotask(current ? `${additionalNote}\n\n${current}` : additionalNote, 8000);
+      hasPatch = true;
+    }
+    if (additionalNote && includeAdditionalNoteInResolution) {
+      const current = String(matches[0].resolution || '').trim();
+      patchFields.resolution = truncateForAutotask(current ? `${additionalNote}\n\n${current}` : additionalNote, 32000);
+      hasPatch = true;
+    }
+    if (appendStatus) { patchFields.status = appendStatus; hasPatch = true; }
+    if (appendPriority) { patchFields.priority = appendPriority; hasPatch = true; }
+    if (appendAssignedResourceId) { patchFields.assignedResourceID = appendAssignedResourceId; hasPatch = true; }
+    if (appendDueDateIso) { patchFields.dueDateTime = appendDueDateIso; hasPatch = true; }
+    if (hasPatch) {
+      await client.tickets.patch(ticketId, patchFields).catch((err) => {
+        console.error(`Helpdesk Mailbox: added note to ticket ${ticketNumber} but failed to update it:`, err.response?.data || err.message);
+      });
+    }
+
+    const attachmentResults = await uploadEmailAttachmentsToTicket(client, ticketId, messageId, {
+      title: ticketNumber,
+      ticketNumber,
+      includeAttachments: body.includeAttachments,
+    });
+
+    const actor = actorFrom(req);
+    const ticketColumnKey = body.internetMessageId || messageId;
+    db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
+
+    let moved = true;
+    try {
+      await moveMessageToTicketFolder(messageId);
+    } catch (err) {
+      moved = false;
+      console.error(`Helpdesk Mailbox: added to ticket ${ticketNumber} but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+    }
+
+    const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to add to existing ticket:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.' });
+  }
 });
 
 module.exports = router;

@@ -3795,9 +3795,10 @@ table {
   border-collapse: collapse;
 }
 
-/* AT Status -- an inactive ticket status still shows (so the list is
-   genuinely complete), just muted rather than removed or styled identically
-   to an active one. */
+/* Autotask Codes (packages/at-status, displayed name as of Dec 2026 --
+   class name/page id left as "at-status") -- an inactive status/priority/
+   category still shows (so the list is genuinely complete), just muted
+   rather than removed or styled identically to an active one. */
 .at-status-inactive-row {
   color: var(--muted);
 }
@@ -8684,6 +8685,250 @@ tbody tr[draggable="true"] {
 .hdm-ticket-input:focus {
   border-color: var(--accent);
   outline: none;
+}
+.hdm-ticket-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+/* Just "+" now, not "+ Ticket" (by request) -- bold and a little bigger
+   so a single character still reads clearly as a button. */
+.hdm-create-ticket-btn {
+  font-weight: 700;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding-left: 0.6rem;
+  padding-right: 0.6rem;
+}
+/* Open Ticket -- only ever shown for a validly-formatted ticket number
+   (toggled in client.js), so no hidden-vs-shown transition styling is
+   needed beyond the [hidden] attribute itself. */
+.hdm-open-ticket-btn {
+  font-weight: 700;
+}
+
+/* Create Ticket modal (Dec 2026) -- wider than the default
+   .history-modal-panel (30rem), to fit the title/description/field grid
+   comfortably. */
+.hdm-ticket-modal-panel {
+  max-width: 42rem;
+}
+.hdm-ticket-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+/* Add to Existing Ticket / Create New Ticket switcher (Dec 2026) -- only
+   rendered at all when the Ticket box already has a valid number. */
+.hdm-ticket-mode-switcher {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+/* "Ticket Current Status = ..." (Dec 2026) -- same #dc2626 red as
+   .text-highlight-red elsewhere on this dashboard for the warning case
+   (Complete/Billing - Contract), not a fresh one-off shade. */
+.hdm-ticket-current-status {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.hdm-ticket-current-status--warning {
+  color: #dc2626;
+  font-weight: 700;
+}
+.hdm-ticket-mode-btn--active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.hdm-ticket-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.hdm-ticket-form-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+.hdm-ticket-unresolved {
+  color: var(--muted);
+  font-style: italic;
+}
+.hdm-ticket-optional-hint {
+  font-weight: 400;
+  font-style: italic;
+  text-transform: none;
+}
+/* "Allocate to Me" sitting beside the Assigned To dropdown, by request,
+   Dec 2026. */
+.hdm-ticket-assign-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.hdm-ticket-assign-row select {
+  flex: 1;
+  min-width: 0;
+}
+.hdm-ticket-assign-row .hdm-ticket-allocate-me-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.hdm-ticket-field-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-top: 0.3rem;
+}
+/* Larger and red, by request -- a deliberate nudge not to just leave
+   the auto-filled subject as the ticket's real title. Same #dc2626 red
+   as .text-highlight-red, the real dashboard-wide shade (not the Move
+   button green this started as). */
+.hdm-ticket-title-label {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #dc2626;
+}
+.hdm-ticket-title-input,
+.hdm-ticket-description-input,
+.hdm-ticket-additional-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.hdm-ticket-description-input,
+.hdm-ticket-additional-note-input {
+  font-family: inherit;
+  resize: vertical;
+}
+.hdm-ticket-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.5rem 1rem;
+  margin-top: 0.4rem;
+}
+.hdm-ticket-field-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.hdm-ticket-field-grid select,
+.hdm-ticket-field-grid input[type='date'] {
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 0.3rem 0.4rem;
+}
+.hdm-ticket-checkbox-label {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 0.4rem !important;
+}
+/* Bigger and bolder, by request -- easy to miss at the default checkbox
+   size, and it decides whether real attachments get left off a ticket. */
+.hdm-ticket-checkbox-label:has(.hdm-ticket-include-attachments) {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+.hdm-ticket-include-attachments {
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: var(--accent);
+}
+/* Include attachments + Add/Cancel sharing one row, by request ("so it's
+   not so cramped") -- Add to Existing Ticket's own form. */
+.hdm-ticket-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+/* "Also add to top of Description/Resolution" (by request, Dec 2026) --
+   sits directly under the Note field in both forms. */
+.hdm-ticket-note-checkboxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  margin: 0.35rem 0 0.6rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.hdm-ticket-search-row {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+.hdm-ticket-search-row input {
+  flex: 1;
+  font: inherit;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.3rem 0.5rem;
+}
+.hdm-ticket-search-context {
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin: 0 0 0.5rem;
+}
+.hdm-ticket-search-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.hdm-ticket-search-list button {
+  width: 100%;
+  text-align: left;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.82rem;
+  color: var(--fg);
+  cursor: pointer;
+}
+.hdm-ticket-search-list button:hover {
+  background: var(--section-header-bg);
+}
+.hdm-ticket-success-line {
+  font-size: 0.95rem;
+}
+.hdm-ticket-success-detail {
+  color: var(--muted);
+  font-size: 0.82rem;
 }
 .hdm-who-popup-actions {
   display: flex;

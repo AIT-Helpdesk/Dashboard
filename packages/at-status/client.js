@@ -1,29 +1,47 @@
 export const id = "at-status";
-export const label = "AT Status";
+// Renamed from "AT Status" to "Autotask Codes" (by request, Dec 2026) --
+// label/title only, the underlying id/route/folder/package name are
+// deliberately left as "at-status" (production's own live nav-layout.json,
+// which is never deployed via git, places this page by id -- changing it
+// would silently drop the page from its "Amber Only" sidebar slot).
+export const label = "Autotask Codes";
 
 // Module-scope, not inside mount() -- see Clients by Classification's own
 // client.js for why (the shell tears down/re-mounts the DOM on every nav,
 // but this module stays alive for the session).
-// Two tabs (by request, Dec 2026: "Autotask Status List"/"Autotask
-// Priority List"), each with its OWN cached data -- fetched lazily, only
-// once that tab's been opened, not both up front on mount.
+// Four tabs (by request, Dec 2026: "Autotask Status List"/"Autotask
+// Priority List"/"Ticket Categories"/"Ticket Presets"), each with its OWN
+// cached data -- fetched lazily, only once that tab's been opened, not
+// all four up front on mount.
 let activeTab = 'statuses';
 let lastStatusesData = null;
 let lastPrioritiesData = null;
+let lastCategoriesData = null;
+let lastPresetsData = null;
 let activeRender = null;
 
 const TABS = [
   { key: 'statuses', label: 'Autotask Status List' },
   { key: 'priorities', label: 'Autotask Priority List' },
+  { key: 'categories', label: 'Ticket Categories' },
+  { key: 'presets', label: 'Ticket Presets' },
 ];
+// Same picklist shape (ID/Active/Default/System/Sort Order) for all three --
+// only Ticket Presets is a fixed, small config summary, not a picklist.
+const TAB_META = {
+  statuses: { plural: 'ticket statuses', column: 'Status' },
+  priorities: { plural: 'ticket priorities', column: 'Priority' },
+  categories: { plural: 'ticket categories', column: 'Category' },
+};
+const TABS_WITH_ACTIVE_FILTER = new Set(['statuses', 'priorities', 'categories']);
 
 export function mount(container) {
   container.innerHTML = `
     <header class="page-header">
-      <h1>AT Status</h1>
+      <h1>Autotask Codes</h1>
     </header>
     <div id="at-status-tabs" class="rmmf-tabs"></div>
-    <div class="date-form">
+    <div id="active-filter-row" class="date-form">
       <label for="active-filter">Active?</label>
       <select id="active-filter">
         <option value="yes" selected>Yes</option>
@@ -38,6 +56,7 @@ export function mount(container) {
   `;
 
   const tabsEl = container.querySelector('#at-status-tabs');
+  const activeFilterRowEl = container.querySelector('#active-filter-row');
   const refreshButton = container.querySelector('#refresh-button');
   const activeFilterEl = container.querySelector('#active-filter');
   const statusEl = container.querySelector('#status');
@@ -45,17 +64,28 @@ export function mount(container) {
   const resultsEl = container.querySelector('#results');
 
   function currentEndpoint() {
-    return activeTab === 'statuses' ? '/api/at-status' : '/api/at-status/priorities';
+    if (activeTab === 'statuses') return '/api/at-status';
+    if (activeTab === 'priorities') return '/api/at-status/priorities';
+    if (activeTab === 'categories') return '/api/at-status/categories';
+    return '/api/at-status/ticket-presets';
   }
   function currentDataKey() {
-    return activeTab === 'statuses' ? 'statuses' : 'priorities';
+    if (activeTab === 'statuses') return 'statuses';
+    if (activeTab === 'priorities') return 'priorities';
+    if (activeTab === 'categories') return 'categories';
+    return 'presets';
   }
   function currentLastData() {
-    return activeTab === 'statuses' ? lastStatusesData : lastPrioritiesData;
+    if (activeTab === 'statuses') return lastStatusesData;
+    if (activeTab === 'priorities') return lastPrioritiesData;
+    if (activeTab === 'categories') return lastCategoriesData;
+    return lastPresetsData;
   }
   function setLastData(data) {
     if (activeTab === 'statuses') lastStatusesData = data;
-    else lastPrioritiesData = data;
+    else if (activeTab === 'priorities') lastPrioritiesData = data;
+    else if (activeTab === 'categories') lastCategoriesData = data;
+    else lastPresetsData = data;
   }
 
   function renderTabs() {
@@ -67,6 +97,7 @@ export function mount(container) {
         if (btn.dataset.tabKey === activeTab) return;
         activeTab = btn.dataset.tabKey;
         renderTabs();
+        activeFilterRowEl.hidden = !TABS_WITH_ACTIVE_FILTER.has(activeTab);
         const existing = currentLastData();
         if (existing) {
           render(existing);
@@ -107,14 +138,18 @@ export function mount(container) {
     }
   }
 
-  // Same shape for both tabs -- Autotask's entityInformation/fields
-  // endpoint reports the same Active/Default/System/Sort-Order metadata
-  // for every picklist field, status and priority alike -- so one render
-  // function, keyed on whichever tab is active, covers both.
   function render(data) {
     statusEl.hidden = true;
+    if (activeTab === 'presets') {
+      renderPresets(data);
+      return;
+    }
 
-    const thing = activeTab === 'statuses' ? 'ticket statuses' : 'ticket priorities';
+    // Same shape for Status/Priority/Category tabs -- Autotask's
+    // entityInformation/fields endpoint reports the same Active/Default/
+    // System/Sort-Order metadata for every picklist field.
+    const meta = TAB_META[activeTab];
+    const thing = meta.plural;
     const allItems = [...data[currentDataKey()]].sort((a, b) => a.value - b.value);
     const activeCount = allItems.filter((s) => s.isActive).length;
     const inactiveCount = allItems.length - activeCount;
@@ -138,7 +173,7 @@ export function mount(container) {
         <thead>
           <tr>
             <th>ID</th>
-            <th>${activeTab === 'statuses' ? 'Status' : 'Priority'}</th>
+            <th>${meta.column}</th>
             <th>Active?</th>
             <th>Default?</th>
             <th>System?</th>
@@ -164,8 +199,58 @@ export function mount(container) {
     `;
   }
 
+  // Read-only summary of Helpdesk Mailbox's own HELPDESK_TICKET_PRESET_*
+  // config (by request, Dec 2026) -- each field already comes from the
+  // server as "Label (code)", resolved against the real live picklists,
+  // so this just lays it out as a table, one row per preset.
+  function renderPresets(data) {
+    const presets = data.presets || [];
+    summaryEl.hidden = false;
+    summaryEl.textContent = `${presets.length} ticket preset${presets.length === 1 ? '' : 's'} (from HELPDESK_TICKET_PRESET_NAMES in .env).`;
+
+    if (presets.length === 0) {
+      resultsEl.innerHTML = '<p class="status">No presets configured (HELPDESK_TICKET_PRESET_NAMES is empty).</p>';
+      return;
+    }
+
+    resultsEl.innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>Preset</th>
+            <th>Priority</th>
+            <th>Status</th>
+            <th>Queue</th>
+            <th>Source</th>
+            <th>Category</th>
+            <th>Due Date</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${presets
+            .map((p) =>
+              p.missing
+                ? `<tr class="at-status-inactive-row"><td>${escapeHtml(p.name)}</td><td colspan="6">Missing -- ${escapeHtml(p.envKey)} is not set in .env</td></tr>`
+                : `
+            <tr>
+              <td>${escapeHtml(p.name)}</td>
+              <td>${escapeHtml(p.priority || '—')}</td>
+              <td>${escapeHtml(p.status || '—')}</td>
+              <td>${escapeHtml(p.queue || '—')}</td>
+              <td>${escapeHtml(p.source || '—')}</td>
+              <td>${escapeHtml(p.category || '—')}</td>
+              <td>${escapeHtml(p.dueDate || '—')}</td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
   activeRender = render;
   renderTabs();
+  activeFilterRowEl.hidden = !TABS_WITH_ACTIVE_FILTER.has(activeTab);
 
   const existing = currentLastData();
   if (existing) {

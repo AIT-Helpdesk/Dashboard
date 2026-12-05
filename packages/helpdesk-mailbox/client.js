@@ -78,6 +78,38 @@ let activeRenderResults = null;
 // visible in one load anyway.
 const bodyPreviewCache = new Map();
 
+// Create Ticket's own config (presets, fallback company/queue/source ids)
+// and real Autotask dropdown labels -- both module-scope, fetched once
+// per session, same "doesn't change within a session" reasoning as
+// destinationsCache below.
+let ticketConfigCache = null;
+let ticketFieldOptionsCache = null;
+let assignableResourcesCache = null;
+async function ensureTicketConfig() {
+  if (!ticketConfigCache) {
+    const res = await fetch('/api/helpdesk-mailbox/ticket-config');
+    ticketConfigCache = await res.json();
+  }
+  return ticketConfigCache;
+}
+// "Allocate to Me" / assigned-resource dropdown (by request, Dec 2026) --
+// same module-scope, fetch-once-per-session caching as the config/field-
+// options above.
+async function ensureAssignableResources() {
+  if (!assignableResourcesCache) {
+    const res = await fetch('/api/helpdesk-mailbox/assignable-resources');
+    assignableResourcesCache = await res.json();
+  }
+  return assignableResourcesCache;
+}
+async function ensureTicketFieldOptions() {
+  if (!ticketFieldOptionsCache) {
+    const res = await fetch('/api/helpdesk-mailbox/ticket-field-options');
+    ticketFieldOptionsCache = await res.json();
+  }
+  return ticketFieldOptionsCache;
+}
+
 // The fixed destination catalog (server.js's own ALLOWED_DESTINATIONS,
 // label+key only) -- fetched once and cached module-scope, same
 // "doesn't change within a session, no reason to re-fetch on every
@@ -587,7 +619,11 @@ export function mount(container) {
         <td class="hdm-col-center">${whoButtonHtml(m)}</td>
         <td class="hdm-categories-cell" data-id="${escapeHtml(m.id)}" title="Click to set categories">${categoriesHtml(m.categories)}</td>
         <td class="hdm-col-center hdm-flag-cell" data-id="${escapeHtml(m.id)}">${flagHtml(m.flagStatus)}</td>
-        <td><input type="text" class="hdm-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" /></td>
+        <td class="hdm-ticket-cell">
+          <input type="text" class="hdm-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create Ticket">+</button>
+          <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
+        </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
         <td class="hdm-col-center"><input type="checkbox" class="hdm-row-select" data-id="${escapeHtml(m.id)}" /></td>
@@ -656,6 +692,15 @@ export function mount(container) {
     // subject. Saves on blur or Enter, only if the value actually
     // changed (an unmodified field shouldn't fire a save on every blur).
     group.querySelectorAll('.hdm-ticket-input').forEach((input) => {
+      const row = input.closest('tr');
+      const openBtn = row?.querySelector('.hdm-open-ticket-btn');
+      // Live, as-you-type -- the Open button only ever shows for a
+      // cleanly-formatted ticket number, by request ("for any ticket
+      // with a validly formatted ticket number in the box"), so it has
+      // to react to every keystroke, not just a saved value.
+      input.addEventListener('input', () => {
+        if (openBtn) openBtn.hidden = !isValidTicketNumber(input.value);
+      });
       const saveTicket = async () => {
         const m = messages.find((x) => x.id === input.dataset.id);
         if (!m) return;
@@ -671,14 +716,42 @@ export function mount(container) {
           if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
           m.ticket = data.ticket;
           input.value = data.ticket;
+          if (openBtn) openBtn.hidden = !isValidTicketNumber(data.ticket);
         } catch (err) {
           alert(`Error saving ticket: ${err.message}`);
           input.value = m.ticket || '';
+          if (openBtn) openBtn.hidden = !isValidTicketNumber(m.ticket);
         }
       };
       input.addEventListener('blur', saveTicket);
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') input.blur();
+      });
+    });
+
+    // Open Ticket button -- only ever shown for a validly-formatted
+    // ticket number (toggled live above); resolves it to the real
+    // Autotask URL and opens it in a new tab.
+    group.querySelectorAll('.hdm-open-ticket-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const row = btn.closest('tr');
+        const input = row?.querySelector('.hdm-ticket-input');
+        const number = input?.value.trim();
+        if (!isValidTicketNumber(number)) return;
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/ticket-url?number=${encodeURIComponent(number)}`);
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          // A features string with real window-sizing properties (not
+          // just "noopener" alone) is what makes browsers actually open
+          // a separate WINDOW instead of a new tab, by request.
+          window.open(data.url, '_blank', 'noopener,width=1200,height=900');
+        } catch (err) {
+          alert(`Error opening ticket: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
       });
     });
 
@@ -719,8 +792,9 @@ export function mount(container) {
 
     // Subject hover -- full plain-text body, debounced (350ms) so a quick
     // mouse pass over several rows doesn't fire a fetch per row, and
-    // cached per message id (bodyPreviewCache) so hovering the SAME
-    // message again never re-fetches.
+    // cached per message id (bodyPreviewCache, via getBodyPreviewText())
+    // so hovering the SAME message again never re-fetches. Create
+    // Ticket's own description field reuses the exact same cache/fetch.
     group.querySelectorAll('.hdm-subject-cell').forEach((cell) => {
       let hoverTimer = null;
       let isHovering = false;
@@ -736,11 +810,7 @@ export function mount(container) {
           }
           showBodyPreviewPopup(cell, 'Loading email...');
           try {
-            const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/body`);
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-            const fullText = `${buildCurrentEmailHeader(m, data.toRecipients, data.ccRecipients)}\n\n${data.body}`;
-            bodyPreviewCache.set(m.id, fullText);
+            const fullText = await getBodyPreviewText(m);
             if (isHovering) showBodyPreviewPopup(cell, fullText);
           } catch (err) {
             if (isHovering) showBodyPreviewPopup(cell, `Error loading email: ${err.message}`);
@@ -750,6 +820,15 @@ export function mount(container) {
       cell.addEventListener('mouseleave', () => {
         isHovering = false;
         if (hoverTimer) clearTimeout(hoverTimer);
+      });
+    });
+
+    // Create Ticket button, next to the Ticket column's own input (by
+    // request, Dec 2026).
+    group.querySelectorAll('.hdm-create-ticket-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = messages.find((x) => x.id === btn.dataset.id);
+        if (m) openCreateTicketModal(m);
       });
     });
 
@@ -990,6 +1069,671 @@ export function mount(container) {
     }
   }
 
+  // Create Ticket (by request, Dec 2026) -- presets pre-fill the shared
+  // form, every field stays editable, company/contact resolve from the
+  // sender automatically when known or via a search sub-view when not
+  // (falling back to HELPDESK_TICKET_FALLBACK_COMPANY_ID if skipped --
+  // server.js's own job, not this function's). Same .history-modal-*
+  // shell as openSetCategoriesModal above.
+  async function openCreateTicketModal(m) {
+    const overlay = document.createElement('div');
+    overlay.className = 'history-modal-overlay';
+    // Computed up front (not down with the rest of state) so the modal's
+    // own header can reflect it immediately, by request ("Create/Append
+    // to Ticket..." rather than always just "Create Ticket" when a
+    // ticket number's already present).
+    const hasExistingTicket = isValidTicketNumber(m.ticket);
+    overlay.innerHTML = `
+      <div class="history-modal-panel hdm-ticket-modal-panel">
+        <div class="history-modal-panel-header">
+          <span>${hasExistingTicket ? 'Create/Append to Ticket ...' : 'Create Ticket'}</span>
+          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
+        </div>
+        <div class="history-modal-body"><p class="status">Loading...</p></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKeydown);
+    };
+    function onKeydown(e) {
+      if (e.key === 'Escape') close();
+    }
+    document.addEventListener('keydown', onKeydown);
+    overlay.querySelector('.history-modal-close').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
+
+    const body = overlay.querySelector('.history-modal-body');
+
+    // "Add to Existing Ticket" (by request, Dec 2026) -- only ever
+    // available when the Ticket column's CURRENT value is a cleanly
+    // formatted ticket number (no separate search step), defaulting to
+    // that mode when one's present, since a reply in an already-ticketed
+    // thread is the more likely reason a ticket number's already there.
+    // (hasExistingTicket itself is computed above, before the header.)
+    const state = {
+      mode: hasExistingTicket ? 'addToExisting' : 'createNew',
+      companyId: null,
+      companyName: null,
+      contactId: null,
+      contactName: null,
+      title: (m.subject || '').slice(0, 255),
+      note: '',
+      priority: null,
+      status: null,
+      queue: null,
+      source: null,
+      category: null,
+      // "Allocate to Me"/dropdown (by request, Dec 2026). null means
+      // unassigned for Create New, or "no change" for Add to Existing --
+      // same semantics as appendStatus/appendPriority below.
+      assignedResourceId: null,
+      dueDate: '',
+      includeAttachments: true,
+      // Additional Note (by request, Dec 2026 -- separate from `note`
+      // above, which is the email itself and always becomes its own
+      // ticket note with no Description/Resolution tie-in). This is a
+      // SECOND, optional, technician-typed note, created right after the
+      // email note so it reads later in the ticket's note history -- and
+      // THIS is the one the two checkboxes apply to. Blank/unchecked by
+      // default in both modes; nothing changes unless the technician
+      // actually types one.
+      additionalNote: '',
+      includeAdditionalNoteInDescription: false,
+      includeAdditionalNoteInResolution: false,
+      // Append presets (by request, Dec 2026) -- Add to Existing's own
+      // optional status/priority/due date change, separate from Create
+      // New's state.priority/status/dueDate above. null/'' means "no
+      // change" -- never sent unless a preset or dropdown actually sets
+      // one, since an existing ticket's own values shouldn't move just
+      // because this modal was opened.
+      appendStatus: null,
+      appendPriority: null,
+      appendDueDate: '',
+      // "Ticket Current Status = ..." (by request, Dec 2026) -- fetched
+      // up front alongside everything else, only when there's actually
+      // an existing ticket to report on. null while loading/unavailable;
+      // the mode switcher just doesn't show a status line in that case.
+      currentStatus: null,
+    };
+
+    let config;
+    let fieldOptions;
+    let assignableResources;
+    try {
+      const [cfg, opts, resourcesRes, resolveRes, bodyText, statusRes] = await Promise.all([
+        ensureTicketConfig(),
+        ensureTicketFieldOptions(),
+        ensureAssignableResources(),
+        fetch(`/api/helpdesk-mailbox/resolve-contact?address=${encodeURIComponent(m.fromAddress || '')}`).then((r) => r.json()),
+        getBodyPreviewText(m).catch((err) => `(Could not load email body: ${err.message})`),
+        hasExistingTicket
+          ? fetch(`/api/helpdesk-mailbox/ticket-status?number=${encodeURIComponent(m.ticket)}`)
+              .then((r) => r.json())
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      config = cfg;
+      fieldOptions = opts;
+      assignableResources = resourcesRes.resources || [];
+      state.note = bodyText;
+      if (statusRes && !statusRes.error) state.currentStatus = statusRes;
+      const standardPreset = config.presets[0];
+      state.priority = Number(standardPreset?.fields.priority) || fieldOptions.priorities[0]?.value || null;
+      state.status = Number(standardPreset?.fields.status) || fieldOptions.statuses[0]?.value || null;
+      state.queue = config.queueId;
+      state.source = config.sourceId;
+      if (resolveRes.resolved) {
+        state.companyId = resolveRes.resolved.companyId;
+        state.companyName = resolveRes.resolved.companyName;
+        state.contactId = resolveRes.resolved.contactId;
+        state.contactName = resolveRes.resolved.contactName;
+      }
+      renderForm();
+    } catch (err) {
+      body.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
+      return;
+    }
+
+    function applyPreset(preset) {
+      const f = preset.fields;
+      if (f.priority) state.priority = Number(f.priority);
+      if (f.status) state.status = Number(f.status);
+      if (f.queue) state.queue = Number(f.queue);
+      if (f.category) state.category = Number(f.category);
+      if (f.dueDate === 'today') state.dueDate = new Date().toISOString().slice(0, 10);
+      renderForm();
+    }
+
+    function applyAppendPreset(preset) {
+      const f = preset.fields;
+      if (f.status) state.appendStatus = Number(f.status);
+      if (f.priority) state.appendPriority = Number(f.priority);
+      if (f.dueDate === 'today') state.appendDueDate = new Date().toISOString().slice(0, 10);
+      renderForm();
+    }
+
+    // "Allocate to Me" (by request, Dec 2026) -- one click sets the
+    // dropdown to the logged-in user's own Autotask Resource (resolved by
+    // email, same shared helper @dashboard/about-me's own resource picker
+    // uses). Shared by both forms -- same state.assignedResourceId field,
+    // same "null means unassigned/no-change" semantics either way.
+    function allocateToMe() {
+      if (!config.myResourceId) return;
+      state.assignedResourceId = config.myResourceId;
+      renderForm();
+    }
+
+    // Shown above EITHER form, only when the Ticket box already holds a
+    // valid number -- lets the technician switch either direction
+    // (e.g. a reply that should actually start a fresh ticket instead).
+    function modeSwitcherHtml() {
+      if (!hasExistingTicket) return '';
+      // Shown to the right of the two buttons, by request -- bold, RED
+      // for a status in HELPDESK_TICKET_WARNING_STATUS_IDS (Complete,
+      // Billing - Contract), the plain text colour otherwise.
+      const statusHtml = state.currentStatus
+        ? `<span class="hdm-ticket-current-status${state.currentStatus.isWarning ? ' hdm-ticket-current-status--warning' : ''}">Ticket Current Status = <strong>${escapeHtml(state.currentStatus.status)}</strong></span>`
+        : '';
+      return `
+        <div class="hdm-ticket-mode-switcher">
+          <button type="button" class="button-link button-link--small hdm-ticket-mode-btn${state.mode === 'addToExisting' ? ' hdm-ticket-mode-btn--active' : ''}" data-mode="addToExisting">Add to Ticket #${escapeHtml(m.ticket)}</button>
+          <button type="button" class="button-link button-link--small hdm-ticket-mode-btn${state.mode === 'createNew' ? ' hdm-ticket-mode-btn--active' : ''}" data-mode="createNew">Create New Ticket</button>
+          ${statusHtml}
+        </div>
+      `;
+    }
+    function wireModeSwitcher() {
+      body.querySelectorAll('.hdm-ticket-mode-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (btn.dataset.mode === state.mode) return;
+          state.mode = btn.dataset.mode;
+          renderForm();
+        });
+      });
+    }
+
+    function renderForm() {
+      if (state.mode === 'addToExisting') {
+        renderAddToExistingForm();
+      } else {
+        renderCreateNewForm();
+      }
+    }
+
+    function renderAddToExistingForm() {
+      body.innerHTML = `
+        ${modeSwitcherHtml()}
+        ${
+          config.appendPresets.length
+            ? `<div class="hdm-ticket-presets">
+                ${config.appendPresets
+                  .map((p) => {
+                    const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
+                    return `<button type="button" class="button-link button-link--small hdm-ticket-append-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
+                  })
+                  .join('')}
+              </div>`
+            : ''
+        }
+        <p class="hdm-ticket-search-context">Adding this email as a note (plus the original email and its attachments) to <strong>Ticket #${escapeHtml(m.ticket)}</strong>.</p>
+        <label class="hdm-ticket-field-label">Note</label>
+        <textarea class="hdm-ticket-description-input" rows="10">${escapeHtml(state.note)}</textarea>
+        <div class="hdm-ticket-field-grid">
+          <label>Status <span class="hdm-ticket-optional-hint">(currently: ${escapeHtml(state.currentStatus?.status || 'unknown')})</span>
+            <select class="hdm-ticket-append-status-select">
+              <option value=""${state.appendStatus ? '' : ' selected'}>(no change)</option>
+              ${fieldOptions.statuses.map((o) => `<option value="${o.value}"${o.value === state.appendStatus ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+            </select>
+          </label>
+          <label>Priority <span class="hdm-ticket-optional-hint">(currently: ${escapeHtml(state.currentStatus?.priority || 'unknown')})</span>
+            <select class="hdm-ticket-append-priority-select">
+              <option value=""${state.appendPriority ? '' : ' selected'}>(no change)</option>
+              ${fieldOptions.priorities.map((o) => `<option value="${o.value}"${o.value === state.appendPriority ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+            </select>
+          </label>
+          <label>Due Date <span class="hdm-ticket-optional-hint">(currently: ${escapeHtml(formatDueDateOnly(state.currentStatus?.dueDateTime))})</span>
+            <input type="date" class="hdm-ticket-append-duedate-input" value="${escapeHtml(state.appendDueDate)}" />
+          </label>
+          <label>Assigned To <span class="hdm-ticket-optional-hint">(currently: ${escapeHtml(state.currentStatus?.assignedResourceName || 'unassigned')})</span>
+            <div class="hdm-ticket-assign-row">
+              <select class="hdm-ticket-append-assigned-select">
+                <option value=""${state.assignedResourceId ? '' : ' selected'}>(no change)</option>
+                ${assignableResources.map((r) => `<option value="${r.id}"${r.id === state.assignedResourceId ? ' selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}
+              </select>
+              <button type="button" class="button-link button-link--small hdm-ticket-allocate-me-btn"${config.myResourceId ? '' : ' disabled title="Your account isn\'t linked to an Autotask Resource"'}>Allocate to Me</button>
+            </div>
+          </label>
+        </div>
+        <label class="hdm-ticket-field-label">Additional Note <span class="hdm-ticket-optional-hint">(optional -- added after the note above)</span></label>
+        <textarea class="hdm-ticket-additional-note-input" rows="4">${escapeHtml(state.additionalNote)}</textarea>
+        <div class="hdm-ticket-note-checkboxes">
+          <label class="hdm-ticket-checkbox-label">
+            <input type="checkbox" class="hdm-ticket-note-in-description"${state.includeAdditionalNoteInDescription ? ' checked' : ''} /> Also add to top of Description
+          </label>
+          <label class="hdm-ticket-checkbox-label">
+            <input type="checkbox" class="hdm-ticket-note-in-resolution"${state.includeAdditionalNoteInResolution ? ' checked' : ''} /> Also add to top of Resolution
+          </label>
+        </div>
+        <p class="status error hdm-ticket-error" hidden></p>
+        <div class="hdm-ticket-actions-row">
+          <label class="hdm-ticket-checkbox-label">
+            <input type="checkbox" class="hdm-ticket-include-attachments"${state.includeAttachments ? ' checked' : ''} /> Include attachments
+          </label>
+          <div class="hdm-category-modal-actions">
+            <button type="button" class="button-link refresh-button--emphasis hdm-ticket-create-btn">Add to Ticket</button>
+            <button type="button" class="hdm-category-cancel-btn">Cancel</button>
+          </div>
+        </div>
+      `;
+      wireModeSwitcher();
+      body.querySelectorAll('.hdm-ticket-append-preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = config.appendPresets.find((p) => p.name === btn.dataset.preset);
+          if (preset) applyAppendPreset(preset);
+        });
+      });
+      body.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
+      body.querySelector('.hdm-ticket-description-input').addEventListener('input', (e) => {
+        state.note = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-append-status-select').addEventListener('change', (e) => {
+        state.appendStatus = e.target.value ? Number(e.target.value) : null;
+      });
+      body.querySelector('.hdm-ticket-append-priority-select').addEventListener('change', (e) => {
+        state.appendPriority = e.target.value ? Number(e.target.value) : null;
+      });
+      body.querySelector('.hdm-ticket-append-duedate-input').addEventListener('change', (e) => {
+        state.appendDueDate = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-append-assigned-select').addEventListener('change', (e) => {
+        state.assignedResourceId = e.target.value ? Number(e.target.value) : null;
+      });
+      body.querySelector('.hdm-ticket-allocate-me-btn').addEventListener('click', allocateToMe);
+      body.querySelector('.hdm-ticket-additional-note-input').addEventListener('input', (e) => {
+        state.additionalNote = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-note-in-description').addEventListener('change', (e) => {
+        state.includeAdditionalNoteInDescription = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-note-in-resolution').addEventListener('change', (e) => {
+        state.includeAdditionalNoteInResolution = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-include-attachments').addEventListener('change', (e) => {
+        state.includeAttachments = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-create-btn').addEventListener('click', submitTicket);
+    }
+
+    function renderCreateNewForm() {
+      const companyLine = state.companyId
+        ? `Resolved: <strong>${escapeHtml(state.companyName || `Company #${state.companyId}`)}</strong>`
+        : `<span class="hdm-ticket-unresolved">Not resolved -- will use the fallback company unless you search.</span>`;
+      const contactLine = state.contactId
+        ? `Contact: <strong>${escapeHtml(state.contactName || `Contact #${state.contactId}`)}</strong>`
+        : `<span class="hdm-ticket-unresolved">No contact selected.</span>`;
+
+      body.innerHTML = `
+        ${modeSwitcherHtml()}
+        <div class="hdm-ticket-presets">
+          ${config.presets
+            .map((p) => {
+              // The real dashboard-wide "faded pill" convention (by
+              // request -- these looked like the Move buttons' solid
+              // fill before, not like Contract Checks' own buttons):
+              // color-mix 15% tint as background, the colour itself as
+              // text -- the exact formula .cc-subs-expiring-btn--alert
+              // and every other .text-highlight-* pill on this dashboard
+              // already uses, not a fresh one-off look.
+              const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
+              return `<button type="button" class="button-link button-link--small hdm-ticket-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
+            })
+            .join('')}
+        </div>
+        <div class="hdm-ticket-form">
+          <div class="hdm-ticket-form-row">
+            <span class="hdm-ticket-company-line">${companyLine}</span>
+            <button type="button" class="button-link button-link--small hdm-ticket-search-company-btn">Search company...</button>
+          </div>
+          <div class="hdm-ticket-form-row">
+            <span class="hdm-ticket-contact-line">${contactLine}</span>
+            <button type="button" class="button-link button-link--small hdm-ticket-search-contact-btn"${state.companyId ? '' : ' disabled'}>Search contact...</button>
+          </div>
+          <label class="hdm-ticket-field-label hdm-ticket-title-label">Write a Better Title here ... </label>
+          <input type="text" class="hdm-ticket-title-input" value="${escapeHtml(state.title)}" maxlength="255" />
+          <label class="hdm-ticket-field-label">Note</label>
+          <textarea class="hdm-ticket-description-input" rows="8">${escapeHtml(state.note)}</textarea>
+          <div class="hdm-ticket-field-grid">
+            <label>Priority
+              <select class="hdm-ticket-priority-select">
+                ${fieldOptions.priorities.map((o) => `<option value="${o.value}"${o.value === state.priority ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label>Status
+              <select class="hdm-ticket-status-select">
+                ${fieldOptions.statuses.map((o) => `<option value="${o.value}"${o.value === state.status ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label>Queue
+              <select class="hdm-ticket-queue-select">
+                ${fieldOptions.queues.map((o) => `<option value="${o.value}"${o.value === state.queue ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label>Source
+              <select class="hdm-ticket-source-select">
+                ${fieldOptions.sources.map((o) => `<option value="${o.value}"${o.value === state.source ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label>Category
+              <select class="hdm-ticket-category-select">
+                <option value=""${state.category ? '' : ' selected'}>(none)</option>
+                ${fieldOptions.categories.map((o) => `<option value="${o.value}"${o.value === state.category ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label>Due Date
+              <input type="date" class="hdm-ticket-duedate-input" value="${escapeHtml(state.dueDate)}" />
+            </label>
+            <label>Assigned To
+              <div class="hdm-ticket-assign-row">
+                <select class="hdm-ticket-assigned-select">
+                  <option value=""${state.assignedResourceId ? '' : ' selected'}>(unassigned)</option>
+                  ${assignableResources.map((r) => `<option value="${r.id}"${r.id === state.assignedResourceId ? ' selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}
+                </select>
+                <button type="button" class="button-link button-link--small hdm-ticket-allocate-me-btn"${config.myResourceId ? '' : ' disabled title="Your account isn\'t linked to an Autotask Resource"'}>Allocate to Me</button>
+              </div>
+            </label>
+            <label class="hdm-ticket-checkbox-label">
+              <input type="checkbox" class="hdm-ticket-include-attachments"${state.includeAttachments ? ' checked' : ''} /> Include attachments
+            </label>
+          </div>
+          <label class="hdm-ticket-field-label">Additional Note <span class="hdm-ticket-optional-hint">(optional -- added after the note above)</span></label>
+          <textarea class="hdm-ticket-additional-note-input" rows="4">${escapeHtml(state.additionalNote)}</textarea>
+          <div class="hdm-ticket-note-checkboxes">
+            <label class="hdm-ticket-checkbox-label">
+              <input type="checkbox" class="hdm-ticket-note-in-description"${state.includeAdditionalNoteInDescription ? ' checked' : ''} /> Also add to top of Description
+            </label>
+            <label class="hdm-ticket-checkbox-label">
+              <input type="checkbox" class="hdm-ticket-note-in-resolution"${state.includeAdditionalNoteInResolution ? ' checked' : ''} /> Also add to top of Resolution
+            </label>
+          </div>
+        </div>
+        <p class="status error hdm-ticket-error" hidden></p>
+        <div class="hdm-category-modal-actions">
+          <button type="button" class="button-link refresh-button--emphasis hdm-ticket-create-btn">Create Ticket</button>
+          <button type="button" class="hdm-category-cancel-btn">Cancel</button>
+        </div>
+      `;
+
+      wireModeSwitcher();
+      body.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
+      body.querySelectorAll('.hdm-ticket-preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = config.presets.find((p) => p.name === btn.dataset.preset);
+          if (preset) applyPreset(preset);
+        });
+      });
+      body.querySelector('.hdm-ticket-title-input').addEventListener('input', (e) => {
+        state.title = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-description-input').addEventListener('input', (e) => {
+        state.note = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-additional-note-input').addEventListener('input', (e) => {
+        state.additionalNote = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-note-in-description').addEventListener('change', (e) => {
+        state.includeAdditionalNoteInDescription = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-note-in-resolution').addEventListener('change', (e) => {
+        state.includeAdditionalNoteInResolution = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-priority-select').addEventListener('change', (e) => {
+        state.priority = Number(e.target.value);
+      });
+      body.querySelector('.hdm-ticket-status-select').addEventListener('change', (e) => {
+        state.status = Number(e.target.value);
+      });
+      body.querySelector('.hdm-ticket-queue-select').addEventListener('change', (e) => {
+        state.queue = Number(e.target.value);
+      });
+      body.querySelector('.hdm-ticket-source-select').addEventListener('change', (e) => {
+        state.source = Number(e.target.value);
+      });
+      body.querySelector('.hdm-ticket-category-select').addEventListener('change', (e) => {
+        state.category = e.target.value ? Number(e.target.value) : null;
+      });
+      body.querySelector('.hdm-ticket-duedate-input').addEventListener('change', (e) => {
+        state.dueDate = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-assigned-select').addEventListener('change', (e) => {
+        state.assignedResourceId = e.target.value ? Number(e.target.value) : null;
+      });
+      body.querySelector('.hdm-ticket-allocate-me-btn').addEventListener('click', allocateToMe);
+      body.querySelector('.hdm-ticket-include-attachments').addEventListener('change', (e) => {
+        state.includeAttachments = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-search-company-btn').addEventListener('click', () => renderCompanySearch());
+      body.querySelector('.hdm-ticket-search-contact-btn').addEventListener('click', () => {
+        if (state.companyId) renderContactSearch();
+      });
+      body.querySelector('.hdm-ticket-create-btn').addEventListener('click', submitTicket);
+    }
+
+    function renderCompanySearch() {
+      body.innerHTML = `
+        <div class="hdm-ticket-search-row">
+          <input type="text" class="hdm-ticket-search-input" placeholder="Company name..." />
+          <button type="button" class="button-link button-link--small hdm-ticket-search-go-btn">Search</button>
+        </div>
+        <div class="hdm-ticket-search-results"></div>
+        <div class="hdm-category-modal-actions">
+          <button type="button" class="hdm-ticket-search-back-btn">Back</button>
+        </div>
+      `;
+      const input = body.querySelector('.hdm-ticket-search-input');
+      const resultsEl = body.querySelector('.hdm-ticket-search-results');
+      body.querySelector('.hdm-ticket-search-back-btn').addEventListener('click', () => renderForm());
+
+      function pickCompany(id, name) {
+        state.companyId = id;
+        state.companyName = name;
+        state.contactId = null;
+        state.contactName = null;
+        renderForm();
+      }
+      async function doSearch() {
+        const q = input.value.trim();
+        if (!q) return;
+        resultsEl.innerHTML = '<p class="status">Searching...</p>';
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/companies/search?q=${encodeURIComponent(q)}`);
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          if (data.status === 'not-found') {
+            resultsEl.innerHTML = '<p class="status">No matching company.</p>';
+          } else if (data.status === 'ambiguous') {
+            resultsEl.innerHTML = `<ul class="hdm-ticket-search-list">${data.matches
+              .map(
+                (c) =>
+                  `<li><button type="button" class="hdm-ticket-pick-company-btn" data-id="${c.id}" data-name="${escapeHtml(c.companyName)}">${escapeHtml(c.companyName)}${c.classification ? ` (${escapeHtml(c.classification)})` : ''}${c.isActive ? '' : ' -- Inactive'}</button></li>`
+              )
+              .join('')}</ul>`;
+            resultsEl.querySelectorAll('.hdm-ticket-pick-company-btn').forEach((btn) => {
+              btn.addEventListener('click', () => pickCompany(Number(btn.dataset.id), btn.dataset.name));
+            });
+          } else {
+            pickCompany(data.company.id, data.company.companyName);
+          }
+        } catch (err) {
+          resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
+        }
+      }
+      body.querySelector('.hdm-ticket-search-go-btn').addEventListener('click', doSearch);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') doSearch();
+      });
+      input.focus();
+    }
+
+    function renderContactSearch() {
+      body.innerHTML = `
+        <p class="hdm-ticket-search-context">Searching contacts in <strong>${escapeHtml(state.companyName || `Company #${state.companyId}`)}</strong></p>
+        <div class="hdm-ticket-search-row">
+          <input type="text" class="hdm-ticket-search-input" placeholder="Contact name (blank = everyone)..." />
+          <button type="button" class="button-link button-link--small hdm-ticket-search-go-btn">Search</button>
+        </div>
+        <div class="hdm-ticket-search-results"></div>
+        <div class="hdm-category-modal-actions">
+          <button type="button" class="hdm-ticket-skip-contact-btn">No Contact</button>
+          <button type="button" class="hdm-ticket-search-back-btn">Back</button>
+        </div>
+      `;
+      const input = body.querySelector('.hdm-ticket-search-input');
+      const resultsEl = body.querySelector('.hdm-ticket-search-results');
+      body.querySelector('.hdm-ticket-search-back-btn').addEventListener('click', () => renderForm());
+      body.querySelector('.hdm-ticket-skip-contact-btn').addEventListener('click', () => {
+        state.contactId = null;
+        state.contactName = null;
+        renderForm();
+      });
+      async function doSearch() {
+        const q = input.value.trim();
+        resultsEl.innerHTML = '<p class="status">Searching...</p>';
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/companies/${state.companyId}/contacts/search?q=${encodeURIComponent(q)}`);
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          if (!data.contacts || data.contacts.length === 0) {
+            resultsEl.innerHTML = '<p class="status">No matching contacts.</p>';
+            return;
+          }
+          resultsEl.innerHTML = `<ul class="hdm-ticket-search-list">${data.contacts
+            .map(
+              (c) =>
+                `<li><button type="button" class="hdm-ticket-pick-contact-btn" data-id="${c.id}" data-name="${escapeHtml(c.name)}">${escapeHtml(c.name)}${c.email ? ` -- ${escapeHtml(c.email)}` : ''}${c.isActive ? '' : ' -- Inactive'}</button></li>`
+            )
+            .join('')}</ul>`;
+          resultsEl.querySelectorAll('.hdm-ticket-pick-contact-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              state.contactId = Number(btn.dataset.id);
+              state.contactName = btn.dataset.name;
+              renderForm();
+            });
+          });
+        } catch (err) {
+          resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
+        }
+      }
+      body.querySelector('.hdm-ticket-search-go-btn').addEventListener('click', doSearch);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') doSearch();
+      });
+      doSearch(); // blank search lists everyone in the company up front
+    }
+
+    async function submitTicket() {
+      const errorEl = body.querySelector('.hdm-ticket-error');
+      const createBtn = body.querySelector('.hdm-ticket-create-btn');
+      errorEl.hidden = true;
+      const isAddToExisting = state.mode === 'addToExisting';
+      if (!isAddToExisting && !state.title.trim()) {
+        errorEl.hidden = false;
+        errorEl.textContent = 'Title is required.';
+        return;
+      }
+      createBtn.disabled = true;
+      createBtn.textContent = isAddToExisting ? 'Adding...' : 'Creating...';
+      try {
+        const endpoint = isAddToExisting
+          ? `/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/add-to-ticket`
+          : `/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/create-ticket`;
+        const requestBody = isAddToExisting
+          ? {
+              ticketNumber: m.ticket,
+              note: state.note,
+              additionalNote: state.additionalNote,
+              includeAdditionalNoteInDescription: state.includeAdditionalNoteInDescription,
+              includeAdditionalNoteInResolution: state.includeAdditionalNoteInResolution,
+              status: state.appendStatus,
+              priority: state.appendPriority,
+              assignedResourceId: state.assignedResourceId,
+              dueDate: state.appendDueDate || null,
+              includeAttachments: state.includeAttachments,
+              internetMessageId: m.internetMessageId || null,
+            }
+          : {
+              companyId: state.companyId,
+              contactId: state.contactId,
+              title: state.title,
+              note: state.note,
+              additionalNote: state.additionalNote,
+              includeAdditionalNoteInDescription: state.includeAdditionalNoteInDescription,
+              includeAdditionalNoteInResolution: state.includeAdditionalNoteInResolution,
+              priority: state.priority,
+              status: state.status,
+              queue: state.queue,
+              source: state.source,
+              category: state.category,
+              assignedResourceId: state.assignedResourceId,
+              dueDate: state.dueDate || null,
+              includeAttachments: state.includeAttachments,
+              internetMessageId: m.internetMessageId || null,
+            };
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        m.ticket = data.ticketNumber || '';
+        const ticketInput = document.querySelector(`.hdm-ticket-input[data-id="${CSS.escape(m.id)}"]`);
+        if (ticketInput) {
+          ticketInput.value = m.ticket;
+          const openBtn = ticketInput.closest('tr')?.querySelector('.hdm-open-ticket-btn');
+          if (openBtn) openBtn.hidden = !isValidTicketNumber(m.ticket);
+        }
+        // No success popup, by request -- the ticket number landing in
+        // the Ticket column (plus its own Open button) IS the
+        // confirmation. A PARTIAL issue (an attachment or the folder
+        // move failing) still isn't silently hidden, though -- the
+        // ticket itself was created fine either way, but those are real
+        // things worth knowing about.
+        const failedCount = data.attachments?.failed?.length || 0;
+        if (failedCount > 0 || data.moved === false) {
+          renderPartialIssues(data);
+        } else {
+          close();
+        }
+      } catch (err) {
+        errorEl.hidden = false;
+        errorEl.textContent = `Error: ${err.message}`;
+        createBtn.disabled = false;
+        createBtn.textContent = isAddToExisting ? 'Add to Ticket' : 'Create Ticket';
+      }
+    }
+
+    function renderPartialIssues(data) {
+      const failedCount = data.attachments?.failed?.length || 0;
+      const uploadedCount = data.attachments?.uploaded || 0;
+      const verb = state.mode === 'addToExisting' ? 'Added to' : 'Created';
+      body.innerHTML = `
+        <p class="hdm-ticket-success-line">${verb} ticket <strong>${escapeHtml(data.ticketNumber || `#${data.ticketId}`)}</strong>, but something needs a look:</p>
+        ${data.ticketUrl ? `<p><a href="${escapeHtml(data.ticketUrl)}" target="_blank" rel="noopener">Open in Autotask &rarr;</a></p>` : ''}
+        ${failedCount ? `<p class="hdm-ticket-success-detail">${uploadedCount} attachment${uploadedCount === 1 ? '' : 's'} uploaded, ${failedCount} failed.</p>` : ''}
+        ${failedCount ? `<ul class="hdm-ticket-search-list">${data.attachments.failed.map((f) => `<li>${escapeHtml(f.name)}: ${escapeHtml(f.error)}</li>`).join('')}</ul>` : ''}
+        ${data.moved === false ? '<p class="status error">The email could not be moved -- move it manually.</p>' : ''}
+        <div class="hdm-category-modal-actions">
+          <button type="button" class="button-link hdm-ticket-done-btn">Done</button>
+        </div>
+      `;
+      body.querySelector('.hdm-ticket-done-btn').addEventListener('click', close);
+    }
+  }
+
   function importanceHtml(importance) {
     const glyph = IMPORTANCE_GLYPH[importance];
     if (!glyph) return '';
@@ -1097,6 +1841,21 @@ function formatReceived(iso) {
   });
 }
 
+// Same fixed-AEST convention as formatReceived() above -- date-only, for
+// showing an existing ticket's current Due Date next to the Append
+// form's own (blank-by-default) Due Date field (by request, Dec 2026:
+// "it would be helpful to know what ... Due Date currently are otherwise
+// we don't know whether we need to change them").
+function formatDueDateOnly(iso) {
+  if (!iso) return 'none set';
+  return new Date(iso).toLocaleDateString('en-AU', {
+    timeZone: 'Australia/Brisbane',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 // Same fixed-AEST convention as formatReceived() above, just the fuller
 // Outlook-style "Sent:" format ("Tuesday, December 1, 2026 9:56 AM")
 // instead of that function's compact table-cell form.
@@ -1131,6 +1890,27 @@ function buildCurrentEmailHeader(m, toRecipients, ccRecipients) {
   if (cc) lines.push(`Cc: ${cc}`);
   lines.push(`Subject: ${m.subject || ''}`);
   return lines.join('\n');
+}
+
+// Shared by the Subject hover popup AND Create Ticket's description field
+// (by request, Dec 2026: "Use email body like we show in the Email
+// preview") -- cached per message id (bodyPreviewCache), so whichever
+// one fetches it first saves the other a round-trip.
+async function getBodyPreviewText(m) {
+  if (bodyPreviewCache.has(m.id)) return bodyPreviewCache.get(m.id);
+  const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/body`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  const fullText = `${buildCurrentEmailHeader(m, data.toRecipients, data.ccRecipients)}\n\n${data.body}`;
+  bodyPreviewCache.set(m.id, fullText);
+  return fullText;
+}
+
+// Matches server.js's own TICKET_NUMBER_EXACT_PATTERN -- the WHOLE value
+// must cleanly be "TYYYYMMDD.NNNN", not just contain it somewhere (unlike
+// the subject auto-detect, which scans a longer string).
+function isValidTicketNumber(value) {
+  return /^T\d{8}\.\d{4}$/.test((value || '').trim());
 }
 
 function escapeHtml(str) {

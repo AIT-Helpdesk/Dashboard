@@ -95,7 +95,7 @@ async function listInboxMessages() {
     `${baseUrl()}/mailFolders/inbox/messages` +
     `?$top=50&$orderby=receivedDateTime desc` +
     `&$select=id,internetMessageId,importance,receivedDateTime,from,subject,hasAttachments,categories,flag` +
-    `&$expand=attachments($select=name,size,isInline)`;
+    `&$expand=attachments($select=id,name,size,isInline,contentType)`;
   const all = [];
   while (url) {
     const res = await axios.get(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -240,6 +240,42 @@ async function moveMessageToFolder(messageId, destinationKey) {
   return res.data;
 }
 
+// The one folder a message moves to once a ticket's been created from it
+// (Create Ticket feature, Dec 2026) -- kept separate from
+// ALLOWED_DESTINATIONS/resolveDestinationFolderId above since it's never a
+// manual move-button choice, only ever reached via Create Ticket. Read
+// directly from HELPDESK_MOVE_AFTER_TICKET at call time -- never
+// hardcoded, by request ("Don't hard code this. use the .env value").
+let moveAfterTicketFolderCache = null; // { id, expiresAt }
+async function resolveMoveAfterTicketFolderId() {
+  const label = (process.env.HELPDESK_MOVE_AFTER_TICKET || '').trim();
+  if (!label) throw new Error('HELPDESK_MOVE_AFTER_TICKET is not set in .env.');
+  if (moveAfterTicketFolderCache && Date.now() < moveAfterTicketFolderCache.expiresAt) return moveAfterTicketFolderCache.id;
+  const token = await getToken();
+  const res = await axios.get(
+    `${baseUrl()}/mailFolders/inbox/childFolders` +
+      `?$filter=${encodeURIComponent(`displayName eq '${label.replace(/'/g, "''")}'`)}&$select=id,displayName`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  const match = res.data.value?.[0];
+  if (!match) {
+    throw new Error(`Folder "${label}" (under Inbox) was not found in ${MAILBOX}. Check HELPDESK_MOVE_AFTER_TICKET is spelled exactly right.`);
+  }
+  moveAfterTicketFolderCache = { id: match.id, expiresAt: Date.now() + FOLDER_ID_CACHE_TTL_MS };
+  return match.id;
+}
+
+async function moveMessageToTicketFolder(messageId) {
+  const folderId = await resolveMoveAfterTicketFolderId();
+  const token = await getToken();
+  const res = await axios.post(
+    `${baseUrl()}/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: folderId },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data;
+}
+
 // Replaces a message's WHOLE category list -- Graph has no add/remove
 // endpoint for this, only PATCH the full array (see server.js's own
 // comment on its /messages/:id/categories route, which this backs).
@@ -282,6 +318,53 @@ async function getMessageBody(messageId) {
   };
 }
 
+// The message's own raw MIME (.eml) content, base64 -- for Create
+// Ticket's "attach the whole email" requirement (Dec 2026). Graph's
+// `/$value` on a message returns the raw bytes directly (not JSON), so
+// this needs `responseType: 'arraybuffer'` -- a plain axios.get() here
+// would otherwise try to decode it as UTF-8 text and corrupt it.
+async function getMessageRawMime(messageId) {
+  const token = await getToken();
+  const res = await axios.get(`${baseUrl()}/messages/${encodeURIComponent(messageId)}/$value`, {
+    headers: { Authorization: `Bearer ${token}` },
+    responseType: 'arraybuffer',
+  });
+  return Buffer.from(res.data).toString('base64');
+}
+
+// This ONE message's attachment list, with real Graph ids -- the bulk
+// /messages list already carries attachment metadata per message, but it
+// isn't retained server-side across requests, so Create Ticket (the only
+// caller that needs a specific attachment's id to fetch its content) asks
+// for it fresh.
+async function getMessageAttachments(messageId) {
+  const token = await getToken();
+  const res = await axios.get(
+    `${baseUrl()}/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,size,isInline,contentType`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data.value || [];
+}
+
+// One real attachment's own base64 content, by its Graph attachment id
+// (from the bulk /messages list's own attachments($select=id,...)) --
+// Graph's fileAttachment resource already carries this as `contentBytes`
+// (base64) directly in the JSON, no separate binary fetch needed the way
+// the whole-message .eml export above requires. Deliberately NO
+// `$select` here -- confirmed live (Dec 2026) that Graph rejects
+// `$select=contentBytes`: the base `attachment` type is polymorphic
+// (file/item/reference), and `contentBytes` only exists on the
+// `fileAttachment` subtype, which OData won't select without an explicit
+// type cast. Fetching the whole object (small for a single attachment)
+// sidesteps that entirely.
+async function getMessageAttachmentContent(messageId, attachmentId) {
+  const token = await getToken();
+  const res = await axios.get(`${baseUrl()}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.data.contentBytes || null;
+}
+
 // Single-click 3-stage cycle (by request, Dec 2026): notFlagged ->
 // flagged -> complete -> notFlagged. Same PATCH-the-field shape as
 // setMessageCategories above, just a different field.
@@ -301,6 +384,10 @@ module.exports = {
   setMessageCategories,
   setMessageFlag,
   getMessageBody,
+  getMessageRawMime,
+  getMessageAttachments,
+  getMessageAttachmentContent,
+  moveMessageToTicketFolder,
   getMasterCategories,
   PRESET_COLOR_HEX,
   ALLOWED_DESTINATIONS,
