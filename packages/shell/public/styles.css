@@ -9376,23 +9376,26 @@ tbody tr[draggable="true"] {
   line-height: 1.4;
   color: var(--fg);
 }
-/* Learned badge hover (by request, Dec 2026) -- a custom popup, same
-   shell as .hdm-body-preview-popup above (theme-aware var(--card)/
-   var(--border)/var(--fg), never a hardcoded dark background), built
+/* Learned badge hover (by request, Dec 2026) -- a custom popup, built
    specifically because a native title="..." tooltip can't be restyled
    at all -- that small-text-on-dark rendering is the OS's own tooltip,
    not something CSS here could ever fix. Note and Probable action are
    deliberately 2 clearly separated, labelled sections (by request:
    "Make the Note and the Probable action clear and separated"), not
-   run together in one paragraph.
+   run together in one paragraph. Deliberately a fixed DARK background
+   (by request, Dec 2026: "I'd like it back in the dark background now
+   please") rather than the theme-aware var(--card) this started with --
+   a one-off style choice for this popup specifically, not a toggle with
+   the rest of the page's own light/dark mode, with real contrast this
+   time (unlike the old native tooltip it replaced).
 */
 .hdm-learned-info-popup {
   position: fixed;
   z-index: 1000;
-  background: var(--card);
-  border: 1px solid var(--border);
+  background: #1f2937;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   padding: 0.7rem 0.85rem;
   width: 22rem;
   max-width: calc(100vw - 16px);
@@ -9400,13 +9403,13 @@ tbody tr[draggable="true"] {
   overflow-y: auto;
   font-size: 0.85rem;
   line-height: 1.4;
-  color: var(--fg);
+  color: #f3f4f6;
 }
 .hdm-learned-info-heading {
   font-weight: 600;
   margin-bottom: 0.5rem;
   padding-bottom: 0.4rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 .hdm-learned-info-section + .hdm-learned-info-section {
   margin-top: 0.6rem;
@@ -9416,7 +9419,7 @@ tbody tr[draggable="true"] {
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: var(--muted);
+  color: #9ca3af;
   margin-bottom: 0.15rem;
 }
 .hdm-learned-info-text {
@@ -9424,7 +9427,7 @@ tbody tr[draggable="true"] {
   word-break: break-word;
 }
 .hdm-learned-info-empty {
-  color: var(--muted);
+  color: #9ca3af;
   font-style: italic;
 }
 /* A really obvious marker between each quoted email in a reply/forward

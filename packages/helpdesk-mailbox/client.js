@@ -456,6 +456,20 @@ function showBodyPreviewPopup(anchorEl, bodyText) {
   openBodyPreviewPopup = close;
 }
 
+// Shared by learnedBadgeHtml()/ruleIconHtml() (both inside mount()) AND
+// showLearnedInfoPopup() below (module-scope, NOT inside mount()) --
+// module-scope so every caller can reach it regardless of which side of
+// mount()'s closure it's on (a real bug, caught live, Dec 2026: this was
+// originally nested inside mount(), which made showLearnedInfoPopup's
+// own call to it throw "targetTabLabel is not defined" on every hover --
+// silently, since it's an event handler -- which killed the whole popup,
+// reported as "you got rid of the hover entirely").
+function targetTabLabel(targetTab) {
+  if (targetTab === 'critical') return 'Critical/Urgent';
+  if (targetTab === 'delete') return 'To Delete';
+  return 'Monitoring';
+}
+
 // Learned badge hover (by request, Dec 2026 -- "make the hover more
 // helpful ... the hover is also too hard to read in it's small text
 // over dark background. Make the Note and the Probable action clear
@@ -879,22 +893,12 @@ export function mount(container) {
   // Learned-rule badge (by request, Dec 2026 -- "recognise monitoring
   // items as success notifications ... how we might colour or flag the
   // item"): shown next to the Subject, never replaces/hides anything --
-  // the title attribute carries the rule's own note, so hovering explains
-  // WHY this one was flagged. Monitoring takes precedence over Critical
-  // for display if a message somehow matched both (same precedence the
-  // tabs themselves don't enforce -- a message can appear on both tabs
-  // either way, this is purely which badge glyph wins when only one can
-  // be shown).
-  // Shared by learnedBadgeHtml() below (a real message's actual badge)
-  // and ruleIconHtml() (the Learned Rules management list's own icon
-  // PREVIEW column, by request, Dec 2026 -- "show which icon will
-  // appear on these rule rows") -- one glyph mapping, used both places,
-  // so they can never drift out of sync with each other.
-  function targetTabLabel(targetTab) {
-    if (targetTab === 'critical') return 'Critical/Urgent';
-    if (targetTab === 'delete') return 'To Delete';
-    return 'Monitoring';
-  }
+  // hovering it opens showLearnedInfoPopup() (module-scope, above),
+  // which explains WHY this one was flagged. Monitoring takes
+  // precedence over Critical for display if a message somehow matched
+  // both (same precedence the tabs themselves don't enforce -- a
+  // message can appear on both tabs either way, this is purely which
+  // badge glyph wins when only one can be shown).
   function learnedGlyphFor(targetTab, outcome) {
     // Outcome drives the glyph regardless of target (by request, Dec
     // 2026 -- "why do these failure and resolution have the same
@@ -1017,7 +1021,7 @@ export function mount(container) {
   // Outlook client that may not even be what's installed).
   function downloadEmlButtonHtml(m) {
     const url = `/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/eml?subject=${encodeURIComponent(m.subject || '')}`;
-    return `<a class="hdm-learn-btn hdm-download-eml-btn" href="${escapeHtml(url)}" title="Download this email (.eml) to open in your mail app">📧</a>`;
+    return `<a class="hdm-learn-btn hdm-download-eml-btn" href="${escapeHtml(url)}" title="Download this email (.eml) to open in your mail app">✉️</a>`;
   }
 
   function moveButtonsHtml(m) {
