@@ -230,7 +230,10 @@ const LEARNED_RULE_EXPENSIVE_CONCURRENCY = 4;
 // (stopping only at an inexpensive rule, which is always immediately
 // final), and the expensive ones are tried in rule order until one
 // actually passes.
-// Returns messageId -> {ruleId, outcome, note, probableAction}.
+// Returns messageId -> {ruleId, outcome, note, probableAction, defaultCategories}.
+function ruleMatchResult(rule) {
+  return { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction, defaultCategories: rule.defaultCategories || [] };
+}
 async function matchLearnedRulesForTab(candidates, targetTab) {
   const rules = db.listActiveRulesFor(targetTab);
   const result = new Map();
@@ -243,7 +246,7 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
     for (const rule of rules) {
       if (!ruleCheapFieldsMatch(rule, m.fromName, m.fromAddress, m.subject)) continue;
       if (!ruleIsExpensive(rule)) {
-        result.set(m.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction });
+        result.set(m.id, ruleMatchResult(rule));
         break; // inexpensive -- always a final match, no need to look further
       }
       let list = expensiveCandidatesByMessage.get(m.id);
@@ -284,7 +287,7 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
         const recipients = [...toRecipients, ...ccRecipients];
         for (const rule of candidateRules) {
           if (ruleExpensiveFieldsMatch(rule, recipients, body)) {
-            result.set(message.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction });
+            result.set(message.id, ruleMatchResult(rule));
             break; // first FULLY matching rule wins, in rule order
           }
         }
@@ -295,6 +298,62 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
   }
   await Promise.all(Array.from({ length: LEARNED_RULE_EXPENSIVE_CONCURRENCY }, worker));
   return result;
+}
+
+// Default Categories (by request, Dec 2026 -- "add the ability to add
+// default categories when the Learned Rule is applied"): the ONE real
+// action a Learned Rule can take on the actual mailbox (every other
+// effect -- tab membership, badge, outcome, note, probable action -- is
+// classification-only, never touches the real email). Guarded exactly
+// as asked: "should only apply ... if no modification has been made by
+// a user ... applies when user modifies Category, Who, or Ticket" --
+// checked against this dashboard's own existing records for each (the
+// SAME "has a technician explicitly set this" signal Who/Ticket already
+// use elsewhere on this page), not just "does it currently look empty"
+// (a message that already carries Categories for some OTHER reason --
+// e.g. an Outlook-side rule -- is equally left alone, since the point
+// is never fighting whatever's already there, from any source).
+// Attributed to a synthetic actor, not whoever happened to load the
+// Inbox when the rule fired -- this is the RULE's own action, not a
+// choice that technician made.
+const LEARNED_RULE_CATEGORY_CONCURRENCY = 4;
+const LEARNED_RULE_ACTOR = { userEmail: 'learned-rules@system', userName: 'Learned Rule' };
+async function applyActionHelperDefaultCategories(raw, actionHelperMap, whoMap, ticketMap) {
+  const candidates = [];
+  for (const m of raw) {
+    const match = actionHelperMap.get(m.id);
+    if (!match || !match.defaultCategories || match.defaultCategories.length === 0) continue;
+    if (m.internetMessageId && whoMap[m.internetMessageId]) continue; // Who already set
+    if (m.internetMessageId && ticketMap[m.internetMessageId] !== undefined) continue; // Ticket already explicitly set/corrected
+    if ((m.categories || []).length > 0) continue; // Category already set, from any source
+    candidates.push({ message: m, categories: match.defaultCategories });
+  }
+  if (candidates.length === 0) return;
+
+  let i = 0;
+  async function worker() {
+    while (i < candidates.length) {
+      const { message, categories } = candidates[i++];
+      try {
+        await setMessageCategories(message.id, categories);
+        message.categories = categories; // reflected in THIS response immediately, not just on the next load
+        db.recordCategoryFlagChange({
+          userEmail: LEARNED_RULE_ACTOR.userEmail,
+          userName: LEARNED_RULE_ACTOR.userName,
+          messageId: message.id,
+          internetMessageId: message.internetMessageId || null,
+          subject: message.subject || null,
+          fromAddress: message.from?.emailAddress?.address || null,
+          action: 'categories',
+          before: '(none)',
+          after: categories.join(', '),
+        });
+      } catch (err) {
+        console.error(`Helpdesk Mailbox: learned rule failed to apply default categories to message ${message.id}:`, err.response?.data || err.message);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: LEARNED_RULE_CATEGORY_CONCURRENCY }, worker));
 }
 
 // Every route on this router runs behind the shell's own requireAuth, so
@@ -378,7 +437,7 @@ router.get('/messages', async (req, res) => {
       fromAddress: m.from?.emailAddress?.address || null,
       subject: m.subject || '',
     }));
-    const [learnedMonitoringMap, learnedCriticalMap, learnedDeleteMap] = await Promise.all([
+    const [learnedMonitoringMap, learnedCriticalMap, learnedDeleteMap, learnedActionHelperMap] = await Promise.all([
       matchLearnedRulesForTab(ruleCandidates, 'monitoring').catch((err) => {
         console.error('Helpdesk Mailbox: failed to evaluate learned Monitoring rules:', err.message);
         return new Map();
@@ -391,7 +450,18 @@ router.get('/messages', async (req, res) => {
         console.error('Helpdesk Mailbox: failed to evaluate learned Delete rules:', err.message);
         return new Map();
       }),
+      matchLearnedRulesForTab(ruleCandidates, 'actionHelper').catch((err) => {
+        console.error('Helpdesk Mailbox: failed to evaluate learned Action Helper rules:', err.message);
+        return new Map();
+      }),
     ]);
+    // Default Categories (by request, Dec 2026) -- the one real mailbox
+    // action a Learned Rule can take, see this function's own header
+    // comment. Mutates raw[].categories in place for anything it writes,
+    // so the response below reflects it immediately.
+    await applyActionHelperDefaultCategories(raw, learnedActionHelperMap, whoMap, ticketMap).catch((err) => {
+      console.error('Helpdesk Mailbox: failed to apply learned-rule default categories:', err.message);
+    });
     const messages = raw.map((m) => {
       const fromAddress = m.from?.emailAddress?.address || null;
       const subject = m.subject || '';
@@ -438,6 +508,12 @@ router.get('/messages', async (req, res) => {
         monitoringRule: learnedMonitoringMap.get(m.id) || null,
         criticalRule: learnedCriticalMap.get(m.id) || null,
         deleteRule: learnedDeleteMap.get(m.id) || null,
+        // Label-only (by request, Dec 2026) -- no tab of its own, but
+        // still gets a badge (by request, same day: "Action Helper rules
+        // with no default categories set will have nowhere to show
+        // their Probable Action note ... needs an icon in the Learned
+        // column"), lowest precedence of the 4 below.
+        actionHelperRule: learnedActionHelperMap.get(m.id) || null,
       };
     });
     res.json({ mailbox: MAILBOX, messages });
@@ -1663,7 +1739,12 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
 // monitoring/critical -- it never actually deletes anything itself, it
 // just tags a message so a technician can review and delete it
 // themselves (a new "To Delete" tab + badge).
-const RULE_TARGET_TABS = ['monitoring', 'critical', 'delete'];
+// "actionHelper" (by request, Dec 2026) is deliberately label-only --
+// no tab, no badge of its own (confirmed: a rule under this target is
+// purely organisational, e.g. for a rule that exists only to apply
+// Default Categories below, or to carry a Probable Action note, without
+// implying "this needs monitoring/urgent/deletion attention").
+const RULE_TARGET_TABS = ['monitoring', 'critical', 'delete', 'actionHelper'];
 const RULE_OUTCOMES = ['success', 'failure', 'informational', 'resolution'];
 function parseRuleBody(body) {
   const targetTab = String(body.targetTab || '').trim();
@@ -1680,6 +1761,7 @@ function parseRuleBody(body) {
     bodyPattern: body.bodyPattern ? String(body.bodyPattern).trim() : null,
     note: body.note ? String(body.note).trim() : null,
     probableAction: body.probableAction ? String(body.probableAction).trim() : null,
+    defaultCategories: Array.isArray(body.defaultCategories) ? body.defaultCategories.map((c) => String(c).trim()).filter(Boolean) : [],
     active: body.active !== false,
   };
   if (!fields.senderNamePattern && !fields.senderAddressPattern && !fields.recipientPattern && !fields.subjectPattern && !fields.bodyPattern) {

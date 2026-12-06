@@ -498,7 +498,16 @@ if (learnedRulesTableInfo && !/AUTOINCREMENT/i.test(learnedRulesTableInfo.sql)) 
 const hasProbableAction = db.prepare("SELECT 1 FROM pragma_table_info('learned_rules') WHERE name = 'probable_action'").get();
 if (!hasProbableAction) db.exec('ALTER TABLE learned_rules ADD COLUMN probable_action TEXT');
 
-const RULE_FIELDS = ['targetTab', 'outcome', 'senderNamePattern', 'senderAddressPattern', 'recipientPattern', 'subjectPattern', 'bodyPattern', 'note', 'probableAction', 'active'];
+// default_categories (by request, Dec 2026 -- "add the ability to add
+// default categories when the Learned Rule is applied") -- stored as a
+// JSON array (unlike every other rule field, this one is a LIST, not a
+// single string), (de)serialised ONLY here in rowToRule/create/update so
+// every other layer (server.js/client.js) just sees/sends a plain JS
+// array, same as every other field.
+const hasDefaultCategories = db.prepare("SELECT 1 FROM pragma_table_info('learned_rules') WHERE name = 'default_categories'").get();
+if (!hasDefaultCategories) db.exec('ALTER TABLE learned_rules ADD COLUMN default_categories TEXT');
+
+const RULE_FIELDS = ['targetTab', 'outcome', 'senderNamePattern', 'senderAddressPattern', 'recipientPattern', 'subjectPattern', 'bodyPattern', 'note', 'probableAction', 'defaultCategories', 'active'];
 const RULE_COLUMN_FOR = {
   targetTab: 'target_tab',
   outcome: 'outcome',
@@ -509,8 +518,19 @@ const RULE_COLUMN_FOR = {
   bodyPattern: 'body_pattern',
   note: 'note',
   probableAction: 'probable_action',
+  defaultCategories: 'default_categories',
   active: 'active',
 };
+
+function parseDefaultCategories(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function rowToRule(row) {
   if (!row) return null;
@@ -525,6 +545,7 @@ function rowToRule(row) {
     bodyPattern: row.body_pattern || null,
     note: row.note || null,
     probableAction: row.probable_action || null,
+    defaultCategories: parseDefaultCategories(row.default_categories),
     active: !!row.active,
     createdAt: row.created_at,
     createdByEmail: row.created_by_email,
@@ -556,6 +577,7 @@ function describeRuleFields(fields) {
   if (fields.bodyPattern) parts.push(`body: "${fields.bodyPattern}"`);
   if (fields.note) parts.push(`note: "${fields.note}"`);
   if (fields.probableAction) parts.push(`probable action: "${fields.probableAction}"`);
+  if (fields.defaultCategories && fields.defaultCategories.length > 0) parts.push(`default categories: ${fields.defaultCategories.join(', ')}`);
   if (fields.active === false) parts.push('(inactive)');
   return parts.join(', ');
 }
@@ -577,10 +599,10 @@ function createRule(fields, { userEmail, userName }) {
   const result = db
     .prepare(
       `INSERT INTO learned_rules (
-        target_tab, outcome, sender_name_pattern, sender_address_pattern, recipient_pattern, subject_pattern, body_pattern, note, probable_action, active,
+        target_tab, outcome, sender_name_pattern, sender_address_pattern, recipient_pattern, subject_pattern, body_pattern, note, probable_action, default_categories, active,
         created_at, created_by_email, created_by_name, updated_at, updated_by_email, updated_by_name
       ) VALUES (
-        $targetTab, $outcome, $senderNamePattern, $senderAddressPattern, $recipientPattern, $subjectPattern, $bodyPattern, $note, $probableAction, $active,
+        $targetTab, $outcome, $senderNamePattern, $senderAddressPattern, $recipientPattern, $subjectPattern, $bodyPattern, $note, $probableAction, $defaultCategories, $active,
         $at, $userEmail, $userName, $at, $userEmail, $userName
       )`
     )
@@ -594,6 +616,7 @@ function createRule(fields, { userEmail, userName }) {
       $bodyPattern: fields.bodyPattern || null,
       $note: fields.note || null,
       $probableAction: fields.probableAction || null,
+      $defaultCategories: fields.defaultCategories && fields.defaultCategories.length > 0 ? JSON.stringify(fields.defaultCategories) : null,
       $active: fields.active === false ? 0 : 1,
       $at: at,
       $userEmail: userEmail,
@@ -615,7 +638,13 @@ function updateRule(id, fields, { userEmail, userName }) {
     const column = RULE_COLUMN_FOR[key];
     const paramName = `$${key}`;
     sets.push(`${column} = ${paramName}`);
-    params[paramName] = key === 'active' ? (fields[key] === false ? 0 : 1) : fields[key] || null;
+    if (key === 'active') {
+      params[paramName] = fields[key] === false ? 0 : 1;
+    } else if (key === 'defaultCategories') {
+      params[paramName] = fields[key] && fields[key].length > 0 ? JSON.stringify(fields[key]) : null;
+    } else {
+      params[paramName] = fields[key] || null;
+    }
   }
   if (sets.length > 0) {
     db.prepare(`UPDATE learned_rules SET ${sets.join(', ')}, updated_at = $at, updated_by_email = $userEmail, updated_by_name = $userName WHERE id = $id`).run(params);

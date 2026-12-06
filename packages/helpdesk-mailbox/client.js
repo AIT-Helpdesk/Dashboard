@@ -29,12 +29,14 @@ function hdmFlagSortKey(m) {
   if (m.deleteRule) return '0-delete';
   if (m.criticalRule) return '1-critical';
   if (m.monitoringRule) return `2-monitoring-${m.monitoringRule.outcome || 'none'}`;
-  return '3-none';
+  if (m.actionHelperRule) return '3-actionHelper';
+  return '4-none';
 }
 function hdmFlagFilterValue(m) {
   if (m.deleteRule) return 'delete';
   if (m.criticalRule) return 'critical';
   if (m.monitoringRule) return `monitoring:${m.monitoringRule.outcome || 'none'}`;
+  if (m.actionHelperRule) return 'actionHelper';
   return 'none';
 }
 // Strips leading Re:/Fw:/Fwd: (any case, any number of them stacked --
@@ -467,6 +469,7 @@ function showBodyPreviewPopup(anchorEl, bodyText) {
 function targetTabLabel(targetTab) {
   if (targetTab === 'critical') return 'Critical/Urgent';
   if (targetTab === 'delete') return 'To Delete';
+  if (targetTab === 'actionHelper') return 'Action Helper';
   return 'Monitoring';
 }
 
@@ -832,6 +835,7 @@ export function mount(container) {
     { value: 'monitoring:informational', label: 'Monitoring: Informational' },
     { value: 'monitoring:resolution', label: 'Monitoring: Resolution' },
     { value: 'monitoring:none', label: 'Monitoring: (no outcome)' },
+    { value: 'actionHelper', label: 'Action Helper' },
     { value: 'none', label: 'No learned match' },
   ];
   const HDM_FILTER_ACTIVE = () => Object.values(hdmFilters).some((v) => v) || !!hdmSort.column;
@@ -864,7 +868,7 @@ export function mount(container) {
             <th>Ticket</th>
             <th class="hdm-col-center hdm-sortable" data-sort-key="learnedBadge">Learned${hdmSortArrowHtml('learnedBadge')}</th>
             <th class="hdm-sortable" data-sort-key="subject">Subject${hdmSortArrowHtml('subject')}</th>
-            <th class="hdm-col-center">Attached</th>
+            <th class="hdm-col-center">Files</th>
             <th class="hdm-col-center"><input type="checkbox" class="hdm-select-all" title="Select all" /></th>
             <th>Move</th>
           </tr>
@@ -896,6 +900,14 @@ export function mount(container) {
     return group;
   }
 
+  // Shared by the Learned-column badge AND the under-Subject hint below
+  // (by request, Dec 2026 -- medium skin tone, "a more skin coloured
+  // version rather than yellow" than the plain 👉's default cartoon-
+  // yellow rendering). A brown pin SVG was tried next (CSS-colourable,
+  // unlike a stock emoji) but reverted -- "let's just keep the nice
+  // brown hand".
+  const ACTION_HELPER_HAND = '👉🏽';
+
   // Learned-rule badge (by request, Dec 2026 -- "recognise monitoring
   // items as success notifications ... how we might colour or flag the
   // item"): shown next to the Subject, never replaces/hides anything --
@@ -926,6 +938,12 @@ export function mount(container) {
     // concept here, just one consistent "marked for review/deletion"
     // glyph.
     if (targetTab === 'delete') return '🗑️';
+    // Action Helper (by request, Dec 2026) -- label-only, no outcome
+    // concept (same reasoning as To Delete), one consistent "a rule
+    // fired here, hover for its Probable Action" glyph. A pointing hand,
+    // medium skin tone -- same codepoint actionHelperHintHtml() below
+    // uses, so the two always match.
+    if (targetTab === 'actionHelper') return ACTION_HELPER_HAND;
     if (outcome === 'success') return '✅';
     if (outcome === 'failure') return '❌';
     if (outcome === 'resolution') return '✔️';
@@ -938,6 +956,7 @@ export function mount(container) {
   function learnedBadgeClassFor(targetTab) {
     if (targetTab === 'critical') return ' hdm-learned-badge--critical';
     if (targetTab === 'delete') return ' hdm-learned-badge--delete';
+    if (targetTab === 'actionHelper') return ' hdm-learned-badge--action-helper';
     return '';
   }
   function learnedBadgeHtml(m) {
@@ -956,21 +975,44 @@ export function mount(container) {
       const glyph = learnedGlyphFor('critical', m.criticalRule.outcome);
       return `<span class="hdm-learned-badge${learnedBadgeClassFor('critical')}">${glyph}</span> `;
     }
+    // Lowest precedence (by request, Dec 2026) -- Action Helper has no
+    // tab of its own, but still needs SOMEWHERE to show its Probable
+    // Action note ("Action Helper rules with no default categories set
+    // will have nowhere to show their Probable action note -- no tab,
+    // no badge, nothing to hover over"), so it gets a badge too, just
+    // last in line behind the 3 tab-bearing types.
+    if (m.actionHelperRule) {
+      const glyph = learnedGlyphFor('actionHelper', null);
+      return `<span class="hdm-learned-badge${learnedBadgeClassFor('actionHelper')}">${glyph}</span> `;
+    }
     return '';
   }
-  // Whichever rule actually matched this message -- To Delete takes
-  // precedence over Monitoring/Critical, same order learnedBadgeHtml
-  // above uses, so the hover popup always describes the SAME rule the
-  // badge glyph itself is showing.
+  // Whichever rule actually matched this message -- same precedence
+  // order learnedBadgeHtml above uses, so the hover popup always
+  // describes the SAME rule the badge glyph itself is showing.
   function matchedLearnedRule(m) {
     if (m.deleteRule) return { targetTab: 'delete', ...m.deleteRule };
     if (m.monitoringRule) return { targetTab: 'monitoring', ...m.monitoringRule };
     if (m.criticalRule) return { targetTab: 'critical', ...m.criticalRule };
+    if (m.actionHelperRule) return { targetTab: 'actionHelper', ...m.actionHelperRule };
     return null;
   }
   function ruleIconHtml(rule) {
     const glyph = learnedGlyphFor(rule.targetTab, rule.outcome);
     return `<span class="hdm-learned-badge${learnedBadgeClassFor(rule.targetTab)}">${glyph}</span>`;
+  }
+  // More visible than the small Learned-column badge alone (by request,
+  // Dec 2026 -- "Need something more visible for Action Helper"): an
+  // inline hint right under the Subject whenever an Action Helper rule
+  // matched AND actually carries a Probable Action note -- there's
+  // nothing useful to show inline for a rule that doesn't set one (the
+  // badge + hover popup still covers that case). Toned down from the
+  // reference screenshot's bright gold ("not so bright"), same muted-
+  // amber family as a few other "needs a look, not urgent" cues already
+  // in this dashboard's wider colour vocabulary.
+  function actionHelperHintHtml(m) {
+    if (!m.actionHelperRule || !m.actionHelperRule.probableAction) return '';
+    return `<div class="hdm-action-helper-hint">${ACTION_HELPER_HAND} ${escapeHtml(m.actionHelperRule.probableAction)}</div>`;
   }
 
   function messageRowHtml(m) {
@@ -988,7 +1030,7 @@ export function mount(container) {
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-center hdm-learned-cell" data-id="${escapeHtml(m.id)}">${learnedBadgeHtml(m)}</td>
-        <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
+        <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}${actionHelperHintHtml(m)}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
         <td class="hdm-col-center"><input type="checkbox" class="hdm-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-col-move">${moveButtonsHtml(m)}</td>
@@ -1425,11 +1467,12 @@ export function mount(container) {
         <div class="history-modal-body">
           <label class="hdm-ticket-field-label">Classify matching emails as</label>
           <select class="hdm-learn-target-select">
-            <option value="monitoring"${initial.targetTab === 'critical' || initial.targetTab === 'delete' ? '' : ' selected'}>Monitoring</option>
+            <option value="monitoring"${initial.targetTab === 'critical' || initial.targetTab === 'delete' || initial.targetTab === 'actionHelper' ? '' : ' selected'}>Monitoring</option>
             <option value="critical"${initial.targetTab === 'critical' ? ' selected' : ''}>Critical / Urgent</option>
             <option value="delete"${initial.targetTab === 'delete' ? ' selected' : ''}>To Delete</option>
+            <option value="actionHelper"${initial.targetTab === 'actionHelper' ? ' selected' : ''}>Action Helper</option>
           </select>
-          <div class="hdm-learn-outcome-row"${initial.targetTab === 'delete' ? ' hidden' : ''}>
+          <div class="hdm-learn-outcome-row"${initial.targetTab === 'delete' || initial.targetTab === 'actionHelper' ? ' hidden' : ''}>
             <label class="hdm-ticket-field-label">Outcome <span class="hdm-ticket-optional-hint">(Monitoring only)</span></label>
             <select class="hdm-learn-outcome-select">
               <option value=""${initial.outcome ? '' : ' selected'}>(none)</option>
@@ -1440,6 +1483,7 @@ export function mount(container) {
             </select>
           </div>
           <p class="hdm-ticket-optional-hint hdm-learn-delete-hint"${initial.targetTab === 'delete' ? '' : ' hidden'}>"To Delete" is classification-only -- it never deletes anything itself, it just tags matching emails on the new "To Delete" tab so a technician can review and delete them.</p>
+          <p class="hdm-ticket-optional-hint hdm-learn-action-helper-hint"${initial.targetTab === 'actionHelper' ? '' : ' hidden'}>"Action Helper" has no tab of its own -- it's for a rule that exists mainly to apply Default Categories below and/or carry a Probable Action note, without implying this needs monitoring/urgent/deletion attention. It still shows a badge in the Learned column so its note isn't stranded with nowhere to hover.</p>
           <p class="hdm-ticket-optional-hint">Edit any field below to generalise it -- use * for the part that varies between emails of this kind, e.g. "Bootable Screenshot for * SUCCEEDED". Leave a field blank to not match on it at all.</p>
           <label class="hdm-ticket-field-label">Sender name</label>
           <input type="text" class="hdm-learn-sendername-input" value="${escapeHtml(initial.senderNamePattern || '')}" />
@@ -1455,6 +1499,8 @@ export function mount(container) {
           <textarea class="hdm-learn-note-input" rows="2">${escapeHtml(initial.note || '')}</textarea>
           <label class="hdm-ticket-field-label">Probable action <span class="hdm-ticket-optional-hint">(what should a technician DO with this email?)</span></label>
           <textarea class="hdm-learn-probable-action-input" rows="2">${escapeHtml(initial.probableAction || '')}</textarea>
+          <label class="hdm-ticket-field-label">Default categories <span class="hdm-ticket-optional-hint">(applied automatically -- only if nobody has already set Category, Who or Ticket on that email)</span></label>
+          <div class="hdm-learn-categories-grid"><p class="status">Loading categories...</p></div>
           <label class="hdm-ticket-checkbox-label">
             <input type="checkbox" class="hdm-learn-active-input"${initial.active === false ? '' : ' checked'} /> Active
           </label>
@@ -1482,10 +1528,36 @@ export function mount(container) {
     overlay.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
     overlay.querySelector('.hdm-learn-target-select').addEventListener('change', (e) => {
       const isDelete = e.target.value === 'delete';
-      overlay.querySelector('.hdm-learn-outcome-row').hidden = isDelete;
+      const isActionHelper = e.target.value === 'actionHelper';
+      overlay.querySelector('.hdm-learn-outcome-row').hidden = isDelete || isActionHelper;
       overlay.querySelector('.hdm-learn-delete-hint').hidden = !isDelete;
-      if (isDelete) overlay.querySelector('.hdm-learn-outcome-select').value = '';
+      overlay.querySelector('.hdm-learn-action-helper-hint').hidden = !isActionHelper;
+      if (isDelete || isActionHelper) overlay.querySelector('.hdm-learn-outcome-select').value = '';
     });
+    // Default Categories grid (by request, Dec 2026) -- fetched async so
+    // the rest of the form appears immediately; same checklist shell as
+    // the Set Categories popup (openSetCategoriesModal), pre-ticked for
+    // whichever categories this rule already applies.
+    (async () => {
+      const gridEl = overlay.querySelector('.hdm-learn-categories-grid');
+      try {
+        const [categories] = await Promise.all([ensureAllCategories(), ensureCategoryColours()]);
+        const current = new Set(initial.defaultCategories || []);
+        gridEl.innerHTML = categories
+          .map((c) => {
+            const colour = categoryColoursCache?.[c] || null;
+            const style = colour ? ` style="--hdm-category-colour:${escapeHtml(colour)}"` : '';
+            return `<label class="hdm-category-option"${style}>
+                <input type="checkbox" value="${escapeHtml(c)}"${current.has(c) ? ' checked' : ''} />
+                <span class="hdm-category-pill">${escapeHtml(stripCategoryOrderPrefix(c))}</span>
+              </label>`;
+          })
+          .join('');
+        gridEl.classList.add('hdm-category-grid');
+      } catch (err) {
+        gridEl.innerHTML = `<p class="status error">Error loading categories: ${escapeHtml(err.message)}</p>`;
+      }
+    })();
     overlay.querySelector('.hdm-learn-save-btn').addEventListener('click', async (e) => {
       const saveBtn = e.currentTarget;
       const errorEl = overlay.querySelector('.hdm-learn-error');
@@ -1500,6 +1572,7 @@ export function mount(container) {
         bodyPattern: overlay.querySelector('.hdm-learn-body-input').value.trim() || null,
         note: overlay.querySelector('.hdm-learn-note-input').value.trim() || null,
         probableAction: overlay.querySelector('.hdm-learn-probable-action-input').value.trim() || null,
+        defaultCategories: [...overlay.querySelectorAll('.hdm-learn-categories-grid .hdm-category-option input:checked')].map((el) => el.value),
         active: overlay.querySelector('.hdm-learn-active-input').checked,
       };
       saveBtn.disabled = true;
@@ -1955,7 +2028,15 @@ export function mount(container) {
                       (e) => `
               <tr>
                 <td class="hdm-nowrap">${escapeHtml(formatReceived(e.at))}</td>
-                <td class="hdm-nowrap"><strong>${escapeHtml(e.userName || e.userEmail || '—')}</strong><div>${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</div></td>
+                <td class="hdm-nowrap">
+                  <strong>${escapeHtml(e.userName || e.userEmail || '—')}</strong>
+                  <div>${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</div>
+                  ${
+                    e.ticketNumber
+                      ? `<div class="hdm-activity-ticket">${escapeHtml(e.ticketNumber)} <button type="button" class="button-link button-link--small hdm-activity-open-ticket-btn" data-ticket="${escapeHtml(e.ticketNumber)}" title="Open Ticket in Autotask">&#8599;</button></div>`
+                      : ''
+                  }
+                </td>
                 <td><strong>${escapeHtml(e.fromAddress || '—')}</strong><div>${escapeHtml(e.subject || '—')}</div></td>
                 <td><pre class="hdm-activity-detail">${escapeHtml(e.detail || '')}</pre></td>
               </tr>`
@@ -1984,6 +2065,26 @@ export function mount(container) {
         const newInput = body.querySelector('.hdm-rules-filter-input');
         newInput.focus();
         newInput.setSelectionRange(selectionStart, selectionStart);
+      });
+      // Open Ticket (by request, Dec 2026 -- "do we have the ticket
+      // number that could be written into here") -- same /ticket-url
+      // resolve-by-number + real-window-features pattern the main
+      // Inbox table's own Open Ticket button already uses.
+      body.querySelectorAll('.hdm-activity-open-ticket-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const number = btn.dataset.ticket;
+          btn.disabled = true;
+          try {
+            const res = await fetch(`/api/helpdesk-mailbox/ticket-url?number=${encodeURIComponent(number)}`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+            window.open(data.url, '_blank', 'noopener,width=1200,height=900');
+          } catch (err) {
+            alert(`Error opening ticket: ${err.message}`);
+          } finally {
+            btn.disabled = false;
+          }
+        });
       });
     }
 

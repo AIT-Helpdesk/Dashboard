@@ -9236,6 +9236,37 @@ tbody tr[draggable="true"] {
 .hdm-learned-badge--delete {
   border-left-color: #57534e;
 }
+/* Action Helper (by request, Dec 2026) -- no tab of its own, so this
+   colour exists only here and in the Rules list's own Icon preview,
+   never a tab strip -- a distinct slate blue, not already used by any
+   real tab colour above. */
+.hdm-learned-badge--action-helper {
+  border-left-color: #64748b;
+}
+/* A smaller, secondary hint under the Subject (by request, Dec 2026) --
+   the real visible marker is now the Learned-column badge's own hand
+   icon; this is only a suggestion ("remove the part under the email
+   subject because this is only a suggestion ... actually, no, keep it
+   but make the icon and text much smaller"), so it reads as secondary,
+   not equal weight with the subject line above it. A muted amber, not
+   the bright gold of the original reference screenshot. Lighter in dark
+   mode (same theme-guard pattern as this file's own :root variable
+   blocks) -- #b45309 reads fine on a light page but is too dark/muddy
+   against a near-black one. */
+.hdm-action-helper-hint {
+  margin-top: 0.15rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #b45309;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .hdm-action-helper-hint {
+    color: #f59e0b;
+  }
+}
+:root[data-theme="dark"] .hdm-action-helper-hint {
+  color: #f59e0b;
+}
 
 /* Learned Rules management modal (by request, Dec 2026) -- wider than
    the default .history-modal-panel, same override pattern as
@@ -9294,6 +9325,14 @@ tbody tr[draggable="true"] {
   margin-top: 0.15rem;
   font-size: 0.72rem;
   font-style: italic;
+  color: var(--muted);
+}
+/* Activity Log's own ticket number + Open Ticket button (by request,
+   Dec 2026 -- "do we have the ticket number that could be written into
+   here"), stacked under the Who/Action cell's own 2 lines. */
+.hdm-activity-ticket {
+  margin-top: 0.15rem;
+  font-size: 0.72rem;
   color: var(--muted);
 }
 /* Icon buttons (by request, Dec 2026) -- a compact row instead of
