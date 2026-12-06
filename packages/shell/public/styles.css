@@ -8845,7 +8845,8 @@ tbody tr[draggable="true"] {
 .hdm-learn-recipient-input,
 .hdm-learn-subject-input,
 .hdm-learn-body-input,
-.hdm-learn-note-input {
+.hdm-learn-note-input,
+.hdm-learn-probable-action-input {
   display: block;
   width: 100%;
   box-sizing: border-box;
@@ -9252,6 +9253,18 @@ tbody tr[draggable="true"] {
 .hdm-rules-table td {
   vertical-align: top;
 }
+/* Activity Log's own Detail column (by request, Dec 2026) -- the
+   create/add-to-ticket entries carry multi-line text (the same summary
+   written to the real Autotask note), so this wraps instead of
+   overflowing, inheriting the table's own font rather than a browser
+   monospace default. */
+.hdm-activity-detail {
+  margin: 0;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: inherit;
+  max-width: 32rem;
+}
 /* "Matches on" column's own stacked lines (by request -- "separate rows
    for each entry, bold the label") -- see ruleMatchSummaryHtml(). */
 .hdm-rules-table td div + div {
@@ -9362,6 +9375,57 @@ tbody tr[draggable="true"] {
   font-size: 0.82rem;
   line-height: 1.4;
   color: var(--fg);
+}
+/* Learned badge hover (by request, Dec 2026) -- a custom popup, same
+   shell as .hdm-body-preview-popup above (theme-aware var(--card)/
+   var(--border)/var(--fg), never a hardcoded dark background), built
+   specifically because a native title="..." tooltip can't be restyled
+   at all -- that small-text-on-dark rendering is the OS's own tooltip,
+   not something CSS here could ever fix. Note and Probable action are
+   deliberately 2 clearly separated, labelled sections (by request:
+   "Make the Note and the Probable action clear and separated"), not
+   run together in one paragraph.
+*/
+.hdm-learned-info-popup {
+  position: fixed;
+  z-index: 1000;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  padding: 0.7rem 0.85rem;
+  width: 22rem;
+  max-width: calc(100vw - 16px);
+  max-height: 22rem;
+  overflow-y: auto;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--fg);
+}
+.hdm-learned-info-heading {
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
+}
+.hdm-learned-info-section + .hdm-learned-info-section {
+  margin-top: 0.6rem;
+}
+.hdm-learned-info-label {
+  font-weight: 600;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  margin-bottom: 0.15rem;
+}
+.hdm-learned-info-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.hdm-learned-info-empty {
+  color: var(--muted);
+  font-style: italic;
 }
 /* A really obvious marker between each quoted email in a reply/forward
    trail (by request, Dec 2026), inserted where client.js's own

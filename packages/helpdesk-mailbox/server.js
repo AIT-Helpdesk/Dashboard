@@ -228,7 +228,7 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
     for (const rule of rules) {
       if (!ruleCheapFieldsMatch(rule, m.fromName, m.fromAddress, m.subject)) continue;
       if (!ruleIsExpensive(rule)) {
-        result.set(m.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note });
+        result.set(m.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction });
       } else if (expensiveCandidates.length < LEARNED_RULE_EXPENSIVE_CHECK_CAP) {
         expensiveCandidates.push({ message: m, rule });
       } else {
@@ -246,7 +246,7 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
         const { body, toRecipients, ccRecipients } = await getMessageBody(message.id);
         const recipients = [...toRecipients, ...ccRecipients];
         if (ruleExpensiveFieldsMatch(rule, recipients, body)) {
-          result.set(message.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note });
+          result.set(message.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction });
         }
       } catch (err) {
         console.error(`Helpdesk Mailbox: failed to fetch body for learned-rule check on message ${message.id}:`, err.message);
@@ -570,8 +570,26 @@ router.post('/messages/:id/categories', express.json(), async (req, res) => {
   if (!Array.isArray(categories) || !categories.every((c) => typeof c === 'string')) {
     return res.status(400).json({ error: 'Body must be { categories: [string, ...] }.' });
   }
+  // beforeCategories/subject/fromAddress/internetMessageId are supplied
+  // by the client purely for the audit log below (by request, Dec 2026 --
+  // same "who did what" gap move_log already closes for moves) -- same
+  // "never trusted for the actual Graph action, only for the caller's OWN
+  // audit row" reasoning as the move route's own subject/fromAddress.
+  const { beforeCategories, subject, fromAddress, internetMessageId } = req.body || {};
   try {
     await setMessageCategories(req.params.id, categories);
+    const actor = actorFrom(req);
+    db.recordCategoryFlagChange({
+      userEmail: actor.email,
+      userName: actor.name,
+      messageId: req.params.id,
+      internetMessageId: internetMessageId || null,
+      subject: subject || null,
+      fromAddress: fromAddress || null,
+      action: 'categories',
+      before: Array.isArray(beforeCategories) ? beforeCategories.join(', ') || '(none)' : null,
+      after: categories.join(', ') || '(none)',
+    });
     res.json({ ok: true });
   } catch (err) {
     console.error('Helpdesk Mailbox: failed to set categories:', err.response?.data || err.message);
@@ -594,8 +612,21 @@ router.post('/messages/:id/flag', express.json(), async (req, res) => {
   if (!FLAG_STATUSES.has(flagStatus)) {
     return res.status(400).json({ error: `Body must be { flagStatus: ${[...FLAG_STATUSES].join('|')} }.` });
   }
+  const { beforeFlagStatus, subject, fromAddress, internetMessageId } = req.body || {};
   try {
     await setMessageFlag(req.params.id, flagStatus);
+    const actor = actorFrom(req);
+    db.recordCategoryFlagChange({
+      userEmail: actor.email,
+      userName: actor.name,
+      messageId: req.params.id,
+      internetMessageId: internetMessageId || null,
+      subject: subject || null,
+      fromAddress: fromAddress || null,
+      action: 'flag',
+      before: beforeFlagStatus || null,
+      after: flagStatus,
+    });
     res.json({ ok: true });
   } catch (err) {
     console.error('Helpdesk Mailbox: failed to set flag:', err.response?.data || err.message);
@@ -771,6 +802,14 @@ const TICKET_FALLBACK_COMPANY_ID = Number(process.env.HELPDESK_TICKET_FALLBACK_C
 const TICKET_QUEUE_ID = Number(process.env.HELPDESK_TICKET_QUEUE_ID) || null;
 const TICKET_SOURCE_ID = Number(process.env.HELPDESK_TICKET_SOURCE_ID) || null;
 const TICKET_ATTACHMENT_PUBLISH_ID = Number(process.env.HELPDESK_TICKET_ATTACHMENT_PUBLISH_ID) || null;
+// Autotask requires assignedResourceRoleID alongside assignedResourceID
+// (see the comment where it's used below) -- a FIXED role, by request,
+// Dec 2026 ("Everyone should have the Helpdesk Role ... probably best
+// to use that"), rather than resolving each resource's own real role.
+// Confirmed live against the real Roles entity: #29683464 "Helpdesk
+// Service" (which also matches what a per-resource lookup actually
+// returned for every resource tested, before being simplified away).
+const TICKET_ASSIGNED_RESOURCE_ROLE_ID = Number(process.env.HELPDESK_TICKET_ASSIGNED_RESOURCE_ROLE_ID) || 29683464;
 // Add to Existing Ticket (Dec 2026) -- the note's own noteType picklist
 // id, real value confirmed for this tenant via the same method
 // packages/workshop/server.js's own TICKET_NOTE_TYPE already used
@@ -869,21 +908,13 @@ async function getResourceName(client, resourceId) {
 // Autotask rejects assigning a resource to a ticket unless
 // assignedResourceRoleID is ALSO set on the same create/patch (confirmed
 // live, Dec 2026: "Data violation: When assigning a Resource, you must
-// assign both a assignedResourceID and assignedResourceRoleID."). Same
-// "Resources.defaultServiceDeskRoleID is unreliable, read ResourceRoles
-// instead" fact Check-Up already confirmed live (packages/check-up/
-// server.js) -- a resource can hold one row per department, but every
-// real row checked there shared the same roleID regardless of
-// department, so any one active row is a safe, consistent choice.
-const resourceRoleIdCache = new Map();
-async function getResourceRoleId(client, resourceId) {
-  if (resourceRoleIdCache.has(resourceId)) return resourceRoleIdCache.get(resourceId);
-  const rows = await fetchByFieldIn(client.resourceRoles, 'resourceID', [resourceId]);
-  const active = rows.find((r) => r.isActive !== false) || rows[0];
-  const roleId = active ? Number(active.roleID) : null;
-  resourceRoleIdCache.set(resourceId, roleId);
-  return roleId;
-}
+// assign both a assignedResourceID and assignedResourceRoleID."). First
+// tried resolving each resource's own real role via ResourceRoles (same
+// fact Check-Up already confirmed live: Resources.defaultServiceDeskRoleID
+// is unreliable/null for some real staff) -- replaced with the fixed
+// TICKET_ASSIGNED_RESOURCE_ROLE_ID constant above by request ("Everyone
+// should have the Helpdesk Role"), which also matches what that per-
+// resource lookup actually returned for every resource tested.
 
 router.get('/assignable-resources', async (req, res) => {
   try {
@@ -1255,11 +1286,8 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     if (sourceId) ticketFields.source = sourceId;
     if (body.category) ticketFields.ticketCategory = Number(body.category);
     if (body.assignedResourceId) {
-      const assignedResourceId = Number(body.assignedResourceId);
-      const roleId = await getResourceRoleId(client, assignedResourceId);
-      if (!roleId) throw new Error(`Resource #${assignedResourceId} has no active ResourceRoles row -- can't assign a Resource without a Role.`);
-      ticketFields.assignedResourceID = assignedResourceId;
-      ticketFields.assignedResourceRoleID = roleId;
+      ticketFields.assignedResourceID = Number(body.assignedResourceId);
+      ticketFields.assignedResourceRoleID = TICKET_ASSIGNED_RESOURCE_ROLE_ID;
     }
     if (body.dueDate) {
       const due = new Date(body.dueDate);
@@ -1325,6 +1353,17 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
         `- Additional Note added to top of Description: ${includeAdditionalNoteInDescription && additionalNote ? 'Yes' : 'No'}`,
         `- Additional Note added to top of Resolution: ${includeAdditionalNoteInResolution && additionalNote ? 'Yes' : 'No'}`,
       ];
+      db.recordTicketAction({
+        userEmail: actor.email,
+        userName: actor.name,
+        messageId,
+        internetMessageId: body.internetMessageId || null,
+        subject: body.subject || null,
+        fromAddress: body.fromAddress || null,
+        action: 'create-ticket',
+        ticketNumber,
+        detail: summaryLines.join('\n'),
+      });
       await client.ticketNotes.create(ticketId, {
         title: `Ticket Created via Helpdesk Mailbox`,
         description: summaryLines.join('\n'),
@@ -1460,10 +1499,8 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     if (appendStatus) { patchFields.status = appendStatus; hasPatch = true; }
     if (appendPriority) { patchFields.priority = appendPriority; hasPatch = true; }
     if (appendAssignedResourceId) {
-      const roleId = await getResourceRoleId(client, appendAssignedResourceId);
-      if (!roleId) throw new Error(`Resource #${appendAssignedResourceId} has no active ResourceRoles row -- can't assign a Resource without a Role.`);
       patchFields.assignedResourceID = appendAssignedResourceId;
-      patchFields.assignedResourceRoleID = roleId;
+      patchFields.assignedResourceRoleID = TICKET_ASSIGNED_RESOURCE_ROLE_ID;
       hasPatch = true;
     }
     if (appendDueDateIso) { patchFields.dueDateTime = appendDueDateIso; hasPatch = true; }
@@ -1519,6 +1556,17 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       lines.push(`- Note also added to top of Description: ${additionalNote && includeAdditionalNoteInDescription ? 'Yes' : 'No'}`);
       lines.push(`- Note also added to top of Resolution: ${additionalNote && includeAdditionalNoteInResolution ? 'Yes' : 'No'}`);
       lines.push(`- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`);
+      db.recordTicketAction({
+        userEmail: actor.email,
+        userName: actor.name,
+        messageId,
+        internetMessageId: body.internetMessageId || null,
+        subject: body.subject || null,
+        fromAddress: body.fromAddress || null,
+        action: 'add-to-ticket',
+        ticketNumber,
+        detail: lines.join('\n'),
+      });
       await client.ticketNotes.create(ticketId, {
         title: `Added to Ticket via Helpdesk Mailbox`,
         description: lines.join('\n'),
@@ -1591,6 +1639,7 @@ function parseRuleBody(body) {
     subjectPattern: body.subjectPattern ? String(body.subjectPattern).trim() : null,
     bodyPattern: body.bodyPattern ? String(body.bodyPattern).trim() : null,
     note: body.note ? String(body.note).trim() : null,
+    probableAction: body.probableAction ? String(body.probableAction).trim() : null,
     active: body.active !== false,
   };
   if (!fields.senderNamePattern && !fields.senderAddressPattern && !fields.recipientPattern && !fields.subjectPattern && !fields.bodyPattern) {
@@ -1598,6 +1647,57 @@ function parseRuleBody(body) {
   }
   return fields;
 }
+
+// Activity Log (by request, Dec 2026 -- "do we have any tracking on who
+// did what with emails", then "yes please do both"/"I'd like to view
+// the create and append to ticket changes too") -- merges all 4 of this
+// page's own local audit trails (move, categories/flag, create/add-to-
+// ticket) into one combined, newest-first list, rather than 4 separate
+// views. Who/when + what moved/learned-rule-changed were ALREADY
+// tracked before this; this route's new work is just the merge, plus
+// closing the "categories/flag/ticket-actions aren't tracked at all"
+// gap via the category_flag_log/ticket_action_log tables above.
+router.get('/activity-log', (req, res) => {
+  try {
+    const limit = Math.min(Number(req.query.limit) || 300, 1000);
+    const moves = db.listRecentMoves(limit).map((r) => ({
+      at: r.at,
+      userEmail: r.user_email,
+      userName: r.user_name,
+      subject: r.subject,
+      fromAddress: r.from_address,
+      action: 'move',
+      detail: `Moved to "${r.destination_label}"`,
+    }));
+    const categoryFlagChanges = db.listRecentCategoryFlagChanges(limit).map((r) => ({
+      at: r.at,
+      userEmail: r.user_email,
+      userName: r.user_name,
+      subject: r.subject,
+      fromAddress: r.from_address,
+      action: r.action,
+      detail:
+        r.action === 'flag'
+          ? `Flag: ${r.before_value || '(none)'} → ${r.after_value}`
+          : `Categories: ${r.before_value || '(none)'} → ${r.after_value}`,
+    }));
+    const ticketActions = db.listRecentTicketActions(limit).map((r) => ({
+      at: r.at,
+      userEmail: r.user_email,
+      userName: r.user_name,
+      subject: r.subject,
+      fromAddress: r.from_address,
+      action: r.action,
+      ticketNumber: r.ticket_number,
+      detail: r.detail,
+    }));
+    const combined = [...moves, ...categoryFlagChanges, ...ticketActions].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, limit);
+    res.json({ entries: combined });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to load activity log:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
 
 router.get('/learned-rules', (req, res) => {
   try {

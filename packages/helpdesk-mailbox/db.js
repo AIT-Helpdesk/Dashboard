@@ -275,11 +275,103 @@ function recordMove({ userEmail, userName, messageId, internetMessageId, subject
   });
 }
 
-// Newest first -- not surfaced in the page's own UI yet (out of scope for
-// this pass), but available for a future "recent moves" view without a
-// schema change.
+// Newest first -- surfaced in the page's own "Activity Log" view (by
+// request, Dec 2026 -- "do we have any tracking on who did what with
+// emails"), merged there with category_flag_log below.
 function listRecentMoves(limit = 200) {
   return db.prepare('SELECT * FROM move_log ORDER BY at DESC LIMIT $limit').all({ $limit: Math.min(limit, 1000) });
+}
+
+// Categories/flag changes write straight to the mailbox itself (Graph)
+// with no who/when record anywhere (by request, Dec 2026 -- same gap
+// move_log above was built to close for moves). Same append-only shape
+// as move_log, generalised for 2 action kinds instead of 1 -- before/
+// after are stored as plain text (categories joined with ", ", flag as
+// the raw flagStatus string) since this is a human-readable audit trail,
+// not state anything re-reads structurally.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS category_flag_log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    user_email TEXT NOT NULL,
+    user_name TEXT,
+    message_id TEXT NOT NULL,
+    internet_message_id TEXT,
+    subject TEXT,
+    from_address TEXT,
+    action TEXT NOT NULL,
+    before_value TEXT,
+    after_value TEXT NOT NULL
+  );
+`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_category_flag_log_at ON category_flag_log (at)');
+
+function recordCategoryFlagChange({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, action, before, after }) {
+  db.prepare(
+    `INSERT INTO category_flag_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, action, before_value, after_value)
+     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $action, $before, $after)`
+  ).run({
+    $at: new Date().toISOString(),
+    $userEmail: userEmail,
+    $userName: userName || null,
+    $messageId: messageId,
+    $internetMessageId: internetMessageId || null,
+    $subject: subject || null,
+    $fromAddress: fromAddress || null,
+    $action: action,
+    $before: before ?? null,
+    $after: after,
+  });
+}
+
+function listRecentCategoryFlagChanges(limit = 200) {
+  return db.prepare('SELECT * FROM category_flag_log ORDER BY at DESC LIMIT $limit').all({ $limit: Math.min(limit, 1000) });
+}
+
+// Create Ticket / Add to Existing Ticket (by request, Dec 2026 -- "I'd
+// like to view the create and append to ticket changes too") -- these
+// already write a detailed operator audit note onto the real Autotask
+// ticket itself (see server.js), but that lives in Autotask, not here;
+// `detail` below is literally that SAME summary text, logged locally
+// too so it shows up in this page's own Activity Log without having to
+// go open the ticket in Autotask.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS ticket_action_log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    user_email TEXT NOT NULL,
+    user_name TEXT,
+    message_id TEXT NOT NULL,
+    internet_message_id TEXT,
+    subject TEXT,
+    from_address TEXT,
+    action TEXT NOT NULL,
+    ticket_number TEXT,
+    detail TEXT NOT NULL
+  );
+`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_ticket_action_log_at ON ticket_action_log (at)');
+
+function recordTicketAction({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, action, ticketNumber, detail }) {
+  db.prepare(
+    `INSERT INTO ticket_action_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, action, ticket_number, detail)
+     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $action, $ticketNumber, $detail)`
+  ).run({
+    $at: new Date().toISOString(),
+    $userEmail: userEmail,
+    $userName: userName || null,
+    $messageId: messageId,
+    $internetMessageId: internetMessageId || null,
+    $subject: subject || null,
+    $fromAddress: fromAddress || null,
+    $action: action,
+    $ticketNumber: ticketNumber || null,
+    $detail: detail,
+  });
+}
+
+function listRecentTicketActions(limit = 200) {
+  return db.prepare('SELECT * FROM ticket_action_log ORDER BY at DESC LIMIT $limit').all({ $limit: Math.min(limit, 1000) });
 }
 
 // Learned Rules (by request, Dec 2026) -- "a learning system for
@@ -397,7 +489,16 @@ if (learnedRulesTableInfo && !/AUTOINCREMENT/i.test(learnedRulesTableInfo.sql)) 
   }
 }
 
-const RULE_FIELDS = ['targetTab', 'outcome', 'senderNamePattern', 'senderAddressPattern', 'recipientPattern', 'subjectPattern', 'bodyPattern', 'note', 'active'];
+// probable_action (by request, Dec 2026 -- "make the hover more helpful
+// ... if we have a field in Learned for 'Probable action' we can
+// provide a note on what they should do with this email") -- guarded
+// ALTER, same pattern move_log's own internet_message_id column
+// addition already uses, since learned_rules may already hold real
+// rules on disk.
+const hasProbableAction = db.prepare("SELECT 1 FROM pragma_table_info('learned_rules') WHERE name = 'probable_action'").get();
+if (!hasProbableAction) db.exec('ALTER TABLE learned_rules ADD COLUMN probable_action TEXT');
+
+const RULE_FIELDS = ['targetTab', 'outcome', 'senderNamePattern', 'senderAddressPattern', 'recipientPattern', 'subjectPattern', 'bodyPattern', 'note', 'probableAction', 'active'];
 const RULE_COLUMN_FOR = {
   targetTab: 'target_tab',
   outcome: 'outcome',
@@ -407,6 +508,7 @@ const RULE_COLUMN_FOR = {
   subjectPattern: 'subject_pattern',
   bodyPattern: 'body_pattern',
   note: 'note',
+  probableAction: 'probable_action',
   active: 'active',
 };
 
@@ -422,6 +524,7 @@ function rowToRule(row) {
     subjectPattern: row.subject_pattern || null,
     bodyPattern: row.body_pattern || null,
     note: row.note || null,
+    probableAction: row.probable_action || null,
     active: !!row.active,
     createdAt: row.created_at,
     createdByEmail: row.created_by_email,
@@ -452,6 +555,7 @@ function describeRuleFields(fields) {
   if (fields.subjectPattern) parts.push(`subject: "${fields.subjectPattern}"`);
   if (fields.bodyPattern) parts.push(`body: "${fields.bodyPattern}"`);
   if (fields.note) parts.push(`note: "${fields.note}"`);
+  if (fields.probableAction) parts.push(`probable action: "${fields.probableAction}"`);
   if (fields.active === false) parts.push('(inactive)');
   return parts.join(', ');
 }
@@ -473,10 +577,10 @@ function createRule(fields, { userEmail, userName }) {
   const result = db
     .prepare(
       `INSERT INTO learned_rules (
-        target_tab, outcome, sender_name_pattern, sender_address_pattern, recipient_pattern, subject_pattern, body_pattern, note, active,
+        target_tab, outcome, sender_name_pattern, sender_address_pattern, recipient_pattern, subject_pattern, body_pattern, note, probable_action, active,
         created_at, created_by_email, created_by_name, updated_at, updated_by_email, updated_by_name
       ) VALUES (
-        $targetTab, $outcome, $senderNamePattern, $senderAddressPattern, $recipientPattern, $subjectPattern, $bodyPattern, $note, $active,
+        $targetTab, $outcome, $senderNamePattern, $senderAddressPattern, $recipientPattern, $subjectPattern, $bodyPattern, $note, $probableAction, $active,
         $at, $userEmail, $userName, $at, $userEmail, $userName
       )`
     )
@@ -489,6 +593,7 @@ function createRule(fields, { userEmail, userName }) {
       $subjectPattern: fields.subjectPattern || null,
       $bodyPattern: fields.bodyPattern || null,
       $note: fields.note || null,
+      $probableAction: fields.probableAction || null,
       $active: fields.active === false ? 0 : 1,
       $at: at,
       $userEmail: userEmail,
@@ -546,6 +651,10 @@ function listRuleHistory(ruleId) {
 module.exports = {
   recordMove,
   listRecentMoves,
+  recordCategoryFlagChange,
+  listRecentCategoryFlagChanges,
+  recordTicketAction,
+  listRecentTicketActions,
   setWho,
   getWhoMap,
   setTicket,

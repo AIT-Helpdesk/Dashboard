@@ -456,6 +456,85 @@ function showBodyPreviewPopup(anchorEl, bodyText) {
   openBodyPreviewPopup = close;
 }
 
+// Learned badge hover (by request, Dec 2026 -- "make the hover more
+// helpful ... the hover is also too hard to read in it's small text
+// over dark background. Make the Note and the Probable action clear
+// and separated") -- a native title="..." tooltip can't be restyled at
+// all (that's the OS's own small-text-on-dark-background rendering,
+// not something CSS here can fix), so this is a custom popup instead,
+// same hover-anchored show/hide mechanics as showBodyPreviewPopup above
+// (just synchronous, no fetch/cache needed -- the rule's fields are
+// already in memory on the message).
+let openLearnedInfoPopup = null;
+function closeLearnedInfoPopup() {
+  if (openLearnedInfoPopup) openLearnedInfoPopup();
+}
+function showLearnedInfoPopup(anchorEl, { targetTab, outcome, note, probableAction }) {
+  closeLearnedInfoPopup();
+
+  const popup = document.createElement('div');
+  popup.className = 'hdm-learned-info-popup';
+  const headingParts = [targetTabLabel(targetTab)];
+  if (outcome) headingParts.push(outcome.charAt(0).toUpperCase() + outcome.slice(1));
+  const sections = [];
+  sections.push(`<div class="hdm-learned-info-heading">${escapeHtml(headingParts.join(' — '))}</div>`);
+  sections.push(`
+    <div class="hdm-learned-info-section">
+      <div class="hdm-learned-info-label">Note</div>
+      <div class="hdm-learned-info-text">${note ? escapeHtml(note) : '<span class="hdm-learned-info-empty">(none)</span>'}</div>
+    </div>
+  `);
+  sections.push(`
+    <div class="hdm-learned-info-section">
+      <div class="hdm-learned-info-label">Probable action</div>
+      <div class="hdm-learned-info-text">${probableAction ? escapeHtml(probableAction) : '<span class="hdm-learned-info-empty">(none set)</span>'}</div>
+    </div>
+  `);
+  popup.innerHTML = sections.join('');
+  document.body.appendChild(popup);
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popupRect = popup.getBoundingClientRect();
+  const left = Math.min(Math.max(8, rect.left), window.innerWidth - popupRect.width - 8);
+  const top = Math.min(rect.bottom + 4, window.innerHeight - popupRect.height - 8);
+  popup.style.left = `${Math.max(8, left)}px`;
+  popup.style.top = `${Math.max(8, top)}px`;
+
+  let closeTimer = null;
+  const scheduleClose = () => {
+    closeTimer = setTimeout(close, 200);
+  };
+  const cancelClose = () => {
+    if (closeTimer) clearTimeout(closeTimer);
+  };
+  const close = () => {
+    cancelClose();
+    popup.remove();
+    anchorEl.removeEventListener('mouseleave', scheduleClose);
+    anchorEl.removeEventListener('mouseenter', cancelClose);
+    popup.removeEventListener('mouseleave', scheduleClose);
+    popup.removeEventListener('mouseenter', cancelClose);
+    document.removeEventListener('scroll', onDocumentScroll, true);
+    document.removeEventListener('keydown', onKeydown);
+    openLearnedInfoPopup = null;
+  };
+  const onKeydown = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const onDocumentScroll = (e) => {
+    if (popup.contains(e.target)) return;
+    close();
+  };
+  anchorEl.addEventListener('mouseleave', scheduleClose);
+  anchorEl.addEventListener('mouseenter', cancelClose);
+  popup.addEventListener('mouseleave', scheduleClose);
+  popup.addEventListener('mouseenter', cancelClose);
+  document.addEventListener('scroll', onDocumentScroll, true);
+  document.addEventListener('keydown', onKeydown);
+
+  openLearnedInfoPopup = close;
+}
+
 // Same single-open-instance/click-anchored/dismiss-on-outside-click-or-
 // Escape mechanics as showMoveConfirmPopup() above, but with a text
 // input and three actions instead of a message and one -- by request, a
@@ -541,6 +620,7 @@ export function mount(container) {
           <div class="date-form-row">
             <button type="button" id="hdm-refresh-button" class="refresh-button--emphasis">Refresh</button>
             <button type="button" id="hdm-learned-rules-button" class="button-link button-link--small">Learned Rules</button>
+            <button type="button" id="hdm-activity-log-button" class="button-link button-link--small">Activity Log</button>
           </div>
         </div>
       </header>
@@ -555,10 +635,12 @@ export function mount(container) {
   const resultsEl = container.querySelector('#hdm-results');
   const refreshButton = container.querySelector('#hdm-refresh-button');
   const learnedRulesButton = container.querySelector('#hdm-learned-rules-button');
+  const activityLogButton = container.querySelector('#hdm-activity-log-button');
   const tabsEl = container.querySelector('#hdm-tabs');
 
   refreshButton.addEventListener('click', () => loadMessages());
   learnedRulesButton.addEventListener('click', () => openRulesManagementModal());
+  activityLogButton.addEventListener('click', () => openActivityLogModal());
 
   function renderTabs(messages) {
     tabsEl.hidden = false;
@@ -854,20 +936,27 @@ export function mount(container) {
     // ahead of whatever else it might also match.
     if (m.deleteRule) {
       const glyph = learnedGlyphFor('delete', m.deleteRule.outcome);
-      const title = m.deleteRule.note ? `Learned (To Delete): ${m.deleteRule.note}` : 'Learned: marked for deletion';
-      return `<span class="hdm-learned-badge${learnedBadgeClassFor('delete')}" title="${escapeHtml(title)}">${glyph}</span> `;
+      return `<span class="hdm-learned-badge${learnedBadgeClassFor('delete')}">${glyph}</span> `;
     }
     if (m.monitoringRule) {
       const glyph = learnedGlyphFor('monitoring', m.monitoringRule.outcome);
-      const title = m.monitoringRule.note ? `Learned (Monitoring): ${m.monitoringRule.note}` : 'Learned Monitoring match';
-      return `<span class="hdm-learned-badge" title="${escapeHtml(title)}">${glyph}</span> `;
+      return `<span class="hdm-learned-badge">${glyph}</span> `;
     }
     if (m.criticalRule) {
       const glyph = learnedGlyphFor('critical', m.criticalRule.outcome);
-      const title = m.criticalRule.note ? `Learned (Critical/Urgent): ${m.criticalRule.note}` : 'Learned Critical/Urgent match';
-      return `<span class="hdm-learned-badge${learnedBadgeClassFor('critical')}" title="${escapeHtml(title)}">${glyph}</span> `;
+      return `<span class="hdm-learned-badge${learnedBadgeClassFor('critical')}">${glyph}</span> `;
     }
     return '';
+  }
+  // Whichever rule actually matched this message -- To Delete takes
+  // precedence over Monitoring/Critical, same order learnedBadgeHtml
+  // above uses, so the hover popup always describes the SAME rule the
+  // badge glyph itself is showing.
+  function matchedLearnedRule(m) {
+    if (m.deleteRule) return { targetTab: 'delete', ...m.deleteRule };
+    if (m.monitoringRule) return { targetTab: 'monitoring', ...m.monitoringRule };
+    if (m.criticalRule) return { targetTab: 'critical', ...m.criticalRule };
+    return null;
   }
   function ruleIconHtml(rule) {
     const glyph = learnedGlyphFor(rule.targetTab, rule.outcome);
@@ -888,7 +977,7 @@ export function mount(container) {
           <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create Ticket">+</button>
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
-        <td class="hdm-col-center">${learnedBadgeHtml(m)}</td>
+        <td class="hdm-col-center hdm-learned-cell" data-id="${escapeHtml(m.id)}">${learnedBadgeHtml(m)}</td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
         <td class="hdm-col-center"><input type="checkbox" class="hdm-row-select" data-id="${escapeHtml(m.id)}" /></td>
@@ -1080,7 +1169,13 @@ export function mount(container) {
           const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/flag`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ flagStatus: next }),
+            body: JSON.stringify({
+              flagStatus: next,
+              beforeFlagStatus: m.flagStatus,
+              subject: m.subject || null,
+              fromAddress: m.fromAddress || null,
+              internetMessageId: m.internetMessageId || null,
+            }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -1122,6 +1217,21 @@ export function mount(container) {
       cell.addEventListener('mouseleave', () => {
         isHovering = false;
         if (hoverTimer) clearTimeout(hoverTimer);
+      });
+    });
+
+    // Learned badge hover (by request, Dec 2026) -- synchronous, the
+    // rule's own fields are already on the message object, no fetch
+    // needed.
+    group.querySelectorAll('.hdm-learned-cell').forEach((cell) => {
+      cell.addEventListener('mouseenter', () => {
+        const m = messages.find((x) => x.id === cell.dataset.id);
+        const rule = m && matchedLearnedRule(m);
+        if (!rule) return;
+        // showLearnedInfoPopup wires its own mouseleave (with a short
+        // delay, so moving the mouse diagonally into the popup itself
+        // doesn't flicker-close it) -- nothing extra needed here.
+        showLearnedInfoPopup(cell, rule);
       });
     });
 
@@ -1333,6 +1443,8 @@ export function mount(container) {
           <input type="text" class="hdm-learn-body-input" value="${escapeHtml(initial.bodyPattern || '')}" />
           <label class="hdm-ticket-field-label">Note <span class="hdm-ticket-optional-hint">(why does this rule exist?)</span></label>
           <textarea class="hdm-learn-note-input" rows="2">${escapeHtml(initial.note || '')}</textarea>
+          <label class="hdm-ticket-field-label">Probable action <span class="hdm-ticket-optional-hint">(what should a technician DO with this email?)</span></label>
+          <textarea class="hdm-learn-probable-action-input" rows="2">${escapeHtml(initial.probableAction || '')}</textarea>
           <label class="hdm-ticket-checkbox-label">
             <input type="checkbox" class="hdm-learn-active-input"${initial.active === false ? '' : ' checked'} /> Active
           </label>
@@ -1377,6 +1489,7 @@ export function mount(container) {
         subjectPattern: overlay.querySelector('.hdm-learn-subject-input').value.trim() || null,
         bodyPattern: overlay.querySelector('.hdm-learn-body-input').value.trim() || null,
         note: overlay.querySelector('.hdm-learn-note-input').value.trim() || null,
+        probableAction: overlay.querySelector('.hdm-learn-probable-action-input').value.trim() || null,
         active: overlay.querySelector('.hdm-learn-active-input').checked,
       };
       saveBtn.disabled = true;
@@ -1545,6 +1658,7 @@ export function mount(container) {
       targetTab: (r) => targetTabLabel(r.targetTab),
       matches: (r) => ruleMatchSummary(r),
       note: (r) => r.note || '',
+      probableAction: (r) => r.probableAction || '',
       active: (r) => (r.active ? 1 : 0),
       createdBy: (r) => r.createdByName || r.createdByEmail || '',
     };
@@ -1557,7 +1671,7 @@ export function mount(container) {
       const needle = rulesFilterText.trim().toLowerCase();
       if (needle) {
         list = list.filter((r) =>
-          [`#${r.id}`, r.targetTab, r.outcome, ruleMatchSummary(r), r.note, r.createdByName, r.createdByEmail].filter(Boolean).some((v) => String(v).toLowerCase().includes(needle))
+          [`#${r.id}`, r.targetTab, r.outcome, ruleMatchSummary(r), r.note, r.probableAction, r.createdByName, r.createdByEmail].filter(Boolean).some((v) => String(v).toLowerCase().includes(needle))
         );
       }
       if (rulesSort.column) {
@@ -1606,6 +1720,7 @@ export function mount(container) {
               <th class="hdm-sortable" data-sort-key="targetTab">Target${rulesSortArrow('targetTab')}</th>
               <th class="hdm-sortable" data-sort-key="matches">Matches on${rulesSortArrow('matches')}</th>
               <th class="hdm-sortable" data-sort-key="note">Note${rulesSortArrow('note')}</th>
+              <th class="hdm-sortable" data-sort-key="probableAction">Probable action${rulesSortArrow('probableAction')}</th>
               <th class="hdm-col-center hdm-sortable" data-sort-key="active">Active?${rulesSortArrow('active')}</th>
               <th class="hdm-sortable" data-sort-key="createdBy">Created by${rulesSortArrow('createdBy')}</th>
               <th></th>
@@ -1614,7 +1729,7 @@ export function mount(container) {
           <tbody>
             ${
               rules.length === 0
-                ? `<tr><td colspan="8" class="status">No rules match "${escapeHtml(rulesFilterText)}".</td></tr>`
+                ? `<tr><td colspan="9" class="status">No rules match "${escapeHtml(rulesFilterText)}".</td></tr>`
                 : rules
                     .map(
                       (r) => `
@@ -1624,6 +1739,7 @@ export function mount(container) {
                 <td>${targetTabLabel(r.targetTab)}${r.outcome ? `<div class="hdm-rule-outcome-sub">${escapeHtml(r.outcome)}</div>` : ''}</td>
                 <td>${ruleMatchSummaryHtml(r)}</td>
                 <td>${escapeHtml(r.note || '—')}</td>
+                <td>${escapeHtml(r.probableAction || '—')}</td>
                 <td class="hdm-col-center">${r.active ? 'Yes' : 'No'}</td>
                 <td>${escapeHtml(r.createdByName || r.createdByEmail)}</td>
                 <td class="hdm-rule-actions">
@@ -1707,6 +1823,167 @@ export function mount(container) {
     refresh();
   }
 
+  // Activity Log (by request, Dec 2026 -- "do we have any tracking on
+  // who did what with emails ... yes please do both ... I'd like to view
+  // the create and append to ticket changes too") -- a single combined
+  // view of everything server.js's own GET /activity-log merges
+  // (move/categories/flag/create-ticket/add-to-ticket), newest first.
+  // Same modal/sort/filter shell as Learned Rules above, deliberately
+  // NOT reused as a shared helper (different columns, different action
+  // set) -- consistent with every other list-in-a-modal on this page
+  // having its own small local copy rather than one do-everything table.
+  const ACTIVITY_ACTION_LABELS = {
+    move: 'Moved',
+    categories: 'Categories',
+    flag: 'Flag',
+    'create-ticket': 'Created Ticket',
+    'add-to-ticket': 'Added to Ticket',
+  };
+  function openActivityLogModal() {
+    const overlay = document.createElement('div');
+    overlay.className = 'history-modal-overlay';
+    overlay.innerHTML = `
+      <div class="history-modal-panel hdm-rules-modal-panel">
+        <div class="history-modal-panel-header">
+          <span>Activity Log</span>
+          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
+        </div>
+        <div class="history-modal-body"><p class="status">Loading...</p></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKeydown);
+    };
+    function onKeydown(e) {
+      if (e.key === 'Escape') close();
+    }
+    document.addEventListener('keydown', onKeydown);
+    overlay.querySelector('.history-modal-close').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
+
+    const body = overlay.querySelector('.history-modal-body');
+
+    let allEntries = [];
+    let filterText = '';
+    let sort = { column: 'at', direction: 'desc' };
+    const SORT_GETTERS = {
+      at: (e) => e.at,
+      who: (e) => e.userName || e.userEmail || '',
+      action: (e) => ACTIVITY_ACTION_LABELS[e.action] || e.action,
+      subject: (e) => e.subject || '',
+      from: (e) => e.fromAddress || '',
+      detail: (e) => e.detail || '',
+    };
+    function sortArrow(column) {
+      if (sort.column !== column) return '';
+      return sort.direction === 'asc' ? ' ▲' : ' ▼';
+    }
+    function applyFilterSort(entries) {
+      let list = entries;
+      const needle = filterText.trim().toLowerCase();
+      if (needle) {
+        list = list.filter((e) =>
+          [e.userName, e.userEmail, ACTIVITY_ACTION_LABELS[e.action] || e.action, e.subject, e.fromAddress, e.detail, e.ticketNumber]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(needle))
+        );
+      }
+      const getter = SORT_GETTERS[sort.column];
+      list = [...list].sort((a, b) => {
+        const av = getter(a);
+        const bv = getter(b);
+        if (av < bv) return -1;
+        if (av > bv) return 1;
+        return 0;
+      });
+      if (sort.direction === 'desc') list.reverse();
+      return list;
+    }
+
+    async function refresh() {
+      body.innerHTML = '<p class="status">Loading...</p>';
+      try {
+        const res = await fetch('/api/helpdesk-mailbox/activity-log');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        allEntries = data.entries || [];
+        render();
+      } catch (err) {
+        body.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    function render() {
+      if (allEntries.length === 0) {
+        body.innerHTML = '<p class="status">No activity recorded yet.</p>';
+        return;
+      }
+      const entries = applyFilterSort(allEntries);
+      body.innerHTML = `
+        <div class="hdm-rules-filter-row">
+          <input type="text" class="hdm-rules-filter-input" placeholder="Filter (who, action, subject, from, detail, ticket)..." value="${escapeHtml(filterText)}" />
+        </div>
+        <table class="hdm-rules-table">
+          <thead>
+            <tr class="shaded-row">
+              <th class="hdm-sortable" data-sort-key="at">When${sortArrow('at')}</th>
+              <th class="hdm-sortable" data-sort-key="who">Who${sortArrow('who')}</th>
+              <th class="hdm-sortable" data-sort-key="action">Action${sortArrow('action')}</th>
+              <th class="hdm-sortable" data-sort-key="subject">Subject${sortArrow('subject')}</th>
+              <th class="hdm-sortable" data-sort-key="from">From${sortArrow('from')}</th>
+              <th class="hdm-sortable" data-sort-key="detail">Detail${sortArrow('detail')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              entries.length === 0
+                ? `<tr><td colspan="6" class="status">No activity matches "${escapeHtml(filterText)}".</td></tr>`
+                : entries
+                    .map(
+                      (e) => `
+              <tr>
+                <td class="hdm-nowrap">${escapeHtml(formatReceived(e.at))}</td>
+                <td>${escapeHtml(e.userName || e.userEmail || '—')}</td>
+                <td>${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</td>
+                <td>${escapeHtml(e.subject || '—')}</td>
+                <td>${escapeHtml(e.fromAddress || '—')}</td>
+                <td><pre class="hdm-activity-detail">${escapeHtml(e.detail || '')}</pre></td>
+              </tr>`
+                    )
+                    .join('')
+            }
+          </tbody>
+        </table>
+      `;
+      body.querySelectorAll('.hdm-sortable').forEach((th) => {
+        th.addEventListener('click', () => {
+          const key = th.dataset.sortKey;
+          if (sort.column === key) {
+            sort.direction = sort.direction === 'asc' ? 'desc' : 'asc';
+          } else {
+            sort = { column: key, direction: 'asc' };
+          }
+          render();
+        });
+      });
+      const filterInput = body.querySelector('.hdm-rules-filter-input');
+      filterInput.addEventListener('input', (e) => {
+        filterText = e.target.value;
+        const selectionStart = e.target.selectionStart;
+        render();
+        const newInput = body.querySelector('.hdm-rules-filter-input');
+        newInput.focus();
+        newInput.setSelectionRange(selectionStart, selectionStart);
+      });
+    }
+
+    refresh();
+  }
+
   // A checklist of every known category (by request: "a popup with all
   // the choices... in about 3 x 4"), pre-ticked for whichever ones are
   // already on this message. Graph has no add/remove endpoint for
@@ -1779,7 +2056,13 @@ export function mount(container) {
           const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/categories`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ categories: checked }),
+            body: JSON.stringify({
+              categories: checked,
+              beforeCategories: m.categories || [],
+              subject: m.subject || null,
+              fromAddress: m.fromAddress || null,
+              internetMessageId: m.internetMessageId || null,
+            }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -2404,6 +2687,8 @@ export function mount(container) {
               includeAttachments: state.includeAttachments,
               presetUsed: state.appendPresetUsed,
               internetMessageId: m.internetMessageId || null,
+              subject: m.subject || null,
+              fromAddress: m.fromAddress || null,
             }
           : {
               companyId: state.companyId,
@@ -2423,6 +2708,8 @@ export function mount(container) {
               includeAttachments: state.includeAttachments,
               presetUsed: state.presetUsed,
               internetMessageId: m.internetMessageId || null,
+              subject: m.subject || null,
+              fromAddress: m.fromAddress || null,
             };
         const res = await fetch(endpoint, {
           method: 'POST',
