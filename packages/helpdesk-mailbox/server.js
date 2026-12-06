@@ -1374,8 +1374,17 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
   }
   const messageId = req.params.id;
   const body = req.body || {};
-  const companyId = Number(body.companyId) || TICKET_FALLBACK_COMPANY_ID;
-  if (!companyId) {
+  // `|| TICKET_FALLBACK_COMPANY_ID` (and the `!companyId` check below) used
+  // to treat a real company id of 0 as "nothing resolved" -- 0 is falsy in
+  // JS, and company id 0 is a REAL company ("Ambient IT" itself, confirmed
+  // live, Dec 2026) -- so a sender who resolves to a contact under THAT
+  // company had their real companyId=0 silently discarded in favour of the
+  // fallback, while the already-resolved contactId (genuinely under company
+  // 0) was sent unchanged, producing a real Autotask error: "contactID is
+  // not associated to the companyID or its Parent Company." Both checks now
+  // test for null/undefined specifically, not truthiness.
+  const companyId = body.companyId !== null && body.companyId !== undefined && body.companyId !== '' ? Number(body.companyId) : TICKET_FALLBACK_COMPANY_ID;
+  if (companyId === null || companyId === undefined || Number.isNaN(companyId)) {
     return res.status(400).json({ error: 'No company resolved/picked, and HELPDESK_TICKET_FALLBACK_COMPANY_ID is not configured.' });
   }
   const title = String(body.title || '').trim().slice(0, 255);
@@ -1406,11 +1415,21 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     const queueId = body.queue !== undefined && body.queue !== null && body.queue !== '' ? Number(body.queue) : TICKET_QUEUE_ID;
     const sourceId = body.source !== undefined && body.source !== null && body.source !== '' ? Number(body.source) : TICKET_SOURCE_ID;
 
-    // See TICKET_COMPLETE_STATUS_ID's own comment above -- a brand-new
-    // ticket can never be CREATED already Complete, so that specific
-    // status is swapped for a safe interim one here and corrected via a
-    // follow-up PATCH once the ticket exists (below).
-    const requestedCompleteOnCreate = status === TICKET_COMPLETE_STATUS_ID;
+    // REVERTED, Dec 2026 -- the "create with a safe interim status, then
+    // PATCH to the real one" fix below was built for the wrong problem.
+    // Confirmed live (raw, unsanitized Autotask response, bypassing our
+    // own SDK/error-sanitizer/concurrency-gate entirely): Autotask is
+    // rejecting BOTH PATCH and PUT to /Tickets/{id} outright right now --
+    // "The requested resource does not support http method 'PATCH'/'PUT'."
+    // -- for every API user tested (Dashboard API AND Dashboard-DEV), not
+    // a security-level/permission issue on our end. A follow-up PATCH can
+    // only ever fail, so this goes back to creating directly with the
+    // REQUESTED status (racy -- Autotask's own backend auto-populates
+    // completedDate itself, sometimes fast enough, sometimes not, per
+    // 2 real tickets checked -- but strictly better than a guaranteed
+    // failure every time). TICKET_COMPLETE_STATUS_ID/TICKET_SAFE_INTERIM_
+    // STATUS_ID are kept, unused, for whenever Autotask's own side is
+    // sorted out and this is worth revisiting.
     const ticketFields = {
       companyID: companyId,
       title,
@@ -1420,7 +1439,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       // never left blank.
       'Process/Instructions': note || title,
       priority,
-      status: requestedCompleteOnCreate ? TICKET_SAFE_INTERIM_STATUS_ID : status,
+      status,
     };
     if (includeAdditionalNoteInResolution && additionalNote) ticketFields.resolution = truncateForAutotask(additionalNote, 32000);
     if (body.contactId) ticketFields.contactID = Number(body.contactId);
@@ -1445,13 +1464,6 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     const created = await client.tickets.create(ticketFields);
     const ticketId = created.data?.itemId;
     if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
-    if (requestedCompleteOnCreate) {
-      // Correcting status now that the ticket genuinely exists -- this is
-      // an UPDATE, not an INSERT, so Autotask's own backend can populate
-      // completedDate itself and the earlier CHECK constraint doesn't
-      // apply the same way.
-      await client.tickets.patch(ticketId, { id: ticketId, status: TICKET_COMPLETE_STATUS_ID });
-    }
     const ticketRes = await client.tickets.get(ticketId);
     const ticketNumber = ticketRes.data?.ticketNumber || null;
 
