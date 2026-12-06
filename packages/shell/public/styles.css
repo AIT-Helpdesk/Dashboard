@@ -8736,7 +8736,11 @@ tbody tr[draggable="true"] {
 }
 .hdm-ticket-cell {
   display: flex;
-  align-items: center;
+  /* stretch (flexbox's own default), not center (by request -- "make
+     the + button the same size as the ticket field it sits after") --
+     the button and the input now always match whichever is naturally
+     taller, no hardcoded height to keep in sync if either one changes. */
+  align-items: stretch;
   gap: 0.3rem;
 }
 /* Just "+" now, not "+ Ticket" (by request) -- bold and a little bigger
