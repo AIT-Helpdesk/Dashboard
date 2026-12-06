@@ -1010,9 +1010,18 @@ export function mount(container) {
   // reference screenshot's bright gold ("not so bright"), same muted-
   // amber family as a few other "needs a look, not urgent" cues already
   // in this dashboard's wider colour vocabulary.
+  // Show the Probable Action hint for WHICHEVER matched rule has one (by
+  // request, Dec 2026 -- "show the Probable action text and hand icon
+  // below the subject for all cases, even when the classify is a
+  // different icon"), not just an actionHelper-classified rule -- same
+  // delete > monitoring > critical > actionHelper precedence
+  // learnedBadgeHtml() above already uses for which badge glyph to show,
+  // so the hint lines up with whichever rule the Learned column itself
+  // is reflecting.
   function actionHelperHintHtml(m) {
-    if (!m.actionHelperRule || !m.actionHelperRule.probableAction) return '';
-    return `<div class="hdm-action-helper-hint">${ACTION_HELPER_HAND} ${escapeHtml(m.actionHelperRule.probableAction)}</div>`;
+    const rule = m.deleteRule || m.monitoringRule || m.criticalRule || m.actionHelperRule;
+    if (!rule || !rule.probableAction) return '';
+    return `<div class="hdm-action-helper-hint">${ACTION_HELPER_HAND} ${escapeHtml(rule.probableAction)}</div>`;
   }
 
   function messageRowHtml(m) {
