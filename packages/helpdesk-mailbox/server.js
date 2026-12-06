@@ -1480,21 +1480,21 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     const queueId = body.queue !== undefined && body.queue !== null && body.queue !== '' ? Number(body.queue) : TICKET_QUEUE_ID;
     const sourceId = body.source !== undefined && body.source !== null && body.source !== '' ? Number(body.source) : TICKET_SOURCE_ID;
 
-    // REVERTED, Dec 2026 -- the "create with a safe interim status, then
-    // PATCH to the real one" fix below was built for the wrong problem.
-    // Confirmed live (raw, unsanitized Autotask response, bypassing our
-    // own SDK/error-sanitizer/concurrency-gate entirely): Autotask is
-    // rejecting BOTH PATCH and PUT to /Tickets/{id} outright right now --
-    // "The requested resource does not support http method 'PATCH'/'PUT'."
-    // -- for every API user tested (Dashboard API AND Dashboard-DEV), not
-    // a security-level/permission issue on our end. A follow-up PATCH can
-    // only ever fail, so this goes back to creating directly with the
-    // REQUESTED status (racy -- Autotask's own backend auto-populates
-    // completedDate itself, sometimes fast enough, sometimes not, per
-    // 2 real tickets checked -- but strictly better than a guaranteed
-    // failure every time). TICKET_COMPLETE_STATUS_ID/TICKET_SAFE_INTERIM_
-    // STATUS_ID are kept, unused, for whenever Autotask's own side is
-    // sorted out and this is worth revisiting.
+    // Real fix, not a mitigation (Dec 2026) -- same discovery as Add to
+    // Existing Ticket's own fix: packages/contract-checks/server.js's
+    // setTicketStatus() already proved, in production, that this
+    // tenant's real working convention is PATCH to the bare /Tickets
+    // COLLECTION endpoint with id in the body, not PATCH/PUT to
+    // /Tickets/{id} (what autotask-node's own Tickets entity uses, and
+    // what this tenant genuinely rejects with a 405). So: create at a
+    // safe interim status (never races the CHECK constraint below --
+    // that only fires for status=Complete), then correct to the
+    // REQUESTED status via the proven-working patch call. This removes
+    // the completedDate race entirely rather than just improving its
+    // odds with a retry, for the one status (Complete) that could ever
+    // trigger it.
+    const requestedStatus = status;
+    const createStatus = requestedStatus === TICKET_COMPLETE_STATUS_ID ? TICKET_SAFE_INTERIM_STATUS_ID : requestedStatus;
     const ticketFields = {
       companyID: companyId,
       title,
@@ -1504,7 +1504,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       // never left blank.
       'Process/Instructions': note || title,
       priority,
-      status,
+      status: createStatus,
     };
     if (includeAdditionalNoteInResolution && additionalNote) ticketFields.resolution = truncateForAutotask(additionalNote, 32000);
     if (body.contactId) ticketFields.contactID = Number(body.contactId);
@@ -1529,6 +1529,17 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     const created = await createTicketWithCompleteRaceRetry(client, ticketFields);
     const ticketId = created.data?.itemId;
     if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
+
+    let statusCorrectionError = null;
+    if (createStatus !== requestedStatus) {
+      try {
+        await client.axios.patch('/Tickets', { id: ticketId, status: requestedStatus });
+      } catch (err) {
+        console.error(`Helpdesk Mailbox: ticket ${ticketId} created but failed to correct its status to ${requestedStatus}:`, err.response?.data || err.message);
+        statusCorrectionError = err.response?.data?.error?.message || err.message || 'Failed to set the ticket to the requested status.';
+      }
+    }
+
     const ticketRes = await client.tickets.get(ticketId);
     const ticketNumber = ticketRes.data?.ticketNumber || null;
 
@@ -1635,16 +1646,23 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       console.error(`Helpdesk Mailbox: ticket ${ticketId} created but no ticketNumber came back -- Ticket column left untouched.`);
     }
 
+    // Same reasoning as Add to Existing Ticket's own fix -- never move
+    // the email when the status correction above failed, so a ticket
+    // stuck at the interim status doesn't also vanish from the Inbox.
     let moved = true;
-    try {
-      await moveMessageToTicketFolder(messageId);
-    } catch (err) {
+    if (statusCorrectionError) {
       moved = false;
-      console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+    } else {
+      try {
+        await moveMessageToTicketFolder(messageId);
+      } catch (err) {
+        moved = false;
+        console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+      }
     }
 
     const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
-    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved });
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError });
   } catch (err) {
     console.error('Helpdesk Mailbox: failed to create ticket:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
@@ -1730,10 +1748,25 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       hasPatch = true;
     }
     if (appendDueDateIso) { patchFields.dueDateTime = appendDueDateIso; hasPatch = true; }
+    // Real fix, not a mitigation (Dec 2026) -- confirmed live, this was
+    // never an Autotask-wide outage: autotask-node's own Tickets entity
+    // PATCHes to /Tickets/{id}, which this tenant genuinely rejects
+    // (405) -- but packages/contract-checks/server.js's own
+    // setTicketStatus() already solved exactly this, proven working in
+    // production: PATCH to the bare /Tickets COLLECTION endpoint, with
+    // id in the body, is this tenant's real working convention.
+    // patchFields already carries {id: ticketId, ...} (see above), the
+    // exact shape that call site sends. Bypasses the library's Tickets
+    // entity the same way, via the same shared, already-authenticated
+    // client.axios.
+    let fieldUpdateError = null;
     if (hasPatch) {
-      await client.tickets.patch(ticketId, patchFields).catch((err) => {
+      try {
+        await client.axios.patch('/Tickets', patchFields);
+      } catch (err) {
         console.error(`Helpdesk Mailbox: added note to ticket ${ticketNumber} but failed to update it:`, err.response?.data || err.message);
-      });
+        fieldUpdateError = err.response?.data?.error?.message || err.message || 'Failed to update the ticket.';
+      }
     }
 
     // Operator audit note (by request, Dec 2026) -- recording who did
@@ -1823,16 +1856,29 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     const ticketColumnKey = body.internetMessageId || messageId;
     db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
 
+    // Never move the email when the requested field update (status/
+    // priority/assigned/due-date/additional-note) failed (Dec 2026,
+    // confirmed live: "the email is moved regardless of the failure...
+    // made that exact risk almost certain"). The note itself is safely
+    // on the ticket either way, but if a preset was chosen and it didn't
+    // actually apply, the email staying visible in the Inbox is the
+    // technician's only signal that something still needs attention --
+    // moving it out of sight anyway is exactly the "lost track of it"
+    // risk this whole feature exists to prevent.
     let moved = true;
-    try {
-      await moveMessageToTicketFolder(messageId);
-    } catch (err) {
+    if (fieldUpdateError) {
       moved = false;
-      console.error(`Helpdesk Mailbox: added to ticket ${ticketNumber} but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+    } else {
+      try {
+        await moveMessageToTicketFolder(messageId);
+      } catch (err) {
+        moved = false;
+        console.error(`Helpdesk Mailbox: added to ticket ${ticketNumber} but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+      }
     }
 
     const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
-    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved });
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, fieldUpdateError });
   } catch (err) {
     console.error('Helpdesk Mailbox: failed to add to existing ticket:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.' });

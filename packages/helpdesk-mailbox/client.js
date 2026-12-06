@@ -2934,7 +2934,7 @@ export function mount(container) {
         // ticket itself was created fine either way, but those are real
         // things worth knowing about.
         const failedCount = data.attachments?.failed?.length || 0;
-        if (failedCount > 0 || data.moved === false) {
+        if (failedCount > 0 || data.moved === false || data.fieldUpdateError || data.statusCorrectionError) {
           renderPartialIssues(data);
         } else {
           close();
@@ -2956,12 +2956,30 @@ export function mount(container) {
         ${data.ticketUrl ? `<p><a href="${escapeHtml(data.ticketUrl)}" target="_blank" rel="noopener">Open in Autotask &rarr;</a></p>` : ''}
         ${failedCount ? `<p class="hdm-ticket-success-detail">${uploadedCount} attachment${uploadedCount === 1 ? '' : 's'} uploaded, ${failedCount} failed.</p>` : ''}
         ${failedCount ? `<ul class="hdm-ticket-search-list">${data.attachments.failed.map((f) => `<li>${escapeHtml(f.name)}: ${escapeHtml(f.error)}</li>`).join('')}</ul>` : ''}
-        ${data.moved === false ? '<p class="status error">The email could not be moved -- move it manually.</p>' : ''}
+        ${
+          data.fieldUpdateError
+            ? `<p class="status error">The note was added, but Status/Priority/Assigned To/Due Date/Description/Resolution changes did NOT apply -- Autotask is currently rejecting ticket update requests. The email was left in the Inbox (not moved) so it isn't lost track of -- make these changes directly in Autotask, then move it yourself. (${escapeHtml(data.fieldUpdateError)})</p>`
+            : data.statusCorrectionError
+              ? `<p class="status error">The ticket was created, but could NOT be set to the status you chose -- it's currently at a safe interim status instead. The email was left in the Inbox (not moved) so it isn't lost track of -- set the status directly in Autotask, then move it yourself. (${escapeHtml(data.statusCorrectionError)})</p>`
+              : data.moved === false
+                ? '<p class="status error">The email could not be moved -- move it manually.</p>'
+                : ''
+        }
         <div class="hdm-category-modal-actions">
+          ${data.fieldUpdateError ? '<button type="button" class="button-link refresh-button--emphasis hdm-ticket-back-btn">Back to form</button>' : ''}
           <button type="button" class="button-link hdm-ticket-done-btn">Done</button>
         </div>
       `;
       body.querySelector('.hdm-ticket-done-btn').addEventListener('click', close);
+      // By request, Dec 2026 ("The modal form did not stay open") -- a
+      // failed field update used to leave only a "Done" (close-only)
+      // screen, forcing a close-and-reopen (losing anything typed) just
+      // to retry the status/priority/etc. change. The note itself can't
+      // be un-added, but everything else in state (title, additional
+      // note, preset choices) is still intact -- this just goes back to
+      // the live, editable form instead of discarding it.
+      const backBtn = body.querySelector('.hdm-ticket-back-btn');
+      if (backBtn) backBtn.addEventListener('click', () => renderForm());
     }
   }
 
