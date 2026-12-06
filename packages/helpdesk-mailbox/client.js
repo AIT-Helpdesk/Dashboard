@@ -1473,8 +1473,9 @@ export function mount(container) {
   // simpler and more trustworthy). `onSaved` runs after a successful
   // save (close + refresh), driven by the caller since Learn Rule
   // refreshes the Inbox and the rules list refreshes itself instead.
-  function openRuleFormModal({ title, initial, submit, onSaved }) {
-    const overlay = document.createElement('div');
+  function openRuleFormModal({ title, initial, submit, onSaved, doc }) {
+    const d = doc || document;
+    const overlay = d.createElement('div');
     overlay.className = 'history-modal-overlay';
     overlay.innerHTML = `
       <div class="history-modal-panel hdm-ticket-modal-panel">
@@ -1530,15 +1531,15 @@ export function mount(container) {
         </div>
       </div>
     `;
-    document.body.appendChild(overlay);
+    d.body.appendChild(overlay);
     const close = () => {
       overlay.remove();
-      document.removeEventListener('keydown', onKeydown);
+      d.removeEventListener('keydown', onKeydown);
     };
     function onKeydown(e) {
       if (e.key === 'Escape') close();
     }
-    document.addEventListener('keydown', onKeydown);
+    d.addEventListener('keydown', onKeydown);
     overlay.querySelector('.history-modal-close').addEventListener('click', close);
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) close();
@@ -1629,12 +1630,13 @@ export function mount(container) {
     });
   }
 
-  function openRuleEditModal(rule, onSaved) {
+  function openRuleEditModal(rule, onSaved, doc) {
     openRuleFormModal({
       title: `Edit Rule #${rule.id}`,
       initial: rule,
       submit: (fields) => postJson(`/api/helpdesk-mailbox/learned-rules/${encodeURIComponent(rule.id)}`, 'PUT', fields),
       onSaved,
+      doc,
     });
   }
 
@@ -1668,8 +1670,9 @@ export function mount(container) {
     return parts.map((p) => `<div>${p}</div>`).join('');
   }
 
-  function openRuleHistoryModal(ruleId) {
-    const overlay = document.createElement('div');
+  function openRuleHistoryModal(ruleId, doc) {
+    const d = doc || document;
+    const overlay = d.createElement('div');
     overlay.className = 'history-modal-overlay';
     overlay.innerHTML = `
       <div class="history-modal-panel">
@@ -1680,15 +1683,15 @@ export function mount(container) {
         <div class="history-modal-body"><p class="status">Loading...</p></div>
       </div>
     `;
-    document.body.appendChild(overlay);
+    d.body.appendChild(overlay);
     const close = () => {
       overlay.remove();
-      document.removeEventListener('keydown', onKeydown);
+      d.removeEventListener('keydown', onKeydown);
     };
     function onKeydown(e) {
       if (e.key === 'Escape') close();
     }
-    document.addEventListener('keydown', onKeydown);
+    d.addEventListener('keydown', onKeydown);
     overlay.querySelector('.history-modal-close').addEventListener('click', close);
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) close();
@@ -1718,35 +1721,45 @@ export function mount(container) {
       });
   }
 
-  // Learned Rules management (by request, Dec 2026) -- "a lookup button
-  // at the top of the page to delete, edit, and duplicate these rules".
+  // Learned Rules management (by request, Dec 2026 -- "a lookup button
+  // at the top of the page to delete, edit, and duplicate these rules";
+  // later, "make this a real window instead of a modal form over the
+  // top ... easier to use that way") -- a real browser window (its own
+  // native chrome: move/resize/minimise, no backdrop to click through)
+  // instead of an overlay stacked on the main page. Same styling as
+  // every other modal here (same stylesheet, same theme) since it's
+  // still just a same-origin window with its own document -- just
+  // `winDoc`/`win` in place of `document`/the overlay element
+  // everywhere below. Edit/History, opened FROM this list, render
+  // inside this SAME popup window (winDoc threaded through), not a
+  // second overlay back on the main page -- but Learn Rule (opened from
+  // an Inbox row, nothing to do with this list) still opens its usual
+  // overlay on the main page; openRuleFormModal/openRuleHistoryModal's
+  // own `doc` parameter defaults to the main `document` for that case.
   function openRulesManagementModal() {
-    const overlay = document.createElement('div');
-    overlay.className = 'history-modal-overlay';
-    overlay.innerHTML = `
-      <div class="history-modal-panel hdm-rules-modal-panel">
-        <div class="history-modal-panel-header">
-          <span>Learned Rules</span>
-          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
-        </div>
-        <div class="history-modal-body"><p class="status">Loading...</p></div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-    const close = () => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKeydown);
-    };
-    function onKeydown(e) {
-      if (e.key === 'Escape') close();
+    const win = window.open('', 'hdmLearnedRulesWindow', 'width=1200,height=800,resizable=yes,scrollbars=yes');
+    if (!win) {
+      alert('Could not open the Learned Rules window -- check your browser is not blocking popups for this site.');
+      return;
     }
-    document.addEventListener('keydown', onKeydown);
-    overlay.querySelector('.history-modal-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close();
-    });
+    const winDoc = win.document;
+    winDoc.title = 'Learned Rules';
+    const link = winDoc.createElement('link');
+    link.rel = 'stylesheet';
+    // Resolved against THIS window's own location, not left as a bare
+    // "/styles.css" -- a blank window.open() target's base URI for
+    // resolving an absolute path isn't reliably the opener's origin in
+    // every browser, so this computes the real absolute URL up front.
+    link.href = new URL('/styles.css', window.location.href).href;
+    winDoc.head.appendChild(link);
+    winDoc.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
+    winDoc.body.style.margin = '0';
+    winDoc.body.innerHTML = `
+      <div class="hdm-rules-window-header"><h1>Learned Rules</h1></div>
+      <div class="hdm-rules-window-body"><p class="status">Loading...</p></div>
+    `;
 
-    const body = overlay.querySelector('.history-modal-body');
+    const body = winDoc.querySelector('.hdm-rules-window-body');
 
     // Sort/filter (by request, Dec 2026) -- local to this one modal
     // instance (resets on next open, same as every other filter-on-a-
@@ -1884,7 +1897,7 @@ export function mount(container) {
       body.querySelectorAll('tr[data-rule-id]').forEach((row) => {
         const ruleId = Number(row.dataset.ruleId);
         const rule = rules.find((r) => r.id === ruleId);
-        row.querySelector('.hdm-rule-edit-btn').addEventListener('click', () => openRuleEditModal(rule, refresh));
+        row.querySelector('.hdm-rule-edit-btn').addEventListener('click', () => openRuleEditModal(rule, refresh, winDoc));
         row.querySelector('.hdm-rule-duplicate-btn').addEventListener('click', async () => {
           try {
             await postJson(`/api/helpdesk-mailbox/learned-rules/${encodeURIComponent(ruleId)}/duplicate`, 'POST', {});
@@ -1893,7 +1906,7 @@ export function mount(container) {
             showError(err);
           }
         });
-        row.querySelector('.hdm-rule-history-btn').addEventListener('click', () => openRuleHistoryModal(ruleId));
+        row.querySelector('.hdm-rule-history-btn').addEventListener('click', () => openRuleHistoryModal(ruleId, winDoc));
         // Inline two-step confirm (not a native confirm() popup, same
         // "no browser-native dialogs" convention as the rest of this
         // dashboard's own showMoveConfirmPopup()) -- first click swaps
