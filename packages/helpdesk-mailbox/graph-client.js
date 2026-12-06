@@ -377,6 +377,37 @@ async function setMessageFlag(messageId, flagStatus) {
   );
 }
 
+// Restore from Activity Log (by request, Dec 2026 -- "a button to fetch
+// the email from the [destination] folder and put it back in the
+// inbox", for any moved-to folder, not just Dashboard to Autotask).
+// Graph's own `id` is folder-scoped (see listInboxMessages' own comment
+// above) -- the id a move_log/ticket_action_log row captured is only
+// ever valid in the folder it was moved TO at that moment, so finding
+// the message again means searching that folder by internetMessageId
+// (stable across moves) rather than reusing the stored id directly.
+async function findMessageIdInFolder(folderId, internetMessageId) {
+  const token = await getToken();
+  const res = await axios.get(
+    `${baseUrl()}/mailFolders/${folderId}/messages` +
+      `?$filter=${encodeURIComponent(`internetMessageId eq '${internetMessageId.replace(/'/g, "''")}'`)}&$select=id&$top=1`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data.value?.[0]?.id || null;
+}
+
+async function restoreMessageToInbox(internetMessageId, sourceFolderId) {
+  const currentId = await findMessageIdInFolder(sourceFolderId, internetMessageId);
+  if (!currentId) {
+    throw new Error('Message not found in that folder -- it may have already been moved, deleted, or never actually landed there.');
+  }
+  const token = await getToken();
+  await axios.post(
+    `${baseUrl()}/messages/${encodeURIComponent(currentId)}/move`,
+    { destinationId: 'inbox' },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+}
+
 module.exports = {
   helpdeskMailboxConfigured,
   listInboxMessages,
@@ -392,4 +423,7 @@ module.exports = {
   PRESET_COLOR_HEX,
   ALLOWED_DESTINATIONS,
   MAILBOX,
+  resolveDestinationFolderId,
+  resolveMoveAfterTicketFolderId,
+  restoreMessageToInbox,
 };

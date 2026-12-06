@@ -846,7 +846,7 @@ export function mount(container) {
     const bulkButtons = destinationsCache ? destinationsCache.map((d) => destinationButtonHtml(d, 'data-bulk="true"')).join('') : '';
     const rowsHtml =
       messages.length > 0
-        ? messages.map(messageRowHtml).join('')
+        ? messageRowsWithDateDividers(messages)
         : `<tr><td colspan="12" class="status">No messages match the current filters (${tabTotal} on this tab). <button type="button" class="button-link button-link--small hdm-clear-filters-btn">Clear filters</button></td></tr>`;
     group.innerHTML = `
       <table class="hdm-table">
@@ -1035,6 +1035,24 @@ export function mount(container) {
         <td class="hdm-col-center"><input type="checkbox" class="hdm-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-col-move">${moveButtonsHtml(m)}</td>
       </tr>`;
+  }
+
+  // A distinct line below today's emails, and another below the last 7
+  // days' (by request, Dec 2026) -- purely a visual grouping over
+  // whatever order the table is currently in (relies on same-group rows
+  // being contiguous, true for the common case of sorting by Received).
+  function messageRowsWithDateDividers(messages) {
+    let lastGroup = null;
+    const parts = [];
+    messages.forEach((m) => {
+      const group = hdmDateGroup(m.receivedDateTime);
+      if (lastGroup !== null && group !== lastGroup) {
+        parts.push('<tr class="hdm-date-divider"><td colspan="12"></td></tr>');
+      }
+      lastGroup = group;
+      parts.push(messageRowHtml(m));
+    });
+    return parts.join('');
   }
 
   function destinationButtonHtml(d, extraAttrs) {
@@ -2036,6 +2054,11 @@ export function mount(container) {
                       ? `<div class="hdm-activity-ticket">${escapeHtml(e.ticketNumber)} <button type="button" class="button-link button-link--small hdm-activity-open-ticket-btn" data-ticket="${escapeHtml(e.ticketNumber)}" title="Open Ticket in Autotask">&#8599;</button></div>`
                       : ''
                   }
+                  ${
+                    e.internetMessageId && e.restoreDestinationKey
+                      ? `<div class="hdm-activity-restore"><button type="button" class="button-link button-link--small hdm-activity-restore-btn" data-internet-message-id="${escapeHtml(e.internetMessageId)}" data-destination-key="${escapeHtml(e.restoreDestinationKey)}" title="Fetch this email back from &quot;${escapeHtml(e.restoreDestinationLabel || '')}&quot; and put it in the Inbox">&#8617; Restore to Inbox</button></div>`
+                      : ''
+                  }
                 </td>
                 <td><strong>${escapeHtml(e.fromAddress || '—')}</strong><div>${escapeHtml(e.subject || '—')}</div></td>
                 <td><pre class="hdm-activity-detail">${escapeHtml(e.detail || '')}</pre></td>
@@ -2082,6 +2105,27 @@ export function mount(container) {
           } catch (err) {
             alert(`Error opening ticket: ${err.message}`);
           } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+      // Restore to Inbox (by request, Dec 2026 -- "a button to fetch the
+      // email from the [destination] folder and put it back in the
+      // inbox", for any moved-to folder, not just Dashboard to Autotask).
+      body.querySelectorAll('.hdm-activity-restore-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            const res = await fetch('/api/helpdesk-mailbox/activity-log/restore', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ internetMessageId: btn.dataset.internetMessageId, destinationKey: btn.dataset.destinationKey }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+            btn.textContent = 'Restored ✓';
+          } catch (err) {
+            alert(`Error restoring to Inbox: ${err.message}`);
             btn.disabled = false;
           }
         });
@@ -2314,7 +2358,14 @@ export function mount(container) {
       state.status = Number(standardPreset?.fields.status) || fieldOptions.statuses[0]?.value || null;
       state.queue = config.queueId;
       state.source = config.sourceId;
-      if (resolveRes.resolved) {
+      // Never auto-resolve to the MSP's own internal company (by request,
+      // Dec 2026, after a real email auto-resolved to a real "Helpdesk IT
+      // Ambient IT" contact under Ambient IT itself) -- every OTHER auto-
+      // resolve is fine as-is. Leaving state.companyId/contactId unset
+      // here means the same company-choice prompt an unresolved sender
+      // already gets (fallback / Ambient iT / search) shows instead of
+      // silently pre-filling the internal company.
+      if (resolveRes.resolved && resolveRes.resolved.companyId !== config.internalCompanyId) {
         state.companyId = resolveRes.resolved.companyId;
         state.companyName = resolveRes.resolved.companyName;
         state.contactId = resolveRes.resolved.contactId;
@@ -2498,10 +2549,44 @@ export function mount(container) {
       body.querySelector('.hdm-ticket-create-btn').addEventListener('click', submitTicket);
     }
 
+    // Before resorting to the fallback company (by request, Dec 2026 --
+    // "prompt the user for whether to create the ticket under .FIX
+    // CLIENT or Ambient iT or Enter a Client name") -- shown only when
+    // the sender genuinely didn't resolve to a known contact (state.
+    // companyId is null, never 0 -- 0 is a real company, "Ambient IT"
+    // itself, same company-id-0 bug fixed server-side today), so an
+    // unresolved sender can never silently fall through to the fallback
+    // company without a technician actively choosing it.
+    function renderCompanyChoicePrompt() {
+      body.innerHTML = `
+        ${modeSwitcherHtml()}
+        <p class="hdm-ticket-search-context">This sender didn't resolve to a known contact. Which company should this ticket be created under?</p>
+        <div class="hdm-category-modal-actions">
+          <button type="button" class="button-link button-link--small hdm-ticket-choice-fallback-btn">${escapeHtml(config.fallbackCompanyName || `Company #${config.fallbackCompanyId}`)}</button>
+          <button type="button" class="button-link button-link--small hdm-ticket-choice-internal-btn"${config.internalCompanyId === null ? ' disabled title="HELPDESK_TICKET_INTERNAL_COMPANY_ID is not configured"' : ''}>${escapeHtml(config.internalCompanyName || 'Internal company')}</button>
+          <button type="button" class="button-link button-link--small hdm-ticket-choice-search-btn">Go back to enter a Client Name</button>
+        </div>
+      `;
+      body.querySelector('.hdm-ticket-choice-fallback-btn').addEventListener('click', () => {
+        state.companyId = config.fallbackCompanyId;
+        state.companyName = config.fallbackCompanyName;
+        renderForm();
+      });
+      const internalBtn = body.querySelector('.hdm-ticket-choice-internal-btn');
+      if (config.internalCompanyId !== null) {
+        internalBtn.addEventListener('click', () => {
+          state.companyId = config.internalCompanyId;
+          state.companyName = config.internalCompanyName;
+          renderForm();
+        });
+      }
+      body.querySelector('.hdm-ticket-choice-search-btn').addEventListener('click', () => renderCompanySearch());
+    }
+
     function renderCreateNewForm() {
-      const companyLine = state.companyId
+      const companyLine = state.companyId !== null
         ? `Resolved: <strong>${escapeHtml(state.companyName || `Company #${state.companyId}`)}</strong>`
-        : `<span class="hdm-ticket-unresolved">Not resolved -- will use the fallback company unless you search.</span>`;
+        : `<span class="hdm-ticket-unresolved">Not resolved -- you'll be asked to pick a company when you create the ticket.</span>`;
       const contactLine = state.contactId
         ? `Contact: <strong>${escapeHtml(state.contactName || `Contact #${state.contactId}`)}</strong>`
         : `<span class="hdm-ticket-unresolved">No contact selected.</span>`;
@@ -2774,6 +2859,16 @@ export function mount(container) {
         errorEl.textContent = 'Title is required.';
         return;
       }
+      // The company-choice prompt now happens here, on save (by request,
+      // Dec 2026 -- "I'd like this to occur on save, not at the
+      // beginning"), not by blocking the form the moment it opens for an
+      // unresolved sender. Picking a choice there calls renderForm(),
+      // which shows the normal (now-resolved) form again -- Create
+      // Ticket needs clicking again to actually submit.
+      if (!isAddToExisting && state.companyId === null) {
+        renderCompanyChoicePrompt();
+        return;
+      }
       createBtn.disabled = true;
       createBtn.textContent = isAddToExisting ? 'Adding...' : 'Creating...';
       try {
@@ -2975,6 +3070,21 @@ function formatReceived(iso) {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+// A distinct line below today's emails, and another below the last 7
+// days' (by request, Dec 2026) -- same Brisbane/AEST day boundary
+// formatReceived() already uses, so "today" lines up with what the
+// Received column itself displays. Purely a visual grouping over
+// whatever order the table is currently in (relies on same-group rows
+// being contiguous, true for the common case of sorting by Received).
+function hdmDateGroup(iso) {
+  const dayKey = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Australia/Brisbane' });
+  const todayKey = dayKey(Date.now());
+  const msgKey = dayKey(iso);
+  if (msgKey === todayKey) return 'today';
+  const daysAgo = Math.round((new Date(`${todayKey}T00:00:00`) - new Date(`${msgKey}T00:00:00`)) / 86400000);
+  return daysAgo <= 7 ? 'last7' : 'older';
 }
 
 // Same fixed-AEST convention as formatReceived() above -- date-only, for

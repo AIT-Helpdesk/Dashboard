@@ -33,7 +33,17 @@ const {
   PRESET_COLOR_HEX,
   ALLOWED_DESTINATIONS,
   MAILBOX,
+  resolveDestinationFolderId,
+  resolveMoveAfterTicketFolderId,
+  restoreMessageToInbox,
 } = require('./graph-client.js');
+
+// Sentinel destinationKey for the Activity Log's Restore button on a
+// create-ticket/add-to-ticket row -- the "Dashboard to Autotask" folder
+// isn't one of ALLOWED_DESTINATIONS' own keys (it's never a manual move-
+// button choice), so it needs its own marker rather than colliding with
+// a real destination key.
+const TICKET_FOLDER_RESTORE_KEY = '__ticket_folder__';
 
 const router = express.Router();
 
@@ -914,7 +924,22 @@ const TICKET_PRESETS = loadPresets('HELPDESK_TICKET_PRESET_NAMES', 'HELPDESK_TIC
 // supported for now (queue/category/color still parse the same way via
 // parseFieldValueList, but aren't read/applied anywhere yet).
 const APPEND_TICKET_PRESETS = loadPresets('HELPDESK_TICKET_APPEND_PRESET_NAMES', 'HELPDESK_TICKET_APPEND_PRESET_');
-const TICKET_FALLBACK_COMPANY_ID = Number(process.env.HELPDESK_TICKET_FALLBACK_COMPANY_ID) || null;
+// `envIntOrNull()` -- NOT `Number(x) || null` -- deliberately, since that
+// pattern treats a genuinely-configured 0 as "unset" (the exact company-
+// id-0 bug fixed elsewhere today, confirmed live: company id 0 is real --
+// "Ambient IT" itself). TICKET_INTERNAL_COMPANY_ID below is expected to
+// often legitimately BE 0, so this one has to get it right from the start.
+function envIntOrNull(name) {
+  const raw = process.env[name];
+  return raw !== undefined && raw !== '' ? Number(raw) : null;
+}
+const TICKET_FALLBACK_COMPANY_ID = envIntOrNull('HELPDESK_TICKET_FALLBACK_COMPANY_ID');
+// The MSP's own company (by request, Dec 2026 -- "prompt the user for
+// whether to create the ticket under .FIX CLIENT or Ambient iT or Enter
+// a Client name") -- a quick-pick alongside the fallback, for the very
+// common case of an internal/redirected email with no real client
+// sender to resolve against.
+const TICKET_INTERNAL_COMPANY_ID = envIntOrNull('HELPDESK_TICKET_INTERNAL_COMPANY_ID');
 const TICKET_QUEUE_ID = Number(process.env.HELPDESK_TICKET_QUEUE_ID) || null;
 const TICKET_SOURCE_ID = Number(process.env.HELPDESK_TICKET_SOURCE_ID) || null;
 const TICKET_ATTACHMENT_PUBLISH_ID = Number(process.env.HELPDESK_TICKET_ATTACHMENT_PUBLISH_ID) || null;
@@ -933,6 +958,35 @@ const TICKET_ATTACHMENT_PUBLISH_ID = Number(process.env.HELPDESK_TICKET_ATTACHME
 // would for a human moving an existing ticket to Complete in their UI.
 const TICKET_COMPLETE_STATUS_ID = 5; // "Complete" -- confirmed live against this tenant's real status picklist
 const TICKET_SAFE_INTERIM_STATUS_ID = 28; // "New - Helpdesk" -- same default status this page's other presets already use
+
+// A real, confirmed race on AUTOTASK'S OWN backend (not ours): creating a
+// ticket directly with status=Complete sometimes fails with "The INSERT
+// statement conflicted with the CHECK constraint CK_tblTask_date_completed
+// _has_value_when_task_is_complete" -- Autotask auto-populates completedDate
+// itself a few hundred ms AFTER the insert, and occasionally loses that race
+// against its own constraint check. Safe to retry: a CHECK constraint
+// violation rolls back the whole INSERT (confirmed -- no orphaned/duplicate
+// ticket is left behind), unlike the PATCH-based "fix" tried and reverted
+// earlier today (PATCH/PUT to an EXISTING ticket are both rejected outright
+// by Autotask right now, a separate, not-retriable issue -- see this
+// session's own notes). Only retries THIS one specific, known, transient
+// error -- anything else (a real validation problem, a different Autotask
+// error) throws immediately, same as before.
+const TICKET_COMPLETE_RACE_CONSTRAINT_RE = /CK_tblTask_date_completed_has_value_when_task_is_complete/;
+async function createTicketWithCompleteRaceRetry(client, ticketFields, attempt = 1) {
+  const MAX_ATTEMPTS = 3;
+  try {
+    return await client.tickets.create(ticketFields);
+  } catch (err) {
+    const message = err.message || '';
+    if (TICKET_COMPLETE_RACE_CONSTRAINT_RE.test(message) && attempt < MAX_ATTEMPTS) {
+      console.error(`Helpdesk Mailbox: ticket create hit Autotask's own completedDate race (attempt ${attempt}/${MAX_ATTEMPTS}) -- retrying shortly.`);
+      await new Promise((resolve) => setTimeout(resolve, 750 * attempt));
+      return createTicketWithCompleteRaceRetry(client, ticketFields, attempt + 1);
+    }
+    throw err;
+  }
+}
 // Autotask requires assignedResourceRoleID alongside assignedResourceID
 // (see the comment where it's used below) -- a FIXED role, by request,
 // Dec 2026 ("Everyone should have the Helpdesk Role ... probably best
@@ -1063,7 +1117,11 @@ router.get('/assignable-resources', async (req, res) => {
 // cached -- a one-off lookup per ticket action, same reasoning as
 // getResourceName() above not being worth bulk-fetching for.
 async function getCompanyName(client, companyId) {
-  if (!companyId) return null;
+  // Not `if (!companyId)` -- the same company-id-0-is-falsy bug fixed
+  // elsewhere today (company id 0 is real: "Ambient IT" itself, confirmed
+  // live, Dec 2026), caught this time via internalCompanyName always
+  // coming back null for it, showing "Company #0" instead of the name.
+  if (companyId === null || companyId === undefined) return null;
   const res = await client.companies.get(companyId).catch(() => null);
   return res?.data?.companyName || null;
 }
@@ -1187,8 +1245,15 @@ router.get('/ticket-config', async (req, res) => {
     // alongside everything else it already fetches up front. null if this
     // user's session email doesn't match any real Resource.
     const myResourceId = await resolveResourceIdByEmail(client, actorFrom(req).email);
+    const [fallbackCompanyName, internalCompanyName] = await Promise.all([
+      TICKET_FALLBACK_COMPANY_ID !== null ? getCompanyName(client, TICKET_FALLBACK_COMPANY_ID) : Promise.resolve(null),
+      TICKET_INTERNAL_COMPANY_ID !== null ? getCompanyName(client, TICKET_INTERNAL_COMPANY_ID) : Promise.resolve(null),
+    ]);
     res.json({
       fallbackCompanyId: TICKET_FALLBACK_COMPANY_ID,
+      fallbackCompanyName,
+      internalCompanyId: TICKET_INTERNAL_COMPANY_ID,
+      internalCompanyName,
       queueId: TICKET_QUEUE_ID,
       sourceId: TICKET_SOURCE_ID,
       presets: TICKET_PRESETS,
@@ -1461,7 +1526,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     // attachment uploads 400ing against a literal "/Tickets/undefined/
     // Attachments" URL). ticketNumber specifically only exists on the
     // real record, so a follow-up get() is required, not optional.
-    const created = await client.tickets.create(ticketFields);
+    const created = await createTicketWithCompleteRaceRetry(client, ticketFields);
     const ticketId = created.data?.itemId;
     if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
     const ticketRes = await client.tickets.get(ticketId);
@@ -1835,6 +1900,9 @@ router.get('/activity-log', (req, res) => {
       fromAddress: r.from_address,
       action: 'move',
       detail: `Moved to "${r.destination_label}"`,
+      internetMessageId: r.internet_message_id || null,
+      restoreDestinationKey: r.destination_key,
+      restoreDestinationLabel: r.destination_label,
     }));
     const categoryFlagChanges = db.listRecentCategoryFlagChanges(limit).map((r) => ({
       at: r.at,
@@ -1857,12 +1925,43 @@ router.get('/activity-log', (req, res) => {
       action: r.action,
       ticketNumber: r.ticket_number,
       detail: r.detail,
+      // Restore button offered here too -- a create-ticket/add-to-ticket
+      // row ALWAYS attempts the move to HELPDESK_MOVE_AFTER_TICKET, but
+      // whether it actually succeeded isn't recorded (this log entry is
+      // written before that move is even attempted) -- restoreMessageToInbox
+      // itself reports clearly if the message turns out not to be there.
+      internetMessageId: r.internet_message_id || null,
+      restoreDestinationKey: TICKET_FOLDER_RESTORE_KEY,
+      restoreDestinationLabel: (process.env.HELPDESK_MOVE_AFTER_TICKET || '').trim() || null,
     }));
     const combined = [...moves, ...categoryFlagChanges, ...ticketActions].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, limit);
     res.json({ entries: combined });
   } catch (err) {
     console.error('Helpdesk Mailbox: failed to load activity log:', err.message);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Restore to Inbox from the Activity Log (by request, Dec 2026 -- "a
+// button to fetch the email from the [destination] folder and put it
+// back in the inbox", generalised to any moved-to folder, not just
+// Dashboard to Autotask). Graph's own message id is folder-scoped (see
+// graph-client.js's own comment), so this can't just re-move the id a
+// move_log/ticket_action_log row captured at the time -- it has to
+// resolve the SOURCE folder, re-find the message there by its stable
+// internetMessageId, then move THAT id back to Inbox.
+router.post('/activity-log/restore', async (req, res) => {
+  try {
+    const { internetMessageId, destinationKey } = req.body || {};
+    if (!internetMessageId) return res.status(400).json({ error: 'internetMessageId is required.' });
+    if (!destinationKey) return res.status(400).json({ error: 'destinationKey is required.' });
+    const folderId =
+      destinationKey === TICKET_FOLDER_RESTORE_KEY ? await resolveMoveAfterTicketFolderId() : await resolveDestinationFolderId(destinationKey);
+    await restoreMessageToInbox(internetMessageId, folderId);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to restore message to Inbox:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to restore message to Inbox.' });
   }
 });
 

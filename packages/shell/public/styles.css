@@ -9174,6 +9174,14 @@ tbody tr[draggable="true"] {
 .hdm-move-btn--grey {
   background: #9ca3af;
 }
+/* A distinct line below today's emails, and another below the last 7
+   days' (by request, Dec 2026) -- same blue as the table's own header
+   row (.shaded-row), by request, rather than a plain border. */
+.hdm-date-divider td {
+  padding: 0;
+  height: 3px;
+  background: var(--section-header-bg) !important;
+}
 .hdm-move-btn--blue {
   background: #60a5fa;
 }

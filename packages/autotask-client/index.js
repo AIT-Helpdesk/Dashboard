@@ -167,7 +167,19 @@ function installErrorSanitizer(axiosInstance) {
 // rare 429-retry storm (fewer available slots for other work briefly),
 // never longer than that and never the other way around (the gate is
 // never bypassed, only ever conservative).
-const AUTOTASK_GLOBAL_CONCURRENCY_LIMIT = 3;
+// Lowered from 3 to 2, Dec 2026 -- a real, under-our-control lever while
+// investigating Create Ticket's own CHECK-constraint race (completedDate
+// populated by a SEPARATE Autotask-side async step, a few hundred ms
+// after insert, sometimes losing its own internal race against the
+// constraint check on this tenant). Today Things' cache warmer alone
+// already fires real, sustained Autotask traffic every 8 minutes, all
+// day (see the comment above) -- previously confirmed to have caused a
+// genuine "API Threshold exceeded" storm. Whether sustained background
+// load on this account is part of why that race is lost more often
+// lately is NOT confirmed, but it's a real, checkable, ours-to-control
+// variable, worth trying before concluding there's nothing left to try
+// on our side.
+const AUTOTASK_GLOBAL_CONCURRENCY_LIMIT = 2;
 function installConcurrencyGate(axiosInstance, limit) {
   if (!axiosInstance || axiosInstance.__concurrencyGateInstalled) return;
   axiosInstance.__concurrencyGateInstalled = true;
