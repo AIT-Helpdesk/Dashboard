@@ -238,7 +238,7 @@ const FLAG_NEXT = { notFlagged: 'flagged', flagged: 'complete', complete: 'notFl
 // plain default-styled button using its real label, nothing breaks.
 const MOVE_BUTTON_STYLE = {
   actioned: { text: 'DONE', className: 'hdm-move-btn--green' },
-  'no-action': { text: 'NO Act', className: 'hdm-move-btn--orange' },
+  'no-action': { text: 'NO Act', className: 'hdm-move-btn--grey' },
   'checked-ok': { text: 'OK', className: 'hdm-move-btn--blue' },
   invoices: { text: 'Invoice', className: 'hdm-move-btn--yellow' },
 };
