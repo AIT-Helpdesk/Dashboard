@@ -20,6 +20,7 @@
 const express = require('express');
 const axios = require('axios');
 const { getToken, fetchAllPages, getSubscriptionDetail } = require('@dashboard/ingram-client');
+const { getClient, listAll } = require('@dashboard/autotask-client');
 
 // Literal "Microsoft" in the subscription name -- same reading of "Microsoft
 // subscription" the published Ingram x Rewst Matchup artifact's own subtitle
@@ -160,17 +161,81 @@ function matchRewstCustomer(ingramName, rewstCustomers) {
   return { bucket: 'none', qualityLabel: 'NO MATCH', rewstClientName: null, organisationId: null, candidates: null };
 }
 
+// Autotask Client (by request, Dec 2026) -- a THIRD, independent match
+// alongside the existing Rewst one, with its own, simpler (deliberately
+// non-fuzzy) priority: the "Name:Ingram Micro" UDF on Companies first
+// (an authoritative, manually-confirmed mapping -- confirmed live it
+// really does hold the real Ingram client name text, e.g. company
+// "Sleepy's" carries UDF value "Sleepys"), then a plain exact normalised-
+// name match as a fallback for any company that was never given that
+// UDF value, then "no match" -- never the wider fuzzy substring cascade
+// matchRewstCustomer() above uses, by explicit request ("where the UDF
+// is empty show exact match names ... no UDF data and no exact match
+// ... put the No Match red pill").
+async function fetchAutotaskCompanies() {
+  const client = await getClient();
+  return listAll(client.companies, [{ op: 'gte', field: 'id', value: 0 }]);
+}
+
+// One pass over every Autotask company builds BOTH lookup maps the
+// per-Ingram-client matching below needs -- normalised UDF value ->
+// real company name (the authoritative map), and normalised company
+// name -> itself (the exact-match fallback). A UDF value or a company
+// name that collides with an earlier one is kept as the FIRST one seen
+// and flagged, never silently overwritten -- this is real client-
+// identity data, a silent duplicate pick would be worse than noisy.
+function buildAutotaskNameMaps(companies) {
+  const byUdf = new Map();
+  const byExactName = new Map();
+  for (const c of companies) {
+    const name = c.companyName;
+    if (!name) continue;
+    const nameNorm = normalizeName(name);
+    if (nameNorm) {
+      if (byExactName.has(nameNorm) && byExactName.get(nameNorm) !== name) {
+        console.error(`Match IDs: two Autotask companies normalise to the same name ("${byExactName.get(nameNorm)}" and "${name}") -- keeping the first seen.`);
+      } else {
+        byExactName.set(nameNorm, name);
+      }
+    }
+    const udfValue = (c.userDefinedFields || []).find((u) => u.name === 'Name:Ingram Micro')?.value;
+    if (udfValue) {
+      const udfNorm = normalizeName(udfValue);
+      if (udfNorm) {
+        if (byUdf.has(udfNorm) && byUdf.get(udfNorm) !== name) {
+          console.error(`Match IDs: two Autotask companies share the same Name:Ingram Micro UDF value ("${udfValue}") -- "${byUdf.get(udfNorm)}" and "${name}" -- keeping the first seen.`);
+        } else {
+          byUdf.set(udfNorm, name);
+        }
+      }
+    }
+  }
+  return { byUdf, byExactName };
+}
+
+function matchAutotaskCompany(ingramName, { byUdf, byExactName }) {
+  const norm = normalizeName(ingramName);
+  if (!norm) return { autotaskClientName: null, autotaskMatchSource: 'none' };
+  const udfMatch = byUdf.get(norm);
+  if (udfMatch) return { autotaskClientName: udfMatch, autotaskMatchSource: 'udf' };
+  const exactMatch = byExactName.get(norm);
+  if (exactMatch) return { autotaskClientName: exactMatch, autotaskMatchSource: 'exact-name' };
+  return { autotaskClientName: null, autotaskMatchSource: 'none' };
+}
+
 async function buildReport() {
   const token = await getToken();
 
-  const [activeSubs, pendingSubs, customers, rewstCustomers] = await Promise.all([
+  const [activeSubs, pendingSubs, customers, rewstCustomers, autotaskCompanies] = await Promise.all([
     fetchAllPages('/subscriptions', token, { status: 'active' }),
     fetchAllPages('/subscriptions', token, { status: 'pending' }),
     fetchAllPages('/customers', token),
     fetchRewstCustomers(),
+    fetchAutotaskCompanies(),
   ]);
   const subscriptions = [...activeSubs, ...pendingSubs];
   const customerNameById = new Map(customers.map((c) => [c.id, c.name]));
+  const autotaskNameMaps = buildAutotaskNameMaps(autotaskCompanies);
 
   const msSubsByCustomer = new Map();
   for (const s of subscriptions) {
@@ -194,6 +259,7 @@ async function buildReport() {
     .map((customerId, i) => {
       const clientName = customerNameById.get(customerId) || `Customer #${customerId}`;
       const match = matchRewstCustomer(clientName, rewstCustomers);
+      const autotaskMatch = matchAutotaskCompany(clientName, autotaskNameMaps);
       return {
         ingramCustomerId: customerId,
         ingramClientName: clientName,
@@ -204,6 +270,8 @@ async function buildReport() {
         matchBucket: match.bucket,
         matchQualityLabel: match.qualityLabel,
         matchCandidates: match.candidates,
+        autotaskClientName: autotaskMatch.autotaskClientName,
+        autotaskMatchSource: autotaskMatch.autotaskMatchSource,
       };
     })
     .sort((a, b) => a.ingramClientName.localeCompare(b.ingramClientName));

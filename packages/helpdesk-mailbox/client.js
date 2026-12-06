@@ -101,7 +101,7 @@ function hdmSortArrowHtml(column) {
 // classification matched" and "nobody's triaged this yet" are two
 // different questions, so New shouldn't narrow what counts as Other.
 const HDM_TABS = [
-  { key: 'all', label: 'All', colorClass: 'hdm-tab--white' },
+  { key: 'all', label: 'All', colorClass: 'hdm-tab--pink' },
   { key: 'new', label: 'New', colorClass: 'hdm-tab--green', workflow: true },
   { key: 'fromClient', label: 'From Client', colorClass: 'hdm-tab--blue-light' },
   { key: 'hasTicket', label: 'Has a Ticket', colorClass: 'hdm-tab--blue-dark' },
@@ -110,7 +110,7 @@ const HDM_TABS = [
   { key: 'toDelete', label: 'To Delete', colorClass: 'hdm-tab--grey' },
   { key: 'allocated', label: 'Allocated', colorClass: 'hdm-tab--yellow', workflow: true },
   { key: 'fromInternal', label: 'From Internal', colorClass: 'hdm-tab--purple' },
-  { key: 'other', label: 'Other' },
+  { key: 'other', label: 'Other', colorClass: 'hdm-tab--pink' },
 ];
 function messageMatchesTab(m, tabKey) {
   switch (tabKey) {

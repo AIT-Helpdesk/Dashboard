@@ -9621,11 +9621,16 @@ tbody tr[draggable="true"] {
 }
 /* "All" (by request, Dec 2026) -- white, dark text for contrast, same
    shape as every other coloured tab. */
-.rmmf-tab.hdm-tab--white,
-.rmmf-tab.hdm-tab--white:hover {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #1a1a1a;
+/* "All" and "Other" (by request, Dec 2026 -- needed a colour of their
+   own distinct enough to still stand out once other tabs grey out when
+   empty) -- pink, the one hue family nothing else on this strip uses
+   (nearest neighbours, red and purple, are both well separated from it
+   on the wheel). */
+.rmmf-tab.hdm-tab--pink,
+.rmmf-tab.hdm-tab--pink:hover {
+  background: #db2777;
+  border-color: #db2777;
+  color: #fff;
 }
 .pgr-form-body {
   padding: 0.75rem 1rem 1rem;

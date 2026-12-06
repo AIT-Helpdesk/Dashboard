@@ -137,7 +137,13 @@ export function mount(container) {
     const term = lastFilter.trim().toLowerCase();
     const filtered = rows.filter((r) => {
       if (lastBucketFilter !== 'all' && r.matchBucket !== lastBucketFilter) return false;
-      if (term && !r.ingramClientName.toLowerCase().includes(term) && !(r.rewstClientName || '').toLowerCase().includes(term)) return false;
+      if (
+        term &&
+        !r.ingramClientName.toLowerCase().includes(term) &&
+        !(r.rewstClientName || '').toLowerCase().includes(term) &&
+        !(r.autotaskClientName || '').toLowerCase().includes(term)
+      )
+        return false;
       return true;
     });
 
@@ -153,6 +159,7 @@ export function mount(container) {
       <table>
         <thead>
           <tr class="shaded-row">
+            <th>Autotask Client Name</th>
             <th>Ingram Client Name</th>
             <th>Ingram Customer ID</th>
             <th>Subs</th>
@@ -172,6 +179,7 @@ export function mount(container) {
   function rowHtml(r) {
     return `
       <tr>
+        <td>${autotaskClientCellHtml(r)}</td>
         <td>${escapeHtml(r.ingramClientName)}</td>
         <td class="ticket-number">${escapeHtml(r.ingramCustomerId)}</td>
         <td class="ticket-number">${r.subscriptionCount}</td>
@@ -181,6 +189,18 @@ export function mount(container) {
         <td>${matchBadgeHtml(r)}</td>
         <td class="inline-subtext">${escapeHtml(matchDetailText(r))}</td>
       </tr>`;
+  }
+
+  // Autotask Client column (by request, Dec 2026) -- UDF match and exact-
+  // name match both just show the real company name plainly (the whole
+  // point of the UDF is that it's an authoritative, already-confirmed
+  // mapping, not something that needs its own quality badge the way the
+  // Rewst column's fuzzy cascade does); only a genuine no-match gets the
+  // same red "No Match" pill the Rewst column's own .mid-badge--none
+  // already uses, by request ("put the No Match red pill").
+  function autotaskClientCellHtml(r) {
+    if (r.autotaskClientName) return escapeHtml(r.autotaskClientName);
+    return `<span class="mid-badge mid-badge--none">No Match</span>`;
   }
 
   function matchBadgeHtml(r) {
