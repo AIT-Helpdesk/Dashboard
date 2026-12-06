@@ -918,6 +918,21 @@ const TICKET_FALLBACK_COMPANY_ID = Number(process.env.HELPDESK_TICKET_FALLBACK_C
 const TICKET_QUEUE_ID = Number(process.env.HELPDESK_TICKET_QUEUE_ID) || null;
 const TICKET_SOURCE_ID = Number(process.env.HELPDESK_TICKET_SOURCE_ID) || null;
 const TICKET_ATTACHMENT_PUBLISH_ID = Number(process.env.HELPDESK_TICKET_ATTACHMENT_PUBLISH_ID) || null;
+// Autotask's own database rejects CREATING a ticket already in this
+// status outright -- confirmed live, Dec 2026 (picking the "Close"
+// preset, HELPDESK_TICKET_PRESET_CLOSE=...;status=5;..., failed with a
+// real Autotask SQL Server error: "The INSERT statement conflicted with
+// the CHECK constraint CK_tblTask_date_completed_has_value_when_task_is
+// _complete"). Autotask's own completedDate field is read-only via the
+// API (confirmed via describe_entity), so we can never satisfy that
+// constraint by sending a value ourselves on create -- the standard
+// workaround (and the only one the API actually allows) is to create
+// the ticket in a normal, non-complete status first, then immediately
+// PATCH it to the real requested status; Autotask's own backend
+// populates completedDate itself during that UPDATE, the same way it
+// would for a human moving an existing ticket to Complete in their UI.
+const TICKET_COMPLETE_STATUS_ID = 5; // "Complete" -- confirmed live against this tenant's real status picklist
+const TICKET_SAFE_INTERIM_STATUS_ID = 28; // "New - Helpdesk" -- same default status this page's other presets already use
 // Autotask requires assignedResourceRoleID alongside assignedResourceID
 // (see the comment where it's used below) -- a FIXED role, by request,
 // Dec 2026 ("Everyone should have the Helpdesk Role ... probably best
@@ -1385,6 +1400,11 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     const queueId = body.queue !== undefined && body.queue !== null && body.queue !== '' ? Number(body.queue) : TICKET_QUEUE_ID;
     const sourceId = body.source !== undefined && body.source !== null && body.source !== '' ? Number(body.source) : TICKET_SOURCE_ID;
 
+    // See TICKET_COMPLETE_STATUS_ID's own comment above -- a brand-new
+    // ticket can never be CREATED already Complete, so that specific
+    // status is swapped for a safe interim one here and corrected via a
+    // follow-up PATCH once the ticket exists (below).
+    const requestedCompleteOnCreate = status === TICKET_COMPLETE_STATUS_ID;
     const ticketFields = {
       companyID: companyId,
       title,
@@ -1394,7 +1414,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       // never left blank.
       'Process/Instructions': note || title,
       priority,
-      status,
+      status: requestedCompleteOnCreate ? TICKET_SAFE_INTERIM_STATUS_ID : status,
     };
     if (includeAdditionalNoteInResolution && additionalNote) ticketFields.resolution = truncateForAutotask(additionalNote, 32000);
     if (body.contactId) ticketFields.contactID = Number(body.contactId);
@@ -1419,6 +1439,13 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     const created = await client.tickets.create(ticketFields);
     const ticketId = created.data?.itemId;
     if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
+    if (requestedCompleteOnCreate) {
+      // Correcting status now that the ticket genuinely exists -- this is
+      // an UPDATE, not an INSERT, so Autotask's own backend can populate
+      // completedDate itself and the earlier CHECK constraint doesn't
+      // apply the same way.
+      await client.tickets.patch(ticketId, { id: ticketId, status: TICKET_COMPLETE_STATUS_ID });
+    }
     const ticketRes = await client.tickets.get(ticketId);
     const ticketNumber = ticketRes.data?.ticketNumber || null;
 
