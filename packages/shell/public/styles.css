@@ -9281,7 +9281,6 @@ tbody tr[draggable="true"] {
   white-space: pre-wrap;
   font-family: inherit;
   font-size: inherit;
-  max-width: 32rem;
 }
 /* "Matches on" column's own stacked lines (by request -- "separate rows
    for each entry, bold the label") -- see ruleMatchSummaryHtml(). */
@@ -9522,40 +9521,44 @@ tbody tr[draggable="true"] {
    class makes every one of these more specific than
    .rmmf-tab/.rmmf-tab--active/their :hover forms (0,2,0 vs. their
    0,1,0/0,2,0), so it wins regardless of position. */
+/* Toned down a shade (by request, Dec 2026 -- "tone down the tab
+   background colours just a bit ... shade lower %") -- each one step
+   darker on the same Tailwind hue these were already drawn from (e.g.
+   green-600 -> green-700), not a one-off tweak per colour. */
 .rmmf-tab.hdm-tab--green,
 .rmmf-tab.hdm-tab--green:hover {
-  background: #16a34a;
-  border-color: #16a34a;
+  background: #15803d;
+  border-color: #15803d;
   color: #fff;
 }
 .rmmf-tab.hdm-tab--red,
 .rmmf-tab.hdm-tab--red:hover {
-  background: #dc2626;
-  border-color: #dc2626;
+  background: #b91c1c;
+  border-color: #b91c1c;
   color: #fff;
 }
 .rmmf-tab.hdm-tab--yellow,
 .rmmf-tab.hdm-tab--yellow:hover {
-  background: #fde047;
-  border-color: #fde047;
+  background: #facc15;
+  border-color: #facc15;
   color: #1a1a1a;
 }
 .rmmf-tab.hdm-tab--blue-light,
 .rmmf-tab.hdm-tab--blue-light:hover {
-  background: #60a5fa;
-  border-color: #60a5fa;
+  background: #3b82f6;
+  border-color: #3b82f6;
   color: #fff;
 }
 .rmmf-tab.hdm-tab--blue-dark,
 .rmmf-tab.hdm-tab--blue-dark:hover {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
+  background: #1e40af;
+  border-color: #1e40af;
   color: #fff;
 }
 .rmmf-tab.hdm-tab--purple,
 .rmmf-tab.hdm-tab--purple:hover {
-  background: #9333ea;
-  border-color: #9333ea;
+  background: #7e22ce;
+  border-color: #7e22ce;
   color: #fff;
 }
 /* "To Delete" (by request, Dec 2026) -- a muted grey, reading as "this
@@ -9563,8 +9566,8 @@ tbody tr[draggable="true"] {
    distinct from every other tab colour already in use. */
 .rmmf-tab.hdm-tab--grey,
 .rmmf-tab.hdm-tab--grey:hover {
-  background: #57534e;
-  border-color: #57534e;
+  background: #44403c;
+  border-color: #44403c;
   color: #fff;
 }
 /* Monitoring's own colour (by request, Dec 2026 -- "distinct from all
@@ -9573,9 +9576,17 @@ tbody tr[draggable="true"] {
    as "status/monitoring" rather than "alert" the way red does. */
 .rmmf-tab.hdm-tab--teal,
 .rmmf-tab.hdm-tab--teal:hover {
-  background: #0d9488;
-  border-color: #0d9488;
+  background: #0f766e;
+  border-color: #0f766e;
   color: #fff;
+}
+/* "All" (by request, Dec 2026) -- white, dark text for contrast, same
+   shape as every other coloured tab. */
+.rmmf-tab.hdm-tab--white,
+.rmmf-tab.hdm-tab--white:hover {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #1a1a1a;
 }
 .pgr-form-body {
   padding: 0.75rem 1rem 1rem;
@@ -11839,6 +11850,20 @@ tr.accrued-time-yellow-row th {
   border-color: var(--border);
   border-bottom: 2px solid var(--bg); /* sits over the strip's own bottom rule, fusing into the content below */
   color: var(--fg);
+}
+/* Empty tabs fade to neutral (by request, Dec 2026 -- replacing an
+   earlier "orange marker line under specific tabs" idea, which never
+   lined up cleanly against this strip's own active/inactive border
+   tricks, with this simpler, self-maintaining one: "grey out tabs with
+   count of (0)") -- overrides whatever colour that tab would normally
+   have. Equal specificity to every .hdm-tab--<colour> rule above (two
+   classes each), so source order alone decides the tie -- this is
+   placed after all of them so it always wins. */
+.rmmf-tab.hdm-tab--empty,
+.rmmf-tab.hdm-tab--empty:hover {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--muted);
 }
 /* A sub-tab with no real report behind it for the currently-selected
    concept (Data Matching's own Unmatched/Exact Match, by request --

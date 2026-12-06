@@ -99,7 +99,7 @@ function hdmSortArrowHtml(column) {
 // classification matched" and "nobody's triaged this yet" are two
 // different questions, so New shouldn't narrow what counts as Other.
 const HDM_TABS = [
-  { key: 'all', label: 'All' },
+  { key: 'all', label: 'All', colorClass: 'hdm-tab--white' },
   { key: 'new', label: 'New', colorClass: 'hdm-tab--green', workflow: true },
   { key: 'fromClient', label: 'From Client', colorClass: 'hdm-tab--blue-light' },
   { key: 'hasTicket', label: 'Has a Ticket', colorClass: 'hdm-tab--blue-dark' },
@@ -662,7 +662,13 @@ export function mount(container) {
       const count = messages.filter((m) => messageMatchesTab(m, t.key)).length;
       const activeClass = t.key === activeTab ? ' rmmf-tab--active' : '';
       const colorClass = t.colorClass ? ` ${t.colorClass}` : '';
-      return `<button type="button" class="rmmf-tab${activeClass}${colorClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
+      // Greyed out when empty (by request, Dec 2026 -- replacing an
+      // earlier "flag specific tabs with a marker line" idea, which
+      // never lined up cleanly against this strip's own active/inactive
+      // border tricks, with this simpler, self-maintaining one: nothing
+      // to look at here right now, regardless of which tab it is).
+      const emptyClass = count === 0 ? ' hdm-tab--empty' : '';
+      return `<button type="button" class="rmmf-tab${activeClass}${colorClass}${emptyClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
     }).join('');
     tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1935,26 +1941,22 @@ export function mount(container) {
           <thead>
             <tr class="shaded-row">
               <th class="hdm-sortable" data-sort-key="at">When${sortArrow('at')}</th>
-              <th class="hdm-sortable" data-sort-key="who">Who${sortArrow('who')}</th>
-              <th class="hdm-sortable" data-sort-key="action">Action${sortArrow('action')}</th>
-              <th class="hdm-sortable" data-sort-key="subject">Subject${sortArrow('subject')}</th>
-              <th class="hdm-sortable" data-sort-key="from">From${sortArrow('from')}</th>
+              <th class="hdm-sortable hdm-nowrap" data-sort-key="who">Who / Action${sortArrow('who')}</th>
+              <th class="hdm-sortable" data-sort-key="from">From / Subject${sortArrow('from')}</th>
               <th class="hdm-sortable" data-sort-key="detail">Detail${sortArrow('detail')}</th>
             </tr>
           </thead>
           <tbody>
             ${
               entries.length === 0
-                ? `<tr><td colspan="6" class="status">No activity matches "${escapeHtml(filterText)}".</td></tr>`
+                ? `<tr><td colspan="4" class="status">No activity matches "${escapeHtml(filterText)}".</td></tr>`
                 : entries
                     .map(
                       (e) => `
               <tr>
                 <td class="hdm-nowrap">${escapeHtml(formatReceived(e.at))}</td>
-                <td>${escapeHtml(e.userName || e.userEmail || '—')}</td>
-                <td>${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</td>
-                <td>${escapeHtml(e.subject || '—')}</td>
-                <td>${escapeHtml(e.fromAddress || '—')}</td>
+                <td class="hdm-nowrap"><strong>${escapeHtml(e.userName || e.userEmail || '—')}</strong><div>${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</div></td>
+                <td><strong>${escapeHtml(e.fromAddress || '—')}</strong><div>${escapeHtml(e.subject || '—')}</div></td>
                 <td><pre class="hdm-activity-detail">${escapeHtml(e.detail || '')}</pre></td>
               </tr>`
                     )
