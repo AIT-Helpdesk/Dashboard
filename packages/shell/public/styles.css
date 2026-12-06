@@ -10,6 +10,7 @@
   --row-alt-bg: #fafafb;
   --row-warn-bg: #fef2f3;
   --row-changed-bg: #f2faf3;
+  --surface-alt: #eef2f7;
 }
 
 /* System-preference dark mode -- guarded so an explicit light choice (the
@@ -26,6 +27,7 @@
     --row-alt-bg: #191c21;
     --row-warn-bg: #21191d;
     --row-changed-bg: #161c18;
+    --surface-alt: #262b32;
   }
 }
 
@@ -43,6 +45,7 @@
   --row-alt-bg: #191c21;
   --row-warn-bg: #21191d;
   --row-changed-bg: #161c18;
+  --surface-alt: #262b32;
 }
 
 :root[data-theme="light"] { color-scheme: light; }
@@ -8611,7 +8614,13 @@ tbody tr[draggable="true"] {
    solid fill replaces the border for colour now -- see categoriesHtml()
    in client.js). background/color here are just the no-colour fallback
    for a category absent from HELPDESK_CATEGORY_COLOURS -- every coloured
-   category overrides both via its own inline style. */
+   category overrides both via its own inline style. Real bug, caught
+   live Dec 2026 ("lots of categories don't work in dark mode"):
+   --surface-alt was never actually defined anywhere, so this always
+   fell back to its own light-only fallback hex regardless of theme,
+   while color: var(--fg) DOES flip light in dark mode -- light text on
+   a light pill, invisible. --surface-alt is now a real themed token
+   (see :root's own 3 colour blocks up top). */
 .hdm-category {
   display: inline-block;
   background: var(--surface-alt, #eef2f7);
@@ -9007,7 +9016,16 @@ tbody tr[draggable="true"] {
   margin-bottom: 0.75rem;
 }
 .hdm-category-option {
-  --hdm-category-colour: var(--muted);
+  /* A fixed grey, NOT var(--muted) -- caught live Dec 2026 alongside the
+     --surface-alt bug above ("lots of categories don't work in dark
+     mode"): --muted deliberately LIGHTENS in dark mode (so muted TEXT
+     still reads light-on-dark elsewhere), but here it's also the SOLID
+     FILL colour for a checked, no-colour category (see input:checked
+     below) -- a light grey fill with the checked state's white text was
+     washed out to near-invisible. This fixed medium grey works as a
+     solid fill (white checked-text) AND as an outline/text colour
+     (unchecked, against a transparent/page background) in both themes. */
+  --hdm-category-colour: #6b7280;
   display: block;
   position: relative;
   cursor: pointer;

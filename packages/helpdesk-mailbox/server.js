@@ -212,41 +212,81 @@ const LEARNED_RULE_EXPENSIVE_CONCURRENCY = 4;
 
 // Evaluates ONE target tab's active rules against every message in one
 // Inbox load. Rule order = priority -- the FIRST rule (by id) whose
-// cheap fields match is "the" candidate for that message; if it also
-// needs an expensive check and that check fails, the message is simply
-// not matched by this tab's rules at all (no falling through to a
-// second candidate rule) -- keeps this at one fetch per message, worst
-// case, and predictable: tighten/reorder rules for more precision.
-// Returns messageId -> {ruleId, outcome, note}.
+// cheap fields match AND (if it has one) whose expensive check passes
+// is "the" match for that message.
+//
+// Real bug, caught live Dec 2026 (a real Resolution rule "isn't being
+// recognised" even though its own fields clearly matched the real
+// email): this used to stop checking a message's rules at the FIRST
+// cheap-field match, full stop -- so two rules sharing the same cheap
+// fields but a different bodyPattern (exactly what a Failure/Resolution
+// pair naturally looks like, e.g. "Monitor Alert Notification" vs.
+// "Monitor Alert AUTO-RESOLUTION Notice") meant only the FIRST one (by
+// id) was EVER tried for a given message; if its own expensive check
+// then failed, the message was simply unmatched -- the second rule,
+// which would have actually matched, was never even attempted. Fixed:
+// an expensive rule's cheap-field match is now only a CANDIDATE, not a
+// final stop -- every cheap-matching rule for a message is collected
+// (stopping only at an inexpensive rule, which is always immediately
+// final), and the expensive ones are tried in rule order until one
+// actually passes.
+// Returns messageId -> {ruleId, outcome, note, probableAction}.
 async function matchLearnedRulesForTab(candidates, targetTab) {
   const rules = db.listActiveRulesFor(targetTab);
   const result = new Map();
   if (rules.length === 0) return result;
 
-  const expensiveCandidates = [];
+  // messageId -> ordered list of candidate (expensive) rules still to
+  // try for that message, built up before any Graph calls are made.
+  const expensiveCandidatesByMessage = new Map();
   for (const m of candidates) {
     for (const rule of rules) {
       if (!ruleCheapFieldsMatch(rule, m.fromName, m.fromAddress, m.subject)) continue;
       if (!ruleIsExpensive(rule)) {
         result.set(m.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction });
-      } else if (expensiveCandidates.length < LEARNED_RULE_EXPENSIVE_CHECK_CAP) {
-        expensiveCandidates.push({ message: m, rule });
-      } else {
-        console.error(`Helpdesk Mailbox: learned-rule expensive-check cap (${LEARNED_RULE_EXPENSIVE_CHECK_CAP}) reached for "${targetTab}" -- some messages were not checked against recipient/body rules this load.`);
+        break; // inexpensive -- always a final match, no need to look further
       }
-      break; // first matching rule wins for this message
+      let list = expensiveCandidatesByMessage.get(m.id);
+      if (!list) {
+        list = [];
+        expensiveCandidatesByMessage.set(m.id, list);
+      }
+      list.push(rule);
+      // Deliberately NOT breaking here -- see this function's own header
+      // comment above.
     }
+  }
+
+  // Capped per MESSAGE (one extra Graph call each), not per candidate
+  // rule -- a message matching 2 expensive rules' cheap fields still
+  // only ever needs the one body/recipient fetch.
+  const expensiveCandidates = [];
+  let messagesOverCap = 0;
+  for (const m of candidates) {
+    const rulesForMessage = expensiveCandidatesByMessage.get(m.id);
+    if (!rulesForMessage) continue;
+    if (expensiveCandidates.length < LEARNED_RULE_EXPENSIVE_CHECK_CAP) {
+      expensiveCandidates.push({ message: m, rules: rulesForMessage });
+    } else {
+      messagesOverCap += 1;
+    }
+  }
+  if (messagesOverCap > 0) {
+    console.error(`Helpdesk Mailbox: learned-rule expensive-check cap (${LEARNED_RULE_EXPENSIVE_CHECK_CAP}) reached for "${targetTab}" -- ${messagesOverCap} message(s) were not checked against recipient/body rules this load.`);
   }
 
   let i = 0;
   async function worker() {
     while (i < expensiveCandidates.length) {
-      const { message, rule } = expensiveCandidates[i++];
+      const { message, rules: candidateRules } = expensiveCandidates[i++];
       try {
         const { body, toRecipients, ccRecipients } = await getMessageBody(message.id);
         const recipients = [...toRecipients, ...ccRecipients];
-        if (ruleExpensiveFieldsMatch(rule, recipients, body)) {
-          result.set(message.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction });
+        for (const rule of candidateRules) {
+          if (ruleExpensiveFieldsMatch(rule, recipients, body)) {
+            result.set(message.id, { ruleId: rule.id, outcome: rule.outcome, note: rule.note, probableAction: rule.probableAction });
+            break; // first FULLY matching rule wins, in rule order
+          }
         }
       } catch (err) {
         console.error(`Helpdesk Mailbox: failed to fetch body for learned-rule check on message ${message.id}:`, err.message);
