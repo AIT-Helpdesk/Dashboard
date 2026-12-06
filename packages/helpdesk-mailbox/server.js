@@ -1950,7 +1950,7 @@ router.get('/activity-log', (req, res) => {
 // move_log/ticket_action_log row captured at the time -- it has to
 // resolve the SOURCE folder, re-find the message there by its stable
 // internetMessageId, then move THAT id back to Inbox.
-router.post('/activity-log/restore', async (req, res) => {
+router.post('/activity-log/restore', express.json(), async (req, res) => {
   try {
     const { internetMessageId, destinationKey } = req.body || {};
     if (!internetMessageId) return res.status(400).json({ error: 'internetMessageId is required.' });
