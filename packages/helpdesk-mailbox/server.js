@@ -1383,16 +1383,22 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
   const priority = Number(body.priority);
   const status = Number(body.status);
   if (!priority || !status) return res.status(400).json({ error: 'Priority and status are required.' });
-  // Note (by request, Dec 2026): the email itself -- ALWAYS becomes its
-  // own real ticket note (below), with no Description/Resolution tie-in.
-  // Additional Note (by request, Dec 2026) is a SEPARATE, optional,
+  // Note: the email itself ALWAYS becomes its own real ticket note
+  // (below) AND the ticket's own Description (by request, Dec 2026 --
+  // "always add the ticket body as it's own note but also put it in the
+  // description"; previously Description was left blank unless an
+  // Additional Note was also typed, which could leave a new ticket's
+  // Description empty). Additional Note is a SEPARATE, optional,
   // technician-typed note, added as its own ticket note right after the
-  // email note -- THIS is the one the two checkboxes apply to.
+  // email note -- when its own "Also add to top of Description"
+  // checkbox is ticked, it's prepended ABOVE the email body here, same
+  // "new content on top, existing content stays below" convention Add
+  // to Existing Ticket's own Description-prepend already uses.
   const note = truncateForAutotask(String(body.note || ''));
   const additionalNote = truncateForAutotask(String(body.additionalNote || ''));
   const includeAdditionalNoteInDescription = body.includeAdditionalNoteInDescription === true;
   const includeAdditionalNoteInResolution = body.includeAdditionalNoteInResolution === true;
-  const description = includeAdditionalNoteInDescription && additionalNote ? additionalNote : '';
+  const description = truncateForAutotask(includeAdditionalNoteInDescription && additionalNote ? `${additionalNote}\n\n${note}` : note, 8000);
 
   try {
     const client = await getClient();
