@@ -2485,21 +2485,76 @@ export function mount(container) {
       return;
     }
 
+    // Snapshot of the preset-affected fields as they stood right when
+    // this modal opened (by request, Dec 2026) -- applyPreset/
+    // applyAppendPreset below revert to this FIRST, before layering the
+    // clicked preset's own fields on top, so switching presets never
+    // leaves behind a field the PREVIOUS preset set but this one
+    // doesn't mention.
+    const initialState = {
+      priority: state.priority,
+      status: state.status,
+      queue: state.queue,
+      category: state.category,
+      dueDate: state.dueDate,
+      appendStatus: state.appendStatus,
+      appendPriority: state.appendPriority,
+      appendDueDate: state.appendDueDate,
+    };
+
+    // A preset field value of exactly 0 means "leave as is -- don't
+    // touch this field" (by request, Dec 2026), e.g. an Add to Existing
+    // Ticket preset that should only bump priority without forcing
+    // status back to some default. No real Autotask priority/status/
+    // queue/ticketCategory id is ever 0, so this can never collide with
+    // a genuine value.
+    function presetFieldOrNoChange(raw) {
+      if (!raw) return null;
+      const n = Number(raw);
+      return n === 0 ? null : n;
+    }
+
+    // Alphabetical by label, for the Priority dropdown in both Create
+    // Ticket and Add to Existing Ticket (by request, Dec 2026) -- a
+    // sorted COPY, so the Standard preset's own "first priority"
+    // fallback default above keeps using Autotask's own tenant order.
+    function sortedPriorityOptions() {
+      return [...fieldOptions.priorities].sort((a, b) => a.label.localeCompare(b.label));
+    }
+
     function applyPreset(preset) {
+      // Revert to the form's opened-with values FIRST (see initialState
+      // above), then layer this preset's own fields on top.
+      state.priority = initialState.priority;
+      state.status = initialState.status;
+      state.queue = initialState.queue;
+      state.category = initialState.category;
+      state.dueDate = initialState.dueDate;
       const f = preset.fields;
-      if (f.priority) state.priority = Number(f.priority);
-      if (f.status) state.status = Number(f.status);
-      if (f.queue) state.queue = Number(f.queue);
-      if (f.category) state.category = Number(f.category);
+      const priority = presetFieldOrNoChange(f.priority);
+      if (priority !== null) state.priority = priority;
+      const status = presetFieldOrNoChange(f.status);
+      if (status !== null) state.status = status;
+      const queue = presetFieldOrNoChange(f.queue);
+      if (queue !== null) state.queue = queue;
+      const category = presetFieldOrNoChange(f.category);
+      if (category !== null) state.category = category;
       if (f.dueDate === 'today') state.dueDate = new Date().toISOString().slice(0, 10);
       state.presetUsed = preset.name;
       renderForm();
     }
 
     function applyAppendPreset(preset) {
+      // Revert to the form's opened-with values FIRST (see initialState
+      // above), then layer this preset's own fields on top.
+      state.appendStatus = initialState.appendStatus;
+      state.appendPriority = initialState.appendPriority;
+      state.appendDueDate = initialState.appendDueDate;
       const f = preset.fields;
-      if (f.status) state.appendStatus = Number(f.status);
-      if (f.priority) state.appendPriority = Number(f.priority);
+      const status = presetFieldOrNoChange(f.status);
+      if (status !== null) state.appendStatus = status;
+      const priority = presetFieldOrNoChange(f.priority);
+      if (priority !== null) state.appendPriority = priority;
       if (f.dueDate === 'today') state.appendDueDate = new Date().toISOString().slice(0, 10);
       state.appendPresetUsed = preset.name;
       renderForm();
@@ -2581,7 +2636,7 @@ export function mount(container) {
           <label>Priority <span class="hdm-ticket-optional-hint">(currently: ${escapeHtml(state.currentStatus?.priority || 'unknown')})</span>
             <select class="hdm-ticket-append-priority-select">
               <option value=""${state.appendPriority ? '' : ' selected'}>(no change)</option>
-              ${fieldOptions.priorities.map((o) => `<option value="${o.value}"${o.value === state.appendPriority ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              ${sortedPriorityOptions().map((o) => `<option value="${o.value}"${o.value === state.appendPriority ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
             </select>
           </label>
           <label>Due Date <span class="hdm-ticket-optional-hint">(currently: ${escapeHtml(formatDueDateOnly(state.currentStatus?.dueDateTime))})</span>
@@ -2732,7 +2787,7 @@ export function mount(container) {
           <div class="hdm-ticket-field-grid">
             <label>Priority
               <select class="hdm-ticket-priority-select">
-                ${fieldOptions.priorities.map((o) => `<option value="${o.value}"${o.value === state.priority ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+                ${sortedPriorityOptions().map((o) => `<option value="${o.value}"${o.value === state.priority ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
               </select>
             </label>
             <label>Status
