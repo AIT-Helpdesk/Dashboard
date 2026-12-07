@@ -693,6 +693,13 @@ export function mount(container) {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tabKey;
         renderResults(lastMessages, lastMailbox);
+        // Also pull fresh Who/Categories/Flag/Ticket for the tab just
+        // switched to, rather than waiting for the next scheduled quick-
+        // refresh tick (by request, Dec 2026 -- "or on a tab that a user
+        // moves to"). Fire-and-forget: renderResults above already shows
+        // the (possibly slightly stale) cached data immediately: this
+        // re-renders again once the fresh pull lands.
+        quickRefreshFields();
       });
     });
     tabsEl.querySelector('#hdm-show-all-tabs').addEventListener('change', (e) => {
@@ -3163,6 +3170,54 @@ export function mount(container) {
     loadMessages();
   }
 
+  // Light field-only refresh (by request, Dec 2026, HELPDESK_MAILBOX_
+  // AUTO_REFRESH_SECS_LOCALFIELDS in .env -- "so users see each other's
+  // changes" to Who/Categories/Flag/Ticket between technicians sharing
+  // this same Inbox, on a much faster cadence than the full reload below
+  // since it skips re-paging the whole Inbox, the From Client/From
+  // Internal Autotask lookups, and the Learned Rules re-evaluation).
+  // Scoped to the currently active tab's own rows (messageMatchesTab is
+  // the same predicate renderResults' own tab filtering uses) -- "the
+  // rows already on screen", not the whole mailbox.
+  async function quickRefreshFields() {
+    if (!lastMessages || !lastMessages.length) return;
+    const onScreen = lastMessages.filter((m) => messageMatchesTab(m, activeTab));
+    if (!onScreen.length) return;
+    try {
+      const res = await fetch('/api/helpdesk-mailbox/messages/refresh-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: onScreen.map((m) => ({ id: m.id, internetMessageId: m.internetMessageId })) }),
+      });
+      const data = await res.json();
+      const fields = data.fields || {};
+      let changed = false;
+      onScreen.forEach((m) => {
+        const f = fields[m.id];
+        if (!f) return;
+        if ('categories' in f) {
+          m.categories = f.categories;
+          changed = true;
+        }
+        if ('flagStatus' in f) {
+          m.flagStatus = f.flagStatus;
+          changed = true;
+        }
+        if ('who' in f) {
+          m.who = f.who;
+          changed = true;
+        }
+        if ('ticket' in f) {
+          m.ticket = f.ticket;
+          changed = true;
+        }
+      });
+      if (changed) renderResults(lastMessages, lastMailbox);
+    } catch (err) {
+      console.error('Helpdesk Mailbox: quick refresh failed:', err);
+    }
+  }
+
   // Auto-refresh (by request, Dec 2026, HELPDESK_MAILBOX_AUTO_REFRESH_MINS
   // in .env) -- self-cleaning the same way What's On's own clock tick is
   // (checks container.isConnected and clears itself), since this
@@ -3170,14 +3225,25 @@ export function mount(container) {
   ensureMailboxConfig()
     .then((cfg) => {
       const minutes = Number(cfg?.autoRefreshMinutes) || 0;
-      if (minutes <= 0) return;
-      const autoRefreshInterval = setInterval(() => {
-        if (!container.isConnected) {
-          clearInterval(autoRefreshInterval);
-          return;
-        }
-        loadMessages();
-      }, minutes * 60 * 1000);
+      if (minutes > 0) {
+        const autoRefreshInterval = setInterval(() => {
+          if (!container.isConnected) {
+            clearInterval(autoRefreshInterval);
+            return;
+          }
+          loadMessages();
+        }, minutes * 60 * 1000);
+      }
+      const quickSeconds = Number(cfg?.quickRefreshSeconds) || 0;
+      if (quickSeconds > 0) {
+        const quickRefreshInterval = setInterval(() => {
+          if (!container.isConnected) {
+            clearInterval(quickRefreshInterval);
+            return;
+          }
+          quickRefreshFields();
+        }, quickSeconds * 1000);
+      }
     })
     .catch((err) => console.error('Helpdesk Mailbox: failed to load mailbox config:', err));
 }

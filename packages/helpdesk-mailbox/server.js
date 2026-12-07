@@ -21,6 +21,7 @@ const {
 const {
   helpdeskMailboxConfigured,
   listInboxMessages,
+  getMessagesCategoriesAndFlagBatch,
   moveMessageToFolder,
   moveMessageToTicketFolder,
   setMessageCategories,
@@ -577,8 +578,60 @@ router.get('/destinations', (req, res) => {
 // and this needs to be available the moment the page first loads, not
 // only once a ticket modal is opened.
 const MAILBOX_AUTO_REFRESH_MINUTES = Number(process.env.HELPDESK_MAILBOX_AUTO_REFRESH_MINS) || 0;
+// The much faster, lighter-weight "quick refresh" interval, in seconds
+// (by request, Dec 2026 -- "so users see each other's changes" to
+// Who/Categories/Flag/Ticket between two technicians sharing this same
+// Inbox, without waiting for or paying the cost of the full reload
+// above). 0/unset disables it.
+const MAILBOX_QUICK_REFRESH_SECONDS = Number(process.env.HELPDESK_MAILBOX_AUTO_REFRESH_SECS_LOCALFIELDS) || 0;
 router.get('/mailbox-config', (req, res) => {
-  res.json({ autoRefreshMinutes: MAILBOX_AUTO_REFRESH_MINUTES });
+  res.json({ autoRefreshMinutes: MAILBOX_AUTO_REFRESH_MINUTES, quickRefreshSeconds: MAILBOX_QUICK_REFRESH_SECONDS });
+});
+
+// The light half of the refresh above: Who/Categories/Flag/Ticket only,
+// for the exact rows already on screen -- NOT a re-run of the full
+// /messages route (no re-paging the whole Inbox, no From Client/From
+// Internal Autotask lookups, no Learned Rules re-evaluation). Who and
+// Ticket are both local SQLite (message_who/message_ticket), so those
+// are cheap regardless; Categories/Flag are live Outlook state, pulled
+// via one Graph batch call for however many rows are on screen (see
+// graph-client.js's own comment on getMessagesCategoriesAndFlagBatch).
+router.post('/messages/refresh-fields', express.json(), async (req, res) => {
+  try {
+    const rows = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const graphIds = rows.map((r) => r?.id).filter(Boolean);
+    const internetMessageIds = rows.map((r) => r?.internetMessageId).filter(Boolean);
+    const liveFields = await getMessagesCategoriesAndFlagBatch(graphIds).catch((err) => {
+      console.error('Helpdesk Mailbox: quick refresh failed to pull live categories/flag:', err.response?.data || err.message);
+      return {};
+    });
+    const whoMap = db.getWhoMap(internetMessageIds);
+    const ticketMap = db.getTicketMap(internetMessageIds);
+    const fields = {};
+    for (const row of rows) {
+      if (!row?.id) continue;
+      const entry = {};
+      const live = liveFields[row.id];
+      if (live) {
+        entry.categories = live.categories;
+        entry.flagStatus = live.flagStatus;
+      }
+      if (row.internetMessageId) {
+        entry.who = whoMap[row.internetMessageId] || null;
+        // Mirrors /messages' own storedTicket handling -- undefined (no
+        // override on file) means "leave this row's existing, subject-
+        // derived value alone", so the key is omitted entirely rather
+        // than sent as null/undefined.
+        const storedTicket = ticketMap[row.internetMessageId];
+        if (storedTicket !== undefined) entry.ticket = storedTicket;
+      }
+      fields[row.id] = entry;
+    }
+    res.json({ fields });
+  } catch (err) {
+    console.error('Helpdesk Mailbox: failed to quick-refresh fields:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to refresh fields.' });
+  }
 });
 
 // Category data. PRIMARY source (Dec 2026): the mailbox's own real

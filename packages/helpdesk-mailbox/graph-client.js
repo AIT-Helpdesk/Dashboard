@@ -408,9 +408,50 @@ async function restoreMessageToInbox(internetMessageId, sourceFolderId) {
   );
 }
 
+// Live categories+flag for a known set of already-loaded messages, by
+// their (folder-scoped) Graph id -- the light half of HELPDESK_MAILBOX_
+// AUTO_REFRESH_SECS_LOCALFIELDS' own "quick refresh" (by request, Dec
+// 2026: "so users see each other's changes" without the full, heavy
+// Inbox reload re-running). Graph's JSON batching endpoint bundles up to
+// 20 sub-requests per HTTP call -- one round trip per 20 rows on screen,
+// rather than one per row. A sub-request that errors (most likely 404,
+// because the message moved out of the Inbox since this row was loaded
+// -- Graph's own id is folder-scoped, see listInboxMessages' own comment
+// above) is simply left out of the result; the caller keeps that row's
+// existing value rather than treating it as cleared.
+const GRAPH_BATCH_SIZE = 20;
+async function getMessagesCategoriesAndFlagBatch(messageIds) {
+  const result = {};
+  if (!messageIds.length) return result;
+  const token = await getToken();
+  for (let i = 0; i < messageIds.length; i += GRAPH_BATCH_SIZE) {
+    const chunk = messageIds.slice(i, i + GRAPH_BATCH_SIZE);
+    const requests = chunk.map((id, idx) => ({
+      id: String(idx),
+      method: 'GET',
+      url: `/users/${encodeURIComponent(MAILBOX)}/messages/${encodeURIComponent(id)}?$select=categories,flag`,
+    }));
+    const res = await axios.post(
+      'https://graph.microsoft.com/v1.0/$batch',
+      { requests },
+      { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }
+    );
+    for (const r of res.data.responses || []) {
+      if (r.status < 200 || r.status >= 300 || !r.body) continue;
+      const messageId = chunk[Number(r.id)];
+      result[messageId] = {
+        categories: r.body.categories || [],
+        flagStatus: r.body.flag?.flagStatus || 'notFlagged',
+      };
+    }
+  }
+  return result;
+}
+
 module.exports = {
   helpdeskMailboxConfigured,
   listInboxMessages,
+  getMessagesCategoriesAndFlagBatch,
   moveMessageToFolder,
   setMessageCategories,
   setMessageFlag,
