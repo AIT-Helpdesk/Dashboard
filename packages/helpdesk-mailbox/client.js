@@ -3203,28 +3203,43 @@ export function mount(container) {
       });
       const data = await res.json();
       const fields = data.fields || {};
-      let changed = false;
+      // Updates each changed field's own cell/control in place (same
+      // "no full re-render for a one-field change" convention the Flag
+      // cell and saveWho() already use elsewhere) -- by request, Dec
+      // 2026: a full renderResults() re-render here was wiping out the
+      // bulk row-select checkboxes mid-click, since every row -- ticked
+      // boxes included -- gets rebuilt from scratch on every tick.
       onScreen.forEach((m) => {
         const f = fields[m.id];
         if (!f) return;
         if ('categories' in f) {
           m.categories = f.categories;
-          changed = true;
+          const cell = document.querySelector(`.hdm-categories-cell[data-id="${CSS.escape(m.id)}"]`);
+          if (cell) cell.innerHTML = categoriesHtml(f.categories);
         }
         if ('flagStatus' in f) {
           m.flagStatus = f.flagStatus;
-          changed = true;
+          const cell = document.querySelector(`.hdm-flag-cell[data-id="${CSS.escape(m.id)}"]`);
+          if (cell) cell.innerHTML = flagHtml(f.flagStatus);
         }
         if ('who' in f) {
           m.who = f.who;
-          changed = true;
+          const button = document.querySelector(`.hdm-who-btn[data-id="${CSS.escape(m.id)}"]`);
+          if (button) {
+            button.innerHTML = whoButtonContentHtml(f.who);
+            button.classList.toggle('hdm-who-btn--unset', !f.who);
+          }
         }
         if ('ticket' in f) {
           m.ticket = f.ticket;
-          changed = true;
+          const ticketInput = document.querySelector(`.hdm-ticket-input[data-id="${CSS.escape(m.id)}"]`);
+          if (ticketInput) {
+            ticketInput.value = f.ticket || '';
+            const openBtn = ticketInput.closest('tr')?.querySelector('.hdm-open-ticket-btn');
+            if (openBtn) openBtn.hidden = !isValidTicketNumber(f.ticket);
+          }
         }
       });
-      if (changed) renderResults(lastMessages, lastMailbox);
     } catch (err) {
       console.error('Helpdesk Mailbox: quick refresh failed:', err);
     }
