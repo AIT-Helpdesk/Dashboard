@@ -11919,11 +11919,35 @@ tr.accrued-time-yellow-row th {
 }
 .rmmf-tab--active,
 .rmmf-tab--active:hover {
-  top: 0;
   background: var(--bg);
   border-color: var(--border);
-  border-bottom: 2px solid var(--bg); /* sits over the strip's own bottom rule, fusing into the content below */
+  /* No more `top: 0` here, by request ("dont lift the active tab up")
+     -- stays at the same `top: 1px` every other tab sits at. */
   color: var(--fg);
+}
+/* A detached green bar under the current tab (by request, Dec 2026 --
+   same #16a34a as .refresh-button--emphasis's own background), with a
+   small gap above it rather than sitting flush against the tab. A real
+   ::after bar instead of a border-bottom, for two reasons: (1) a
+   border adds real height to the box, and with this row's own
+   `align-items: flex-end` that made the active tab read as "lifted"
+   even with no `top` difference; this adds no layout height at all.
+   (2) a coloured .hdm-tab--* pill rule (e.g. .rmmf-tab.hdm-tab--blue-
+   dark) is a 2-class selector -- higher specificity than this single-
+   class one -- and its own `border-color` shorthand quietly sets
+   border-BOTTOM-color too, which silently beat a border-bottom green
+   here; a separate ::after layer never competes with that property at
+   all. */
+.rmmf-tab--active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* 2px gap, then a 4px bar (double the original 2px) below it. */
+  bottom: -6px;
+  height: 4px;
+  border-radius: 2px;
+  background: #16a34a;
 }
 /* "Show all tabs" checkbox, sitting at the end of the Helpdesk Mailbox
    tab strip (by request, Dec 2026 -- replaces the earlier grey-out-when-
