@@ -177,6 +177,14 @@ async function ensureTicketConfig() {
   }
   return ticketConfigCache;
 }
+let mailboxConfigCache = null;
+async function ensureMailboxConfig() {
+  if (!mailboxConfigCache) {
+    const res = await fetch('/api/helpdesk-mailbox/mailbox-config');
+    mailboxConfigCache = await res.json();
+  }
+  return mailboxConfigCache;
+}
 // "Allocate to Me" / assigned-resource dropdown (by request, Dec 2026) --
 // same module-scope, fetch-once-per-session caching as the config/field-
 // options above.
@@ -3154,6 +3162,24 @@ export function mount(container) {
   } else {
     loadMessages();
   }
+
+  // Auto-refresh (by request, Dec 2026, HELPDESK_MAILBOX_AUTO_REFRESH_MINS
+  // in .env) -- self-cleaning the same way What's On's own clock tick is
+  // (checks container.isConnected and clears itself), since this
+  // dashboard's page lifecycle has no explicit unmount hook.
+  ensureMailboxConfig()
+    .then((cfg) => {
+      const minutes = Number(cfg?.autoRefreshMinutes) || 0;
+      if (minutes <= 0) return;
+      const autoRefreshInterval = setInterval(() => {
+        if (!container.isConnected) {
+          clearInterval(autoRefreshInterval);
+          return;
+        }
+        loadMessages();
+      }, minutes * 60 * 1000);
+    })
+    .catch((err) => console.error('Helpdesk Mailbox: failed to load mailbox config:', err));
 }
 
 // Explicit fixed Australia/Brisbane timezone (not the browser's local

@@ -571,6 +571,16 @@ router.get('/destinations', (req, res) => {
   res.json({ destinations: ALLOWED_DESTINATIONS.map(({ key, label }) => ({ key, label })) });
 });
 
+// Auto-refresh interval, in minutes (by request, Dec 2026) -- 0/unset
+// disables it. A plain sync route, not folded into /ticket-config,
+// since that one resolves company names against the live Autotask API
+// and this needs to be available the moment the page first loads, not
+// only once a ticket modal is opened.
+const MAILBOX_AUTO_REFRESH_MINUTES = Number(process.env.HELPDESK_MAILBOX_AUTO_REFRESH_MINS) || 0;
+router.get('/mailbox-config', (req, res) => {
+  res.json({ autoRefreshMinutes: MAILBOX_AUTO_REFRESH_MINUTES });
+});
+
 // Category data. PRIMARY source (Dec 2026): the mailbox's own real
 // master category list (graph-client.js's getMasterCategories(), needs
 // MailboxSettings.Read -- not yet granted as of this writing, see that
