@@ -38,6 +38,16 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_move_log_at ON move_log (at)');
 // tracking use needs to follow one message across more than one move.
 const hasInternetMessageId = db.prepare("SELECT 1 FROM pragma_table_info('move_log') WHERE name = 'internet_message_id'").get();
 if (!hasInternetMessageId) db.exec('ALTER TABLE move_log ADD COLUMN internet_message_id TEXT');
+// A snapshot of the email's own categories AT THE TIME of this move (by
+// request, Dec 2026 -- "is it possible to show the Categories here"),
+// same reasoning as subject/from_address above: a snapshot captured at
+// log time, not a live lookup (the message may no longer even be in a
+// folder we can cheaply search by the time the Activity Log is viewed).
+// JSON-encoded array, same convention as Graph's own categories field.
+// Blank on rows logged before this column existed -- nothing to show
+// for those, not an error.
+const hasMoveCategories = db.prepare("SELECT 1 FROM pragma_table_info('move_log') WHERE name = 'categories'").get();
+if (!hasMoveCategories) db.exec('ALTER TABLE move_log ADD COLUMN categories TEXT');
 
 // "Who" is handling an email -- a dashboard-side organisational note, by
 // request (Dec 2026, "Add a column for Who"), NOT written back to the
@@ -258,10 +268,10 @@ function setFromInternalBatch(entries) {
   }
 }
 
-function recordMove({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, destinationKey, destinationLabel }) {
+function recordMove({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, destinationKey, destinationLabel, categories }) {
   db.prepare(
-    `INSERT INTO move_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, destination_key, destination_label)
-     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $destinationKey, $destinationLabel)`
+    `INSERT INTO move_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, destination_key, destination_label, categories)
+     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $destinationKey, $destinationLabel, $categories)`
   ).run({
     $at: new Date().toISOString(),
     $userEmail: userEmail,
@@ -272,6 +282,7 @@ function recordMove({ userEmail, userName, messageId, internetMessageId, subject
     $fromAddress: fromAddress || null,
     $destinationKey: destinationKey,
     $destinationLabel: destinationLabel,
+    $categories: categories ? JSON.stringify(categories) : null,
   });
 }
 
@@ -305,11 +316,18 @@ db.exec(`
   );
 `);
 db.exec('CREATE INDEX IF NOT EXISTS idx_category_flag_log_at ON category_flag_log (at)');
+// Same categories-at-log-time snapshot as move_log's own (see its
+// comment) -- for an action==='categories' row this just duplicates
+// after_value (the categories already ARE the thing that changed), for
+// an action==='flag' row it's the only place the categories at that
+// moment are captured at all.
+const hasCategoryFlagLogCategories = db.prepare("SELECT 1 FROM pragma_table_info('category_flag_log') WHERE name = 'categories'").get();
+if (!hasCategoryFlagLogCategories) db.exec('ALTER TABLE category_flag_log ADD COLUMN categories TEXT');
 
-function recordCategoryFlagChange({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, action, before, after }) {
+function recordCategoryFlagChange({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, action, before, after, categories }) {
   db.prepare(
-    `INSERT INTO category_flag_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, action, before_value, after_value)
-     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $action, $before, $after)`
+    `INSERT INTO category_flag_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, action, before_value, after_value, categories)
+     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $action, $before, $after, $categories)`
   ).run({
     $at: new Date().toISOString(),
     $userEmail: userEmail,
@@ -321,6 +339,12 @@ function recordCategoryFlagChange({ userEmail, userName, messageId, internetMess
     $action: action,
     $before: before ?? null,
     $after: after,
+    // For action==='categories' itself, `after` already IS the new
+    // categories string (comma-joined) -- reuse it directly rather than
+    // ask every call site to pass the same thing twice. For
+    // action==='flag', the caller passes the message's own categories
+    // separately (nothing else here captures them).
+    $categories: categories ? JSON.stringify(categories) : action === 'categories' ? JSON.stringify(after ? after.split(', ').filter(Boolean) : []) : null,
   });
 }
 
@@ -351,11 +375,15 @@ db.exec(`
   );
 `);
 db.exec('CREATE INDEX IF NOT EXISTS idx_ticket_action_log_at ON ticket_action_log (at)');
+// Same categories-at-log-time snapshot as move_log's own (see its
+// comment).
+const hasTicketActionLogCategories = db.prepare("SELECT 1 FROM pragma_table_info('ticket_action_log') WHERE name = 'categories'").get();
+if (!hasTicketActionLogCategories) db.exec('ALTER TABLE ticket_action_log ADD COLUMN categories TEXT');
 
-function recordTicketAction({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, action, ticketNumber, detail }) {
+function recordTicketAction({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, action, ticketNumber, detail, categories }) {
   db.prepare(
-    `INSERT INTO ticket_action_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, action, ticket_number, detail)
-     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $action, $ticketNumber, $detail)`
+    `INSERT INTO ticket_action_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, action, ticket_number, detail, categories)
+     VALUES ($at, $userEmail, $userName, $messageId, $internetMessageId, $subject, $fromAddress, $action, $ticketNumber, $detail, $categories)`
   ).run({
     $at: new Date().toISOString(),
     $userEmail: userEmail,
@@ -367,6 +395,7 @@ function recordTicketAction({ userEmail, userName, messageId, internetMessageId,
     $action: action,
     $ticketNumber: ticketNumber || null,
     $detail: detail,
+    $categories: categories ? JSON.stringify(categories) : null,
   });
 }
 

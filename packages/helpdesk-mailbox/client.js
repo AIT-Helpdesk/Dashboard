@@ -13,6 +13,10 @@ let lastMailbox = null;
 // other four), so it needs no server field of its own. Module-scope, same
 // "survives navigate away and back" convention as lastMessages above.
 let activeTab = 'new'; // default tab on open, by request
+// "Show all tabs" checkbox state (by request, Dec 2026 -- replacing the
+// earlier "hide empty tabs" default) -- module-scope, same survives-
+// navigate-away convention as activeTab above.
+let showAllTabsChecked = false;
 
 // Sort/filter (by request, Dec 2026) -- module-scope, same "survives
 // navigate away and back" convention as activeTab above. Sort is a
@@ -661,23 +665,31 @@ export function mount(container) {
 
   function renderTabs(messages) {
     tabsEl.hidden = false;
-    tabsEl.innerHTML = HDM_TABS.map((t) => {
+    const tabsHtml = HDM_TABS.map((t) => {
       const count = messages.filter((m) => messageMatchesTab(m, t.key)).length;
-      const activeClass = t.key === activeTab ? ' rmmf-tab--active' : '';
+      const isActive = t.key === activeTab;
+      // Hidden when empty, EXCEPT "All" (the one always-meaningful anchor
+      // tab), whichever tab is currently active -- never hide the tab the
+      // technician is actually looking at out from under them just because
+      // its own count dropped to 0 on a refresh -- or when the "Show all
+      // tabs" checkbox is ticked. Shown tabs always render in their full
+      // colour now (by request, Dec 2026 -- removed the earlier grey-out-
+      // when-empty treatment).
+      if (count === 0 && t.key !== 'all' && !isActive && !showAllTabsChecked) return '';
+      const activeClass = isActive ? ' rmmf-tab--active' : '';
       const colorClass = t.colorClass ? ` ${t.colorClass}` : '';
-      // Greyed out when empty (by request, Dec 2026 -- replacing an
-      // earlier "flag specific tabs with a marker line" idea, which
-      // never lined up cleanly against this strip's own active/inactive
-      // border tricks, with this simpler, self-maintaining one: nothing
-      // to look at here right now, regardless of which tab it is).
-      const emptyClass = count === 0 ? ' hdm-tab--empty' : '';
-      return `<button type="button" class="rmmf-tab${activeClass}${colorClass}${emptyClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
+      return `<button type="button" class="rmmf-tab${activeClass}${colorClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
     }).join('');
+    tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>`;
     tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tabKey;
         renderResults(lastMessages, lastMailbox);
       });
+    });
+    tabsEl.querySelector('#hdm-show-all-tabs').addEventListener('change', (e) => {
+      showAllTabsChecked = e.target.checked;
+      renderTabs(messages);
     });
   }
 
@@ -1254,6 +1266,7 @@ export function mount(container) {
               subject: m.subject || null,
               fromAddress: m.fromAddress || null,
               internetMessageId: m.internetMessageId || null,
+              categories: m.categories || [],
             }),
           });
           const data = await res.json();
@@ -1389,6 +1402,7 @@ export function mount(container) {
             subject: m?.subject || null,
             fromAddress: m?.fromAddress || null,
             internetMessageId: m?.internetMessageId || null,
+            categories: m?.categories || [],
           }),
         });
         const data = await res.json();
@@ -1992,6 +2006,11 @@ export function mount(container) {
 
     let allEntries = [];
     let filterText = '';
+    // Per-column filters (by request, Dec 2026 -- "add filters for each
+    // column. Keep the find at the top as well") -- alongside, not
+    // instead of, the combined Find box above: an entry has to match
+    // BOTH the broad text (if any) AND every column filter that's set.
+    let columnFilters = { at: '', who: '', from: '', detail: '', categories: '' };
     let sort = { column: 'at', direction: 'desc' };
     const SORT_GETTERS = {
       at: (e) => e.at,
@@ -2000,6 +2019,17 @@ export function mount(container) {
       subject: (e) => e.subject || '',
       from: (e) => e.fromAddress || '',
       detail: (e) => e.detail || '',
+      categories: (e) => (e.categories || []).join(', '),
+    };
+    // What each column filter box actually searches -- "Who/Action" and
+    // "From/Subject" are two concepts packed into one column visually,
+    // so their filter searches both.
+    const COLUMN_FILTER_VALUES = {
+      at: (e) => formatReceived(e.at),
+      who: (e) => [e.userName, e.userEmail, ACTIVITY_ACTION_LABELS[e.action] || e.action, e.ticketNumber].filter(Boolean).join(' '),
+      from: (e) => [e.fromAddress, e.subject].filter(Boolean).join(' '),
+      detail: (e) => e.detail || '',
+      categories: (e) => (e.categories || []).join(', '),
     };
     function sortArrow(column) {
       if (sort.column !== column) return '';
@@ -2010,10 +2040,16 @@ export function mount(container) {
       const needle = filterText.trim().toLowerCase();
       if (needle) {
         list = list.filter((e) =>
-          [e.userName, e.userEmail, ACTIVITY_ACTION_LABELS[e.action] || e.action, e.subject, e.fromAddress, e.detail, e.ticketNumber]
+          [e.userName, e.userEmail, ACTIVITY_ACTION_LABELS[e.action] || e.action, e.subject, e.fromAddress, e.detail, e.ticketNumber, ...(e.categories || [])]
             .filter(Boolean)
             .some((v) => String(v).toLowerCase().includes(needle))
         );
+      }
+      for (const [key, filterValue] of Object.entries(columnFilters)) {
+        const columnNeedle = filterValue.trim().toLowerCase();
+        if (!columnNeedle) continue;
+        const getValue = COLUMN_FILTER_VALUES[key];
+        list = list.filter((e) => getValue(e).toLowerCase().includes(columnNeedle));
       }
       const getter = SORT_GETTERS[sort.column];
       list = [...list].sort((a, b) => {
@@ -2030,7 +2066,7 @@ export function mount(container) {
     async function refresh() {
       body.innerHTML = '<p class="status">Loading...</p>';
       try {
-        const res = await fetch('/api/helpdesk-mailbox/activity-log');
+        const [res] = await Promise.all([fetch('/api/helpdesk-mailbox/activity-log'), ensureCategoryColours().catch(() => {}), ensureActionCategories().catch(() => {})]);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
         allEntries = data.entries || [];
@@ -2048,7 +2084,7 @@ export function mount(container) {
       const entries = applyFilterSort(allEntries);
       body.innerHTML = `
         <div class="hdm-rules-filter-row">
-          <input type="text" class="hdm-rules-filter-input" placeholder="Filter (who, action, subject, from, detail, ticket)..." value="${escapeHtml(filterText)}" />
+          <input type="text" class="hdm-rules-filter-input" placeholder="Find (who, action, subject, from, detail, ticket, categories)..." value="${escapeHtml(filterText)}" />
         </div>
         <table class="hdm-rules-table">
           <thead>
@@ -2057,12 +2093,20 @@ export function mount(container) {
               <th class="hdm-sortable hdm-nowrap" data-sort-key="who">Who / Action${sortArrow('who')}</th>
               <th class="hdm-sortable" data-sort-key="from">From / Subject${sortArrow('from')}</th>
               <th class="hdm-sortable" data-sort-key="detail">Detail${sortArrow('detail')}</th>
+              <th class="hdm-sortable" data-sort-key="categories">Categories${sortArrow('categories')}</th>
+            </tr>
+            <tr class="hdm-filter-row">
+              <th><input type="text" class="hdm-filter-input" data-filter-key="at" placeholder="Filter..." value="${escapeHtml(columnFilters.at)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="who" placeholder="Filter..." value="${escapeHtml(columnFilters.who)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="from" placeholder="Filter..." value="${escapeHtml(columnFilters.from)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="detail" placeholder="Filter..." value="${escapeHtml(columnFilters.detail)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="categories" placeholder="Filter..." value="${escapeHtml(columnFilters.categories)}" /></th>
             </tr>
           </thead>
           <tbody>
             ${
               entries.length === 0
-                ? `<tr><td colspan="4" class="status">No activity matches "${escapeHtml(filterText)}".</td></tr>`
+                ? `<tr><td colspan="5" class="status">No activity matches the current filters.</td></tr>`
                 : entries
                     .map(
                       (e) => `
@@ -2084,6 +2128,7 @@ export function mount(container) {
                 </td>
                 <td><strong>${escapeHtml(e.fromAddress || '—')}</strong><div>${escapeHtml(e.subject || '—')}</div></td>
                 <td><pre class="hdm-activity-detail">${escapeHtml(e.detail || '')}</pre></td>
+                <td>${categoriesHtml(e.categories)}</td>
               </tr>`
                     )
                     .join('')
@@ -2110,6 +2155,20 @@ export function mount(container) {
         const newInput = body.querySelector('.hdm-rules-filter-input');
         newInput.focus();
         newInput.setSelectionRange(selectionStart, selectionStart);
+      });
+      // Per-column filters (by request, Dec 2026) -- same re-focus/
+      // restore-cursor-position dance as the Find box above, same
+      // convention the main Inbox table's own per-column filters use.
+      body.querySelectorAll('.hdm-filter-input').forEach((input) => {
+        input.addEventListener('input', (e) => {
+          const key = input.dataset.filterKey;
+          columnFilters[key] = e.target.value;
+          const selectionStart = e.target.selectionStart;
+          render();
+          const newInput = body.querySelector(`.hdm-filter-input[data-filter-key="${key}"]`);
+          newInput.focus();
+          newInput.setSelectionRange(selectionStart, selectionStart);
+        });
       });
       // Open Ticket (by request, Dec 2026 -- "do we have the ticket
       // number that could be written into here") -- same /ticket-url
@@ -2913,6 +2972,7 @@ export function mount(container) {
               internetMessageId: m.internetMessageId || null,
               subject: m.subject || null,
               fromAddress: m.fromAddress || null,
+              categories: m.categories || [],
             }
           : {
               companyId: state.companyId,
@@ -2934,6 +2994,7 @@ export function mount(container) {
               internetMessageId: m.internetMessageId || null,
               subject: m.subject || null,
               fromAddress: m.fromAddress || null,
+              categories: m.categories || [],
             };
         const res = await fetch(endpoint, {
           method: 'POST',

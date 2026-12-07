@@ -11925,19 +11925,26 @@ tr.accrued-time-yellow-row th {
   border-bottom: 2px solid var(--bg); /* sits over the strip's own bottom rule, fusing into the content below */
   color: var(--fg);
 }
-/* Empty tabs fade to neutral (by request, Dec 2026 -- replacing an
-   earlier "orange marker line under specific tabs" idea, which never
-   lined up cleanly against this strip's own active/inactive border
-   tricks, with this simpler, self-maintaining one: "grey out tabs with
-   count of (0)") -- overrides whatever colour that tab would normally
-   have. Equal specificity to every .hdm-tab--<colour> rule above (two
-   classes each), so source order alone decides the tie -- this is
-   placed after all of them so it always wins. */
-.rmmf-tab.hdm-tab--empty,
-.rmmf-tab.hdm-tab--empty:hover {
-  background: var(--card);
-  border-color: var(--border);
+/* "Show all tabs" checkbox, sitting at the end of the Helpdesk Mailbox
+   tab strip (by request, Dec 2026 -- replaces the earlier grey-out-when-
+   empty treatment; shown tabs always render in full colour now). */
+.hdm-tabs-show-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  /* .rmmf-tabs is `align-items: flex-end` (so the tab buttons sit flush
+     with the strip's bottom edge, browser-tab-style) -- this checkbox
+     isn't a tab, so it opts out of that and centers on the row's own
+     height instead, by request ("align this checkbox in the middle
+     vertically"). */
+  align-self: center;
+  margin-left: 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant: small-caps;
   color: var(--muted);
+  cursor: pointer;
+  user-select: none;
 }
 /* A sub-tab with no real report behind it for the currently-selected
    concept (Data Matching's own Unmatched/Exact Match, by request --

@@ -328,10 +328,21 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
 // choice that technician made.
 const LEARNED_RULE_CATEGORY_CONCURRENCY = 4;
 const LEARNED_RULE_ACTOR = { userEmail: 'learned-rules@system', userName: 'Learned Rule' };
-async function applyActionHelperDefaultCategories(raw, actionHelperMap, whoMap, ticketMap) {
+// Real bug, caught live Dec 2026 ("when a Learned Rule is applied, the
+// ticket Categories aren't being updated" -- the badge/probable-action
+// hint showed fine, Default Categories silently never did): this used
+// to take ONLY the actionHelper map, even though the SAME shared rule
+// form lets Default Categories be set regardless of which classify
+// (Monitoring/Critical/To Delete/Action Helper) is chosen. Now takes
+// all 4 maps and applies whichever matched rule's defaultCategories,
+// same delete > monitoring > critical > actionHelper precedence
+// learnedBadgeHtml()/actionHelperHintHtml() (client.js) already use, so
+// all 3 (badge, hint, categories) always agree on which rule "is" the
+// match for a given message.
+async function applyLearnedRuleDefaultCategories(raw, monitoringMap, criticalMap, deleteMap, actionHelperMap, whoMap, ticketMap) {
   const candidates = [];
   for (const m of raw) {
-    const match = actionHelperMap.get(m.id);
+    const match = deleteMap.get(m.id) || monitoringMap.get(m.id) || criticalMap.get(m.id) || actionHelperMap.get(m.id);
     if (!match || !match.defaultCategories || match.defaultCategories.length === 0) continue;
     if (m.internetMessageId && whoMap[m.internetMessageId]) continue; // Who already set
     if (m.internetMessageId && ticketMap[m.internetMessageId] !== undefined) continue; // Ticket already explicitly set/corrected
@@ -357,6 +368,7 @@ async function applyActionHelperDefaultCategories(raw, actionHelperMap, whoMap, 
           action: 'categories',
           before: '(none)',
           after: categories.join(', '),
+          categories,
         });
       } catch (err) {
         console.error(`Helpdesk Mailbox: learned rule failed to apply default categories to message ${message.id}:`, err.response?.data || err.message);
@@ -406,6 +418,25 @@ function realAttachmentNames(attachments) {
   return realAttachments(attachments)
     .map((a) => a.name)
     .filter(Boolean);
+}
+
+// Tags an email with which kind of ticket action it just went through
+// (by request, Dec 2026 -- "Sent to EXISTING" for Add to Existing
+// Ticket, "Sent to NEW" for Create Ticket). Graph has no add/remove
+// endpoint for categories, only replace-the-whole-array (same
+// constraint applyLearnedRuleDefaultCategories() above already works
+// around), so this appends to whatever categories the client already
+// had loaded rather than overwriting them. Best-effort, never blocks
+// the rest of either route -- a failed category tag is a lot less
+// important than the ticket itself already existing.
+async function tagMessageWithTicketAction(messageId, currentCategories, category) {
+  const categories = Array.isArray(currentCategories) ? currentCategories : [];
+  if (categories.includes(category)) return;
+  try {
+    await setMessageCategories(messageId, [...categories, category]);
+  } catch (err) {
+    console.error(`Helpdesk Mailbox: failed to tag message ${messageId} with category "${category}":`, err.response?.data || err.message);
+  }
 }
 
 router.get('/messages', async (req, res) => {
@@ -469,7 +500,7 @@ router.get('/messages', async (req, res) => {
     // action a Learned Rule can take, see this function's own header
     // comment. Mutates raw[].categories in place for anything it writes,
     // so the response below reflects it immediately.
-    await applyActionHelperDefaultCategories(raw, learnedActionHelperMap, whoMap, ticketMap).catch((err) => {
+    await applyLearnedRuleDefaultCategories(raw, learnedMonitoringMap, learnedCriticalMap, learnedDeleteMap, learnedActionHelperMap, whoMap, ticketMap).catch((err) => {
       console.error('Helpdesk Mailbox: failed to apply learned-rule default categories:', err.message);
     });
     const messages = raw.map((m) => {
@@ -563,7 +594,13 @@ function parseCategoryColoursEnv(raw) {
     const eq = pair.indexOf('=');
     if (eq === -1) return;
     const name = pair.slice(0, eq).trim();
-    const colour = pair.slice(eq + 1).trim();
+    const value = pair.slice(eq + 1).trim();
+    // A bare 6-digit hex code (no "#") gets one added -- same reasoning
+    // and same pattern as parseFieldValueList()'s own preset-colour
+    // handling above (by request, Dec 2026, here too: "leave the # off
+    // ... recognise the 6 digit hex code as hex and add the # yourself").
+    // A CSS colour name like "darkorchid" is already fine as-is.
+    const colour = /^[0-9a-fA-F]{6}$/.test(value) ? `#${value}` : value;
     if (name && colour) map[name] = colour;
   });
   return map;
@@ -654,7 +691,7 @@ router.post('/messages/:id/move', express.json(), async (req, res) => {
   if (!dest) {
     return res.status(400).json({ error: `destinationKey must be one of: ${ALLOWED_DESTINATIONS.map((d) => d.key).join(', ')}.` });
   }
-  const { subject, fromAddress, internetMessageId } = req.body || {};
+  const { subject, fromAddress, internetMessageId, categories } = req.body || {};
   try {
     await moveMessageToFolder(req.params.id, destinationKey);
     const actor = actorFrom(req);
@@ -667,6 +704,7 @@ router.post('/messages/:id/move', express.json(), async (req, res) => {
       fromAddress: fromAddress || null,
       destinationKey: dest.key,
       destinationLabel: dest.label,
+      categories: Array.isArray(categories) ? categories : [],
     });
     res.json({ ok: true });
   } catch (err) {
@@ -715,6 +753,7 @@ router.post('/messages/:id/categories', express.json(), async (req, res) => {
       action: 'categories',
       before: Array.isArray(beforeCategories) ? beforeCategories.join(', ') || '(none)' : null,
       after: categories.join(', ') || '(none)',
+      categories,
     });
     res.json({ ok: true });
   } catch (err) {
@@ -738,7 +777,7 @@ router.post('/messages/:id/flag', express.json(), async (req, res) => {
   if (!FLAG_STATUSES.has(flagStatus)) {
     return res.status(400).json({ error: `Body must be { flagStatus: ${[...FLAG_STATUSES].join('|')} }.` });
   }
-  const { beforeFlagStatus, subject, fromAddress, internetMessageId } = req.body || {};
+  const { beforeFlagStatus, subject, fromAddress, internetMessageId, categories } = req.body || {};
   try {
     await setMessageFlag(req.params.id, flagStatus);
     const actor = actorFrom(req);
@@ -752,6 +791,7 @@ router.post('/messages/:id/flag', express.json(), async (req, res) => {
       action: 'flag',
       before: beforeFlagStatus || null,
       after: flagStatus,
+      categories: Array.isArray(categories) ? categories : [],
     });
     res.json({ ok: true });
   } catch (err) {
@@ -1600,6 +1640,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
         action: 'create-ticket',
         ticketNumber,
         detail: summaryLines.join('\n'),
+        categories: Array.isArray(body.categories) ? body.categories : [],
       });
       await client.ticketNotes.create(ticketId, {
         title: `Ticket Created via Helpdesk Mailbox`,
@@ -1630,6 +1671,8 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       ticketNumber,
       includeAttachments: body.includeAttachments,
     });
+
+    await tagMessageWithTicketAction(messageId, body.categories, 'Sent to NEW');
 
     // Only ever writes a REAL ticket number -- never force a blank into
     // the Ticket column just because something else here came back
@@ -1825,6 +1868,7 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
         action: 'add-to-ticket',
         ticketNumber,
         detail: lines.join('\n'),
+        categories: Array.isArray(body.categories) ? body.categories : [],
       });
       await client.ticketNotes.create(ticketId, {
         title: `Added to Ticket via Helpdesk Mailbox`,
@@ -1852,6 +1896,8 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       ticketNumber,
       includeAttachments: body.includeAttachments,
     });
+
+    await tagMessageWithTicketAction(messageId, body.categories, 'Sent to EXISTING');
 
     const ticketColumnKey = body.internetMessageId || messageId;
     db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
@@ -1935,6 +1981,20 @@ function parseRuleBody(body) {
 // tracked before this; this route's new work is just the merge, plus
 // closing the "categories/flag/ticket-actions aren't tracked at all"
 // gap via the category_flag_log/ticket_action_log tables above.
+// Categories at log time (by request, Dec 2026 -- "is it possible to
+// show the Categories here") -- stored as a JSON-encoded array
+// (categories column, all 3 log tables); blank/malformed on anything
+// logged before that column existed, which just means nothing to show,
+// not an error.
+function parseLoggedCategories(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 router.get('/activity-log', (req, res) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 300, 1000);
@@ -1949,6 +2009,7 @@ router.get('/activity-log', (req, res) => {
       internetMessageId: r.internet_message_id || null,
       restoreDestinationKey: r.destination_key,
       restoreDestinationLabel: r.destination_label,
+      categories: parseLoggedCategories(r.categories),
     }));
     const categoryFlagChanges = db.listRecentCategoryFlagChanges(limit).map((r) => ({
       at: r.at,
@@ -1961,6 +2022,7 @@ router.get('/activity-log', (req, res) => {
         r.action === 'flag'
           ? `Flag: ${r.before_value || '(none)'} → ${r.after_value}`
           : `Categories: ${r.before_value || '(none)'} → ${r.after_value}`,
+      categories: parseLoggedCategories(r.categories),
     }));
     const ticketActions = db.listRecentTicketActions(limit).map((r) => ({
       at: r.at,
@@ -1979,6 +2041,7 @@ router.get('/activity-log', (req, res) => {
       internetMessageId: r.internet_message_id || null,
       restoreDestinationKey: TICKET_FOLDER_RESTORE_KEY,
       restoreDestinationLabel: (process.env.HELPDESK_MOVE_AFTER_TICKET || '').trim() || null,
+      categories: parseLoggedCategories(r.categories),
     }));
     const combined = [...moves, ...categoryFlagChanges, ...ticketActions].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, limit);
     res.json({ entries: combined });
