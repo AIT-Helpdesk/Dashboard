@@ -1048,7 +1048,19 @@ export function mount(container) {
   function actionHelperHintHtml(m) {
     const rule = m.deleteRule || m.monitoringRule || m.criticalRule || m.actionHelperRule;
     if (!rule || !rule.probableAction) return '';
-    return `<div class="hdm-action-helper-hint">${ACTION_HELPER_HAND} ${escapeHtml(rule.probableAction)}</div>`;
+    // By request, Dec 2026: lead with the rule's Note up to and including
+    // its first colon (e.g. "Vendor invoice:" from a Note of "Vendor
+    // invoice: forward to accounts"), then the Probable action text. A
+    // Note with no colon contributes nothing here.
+    const colonIndex = rule.note ? rule.note.indexOf(':') : -1;
+    const notePrefix = colonIndex === -1 ? '' : `${rule.note.slice(0, colonIndex + 1)} `;
+    return `<div class="hdm-action-helper-hint">${ACTION_HELPER_HAND} ${escapeHtmlNl2br(notePrefix)}${escapeHtmlNl2br(rule.probableAction)}</div>`;
+  }
+  // Same as escapeHtml, but preserves line breaks (as <br>) instead of
+  // collapsing them -- used for the Probable Action hint under the
+  // Subject, by request, Dec 2026.
+  function escapeHtmlNl2br(str) {
+    return escapeHtml(str).replace(/\r\n|\r|\n/g, '<br>');
   }
 
   function messageRowHtml(m) {
@@ -1062,7 +1074,7 @@ export function mount(container) {
         <td class="hdm-col-center hdm-flag-cell" data-id="${escapeHtml(m.id)}">${flagHtml(m.flagStatus)}</td>
         <td class="hdm-ticket-cell">
           <input type="text" class="hdm-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
-          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create Ticket">+</button>
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create/Add to Ticket">+</button>
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-center hdm-learned-cell" data-id="${escapeHtml(m.id)}">${learnedBadgeHtml(m)}</td>
