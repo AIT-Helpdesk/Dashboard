@@ -885,7 +885,6 @@ export function mount(container) {
   function filingMessageRowHtml(m) {
     return `
       <tr>
-        <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
         <td>${fromHtml(m)}</td>
         <td>${toHtml(m)}</td>
@@ -895,6 +894,7 @@ export function mount(container) {
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
+        <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-col-center">
           <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' disabled'}>Send to Ticket</button>
         </td>
@@ -913,13 +913,13 @@ export function mount(container) {
             <th class="hdm-col-center"><button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-bulk-send-btn" disabled>Send to Ticket</button></th>
           </tr>
           <tr class="shaded-row">
-            <th class="hdm-col-center"><input type="checkbox" class="hdm-filing-select-all" title="Select all" /></th>
             <th>Received</th>
             <th>From</th>
             <th>To</th>
             <th class="hdm-col-center">Who</th>
             <th>Ticket</th>
             <th>Subject</th>
+            <th class="hdm-col-center"><input type="checkbox" class="hdm-filing-select-all" title="Select all" /></th>
             <th></th>
           </tr>
         </thead>
@@ -1117,15 +1117,16 @@ export function mount(container) {
         row.remove();
         updateSelectionState();
         renderTabs(lastMessages || []);
-        let note = `Filed to ticket ${data.ticketNumber}.`;
-        if (data.attachments?.failed?.length) {
-          note += ` ${data.attachments.failed.length} attachment(s) failed to upload -- check the console.`;
-        }
-        if (!data.moved) note += ' (Could not move the email to the Filed folder -- check the console.)';
-        if (data.ticketUrl) {
-          const openNow = confirm(`${note}\n\nOpen the ticket now?`);
-          if (openNow) window.open(data.ticketUrl, '_blank', 'noopener,width=1200,height=900');
-        } else {
+        // No "Open the ticket now?" prompt (by request, Dec 2026) -- the
+        // row vanishing is confirmation enough on the happy path; only a
+        // real problem (a failed attachment or failed move) still
+        // interrupts with an alert.
+        if (data.attachments?.failed?.length || !data.moved) {
+          let note = `Filed to ticket ${data.ticketNumber}.`;
+          if (data.attachments?.failed?.length) {
+            note += ` ${data.attachments.failed.length} attachment(s) failed to upload -- check the console.`;
+          }
+          if (!data.moved) note += ' (Could not move the email to the Filed folder -- check the console.)';
           alert(note);
         }
         return true;
