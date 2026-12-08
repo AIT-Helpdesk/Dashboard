@@ -18,6 +18,11 @@ const {
   resolveResourceIdByEmail,
   fetchServiceDeskAndProfessionalServicesMembership,
 } = require('@dashboard/autotask-client');
+// Filing tab stopgap (Dec 2026) -- see packages/shell/auth.js's own
+// comment on why. The signed-in user's own delegated Graph token, used
+// in place of AUTO_ATTACH_MAILBOX's app-only credential while Exchange's
+// Application Access Policy for that mailbox isn't being honoured live.
+const { getGraphTokenForSession } = require('@dashboard/shell/auth.js');
 const {
   helpdeskMailboxConfigured,
   listInboxMessages,
@@ -619,9 +624,18 @@ router.get('/filing-messages', async (req, res) => {
       error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
     });
   }
+  // Stopgap (Dec 2026, see packages/shell/auth.js): delegated token for
+  // whoever is signed in, used in place of the app-only credential. Needs
+  // real Exchange permission on AUTO_ATTACH_MAILBOX to actually work --
+  // a signed-in technician with none gets a real 403 from Graph below,
+  // same as if they opened the mailbox in Outlook without access.
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
   try {
     const sinceIso = getOrInitAutoAttachSince();
-    const raw = await listAutoAttachInboxMessages(sinceIso);
+    const raw = await listAutoAttachInboxMessages(sinceIso, delegatedToken);
     const internetMessageIds = raw.map((m) => m.internetMessageId).filter(Boolean);
     // Who/Ticket are the SAME local SQLite tables the main Inbox tab
     // uses (message_who/message_ticket, keyed on internetMessageId, not
@@ -645,7 +659,15 @@ router.get('/filing-messages', async (req, res) => {
     res.json({ mailbox: AUTO_ATTACH_MAILBOX, messages, since: sinceIso });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to list Filing messages:', err.response?.data || err.message);
-    res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to load the Filing mailbox.' });
+    // Delegated-access stopgap (Dec 2026) -- the Graph error CODE matters
+    // more than its message while this is being debugged (ErrorAccessDenied
+    // vs. ErrorInvalidUser vs. Authorization_RequestDenied are different
+    // root causes), so it's surfaced right in the Filing tab's own error
+    // text, not just the server console -- no need to hunt through the
+    // rest of this process's noisy stdout to see it.
+    const graphCode = err.response?.data?.error?.code;
+    const graphMessage = err.response?.data?.error?.message || err.message || 'Failed to load the Filing mailbox.';
+    res.status(502).json({ error: graphCode ? `[${graphCode}] ${graphMessage}` : graphMessage });
   }
 });
 
@@ -669,6 +691,12 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
   if (!TICKET_NUMBER_EXACT_PATTERN.test(ticketNumber)) {
     return res.status(400).json({ error: 'Not a validly formatted ticket number.' });
   }
+  // Stopgap (Dec 2026, see packages/shell/auth.js): delegated token for
+  // whoever is signed in, used in place of the app-only credential.
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
   try {
     const client = await getClient();
     const actor = actorFrom(req);
@@ -676,25 +704,36 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
     if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
     const ticketId = matches[0].id;
 
-    const rawBody = await getAutoAttachMessageBody(messageId);
+    const rawBody = await getAutoAttachMessageBody(messageId, delegatedToken);
     const { latest, trailCount } = splitLatestFromTrail(cleanPlainTextBody(rawBody));
     const noteText = truncateForAutotask(
       `${latest || '(No content)'}\n\n(This email is part of a trail of ${trailCount} message${trailCount === 1 ? '' : 's'}.)`
     );
-    await client.ticketNotes.create(ticketId, {
+    // Autotask's create response is just {itemId: <id>}, same shape
+    // proven for tickets (see createTicketWithCompleteRaceRetry below) --
+    // the note's own itemId is what the attachment upload below needs.
+    const noteResult = await client.ticketNotes.create(ticketId, {
       title: 'Email filed via Helpdesk Inbound - Filing',
       description: noteText,
       noteType: TICKET_NOTE_TYPE_ID,
       publish: TICKET_ATTACHMENT_PUBLISH_ID,
     });
+    const noteId = noteResult.data?.itemId;
 
     // Best-effort, same "never all-or-nothing" reasoning as
     // uploadEmailAttachmentsToTicket() above -- the note itself is
     // already safely on the ticket by this point either way.
+    // Attached to the NOTE, not the ticket (by request, Dec 2026) --
+    // confirmed live against a real test ticket/note that Autotask's
+    // real endpoint for this is POST /TicketNotes/{noteId}/Attachments,
+    // NOT /Tickets/{ticketId}/Notes/{noteId}/Attachments (404) and NOT
+    // the flat /TicketNoteAttachments the SDK's own .d.ts suggests (also
+    // 404) -- no ticketNoteID body field needed, same body shape as the
+    // ticket-level upload otherwise.
     const attachmentResults = { uploaded: 0, failed: [] };
     async function uploadAttachment(attTitle, fullPath, contentType, data) {
       try {
-        await client.ticketAttachments.axios.post(`/Tickets/${ticketId}/Attachments`, {
+        await client.ticketAttachments.axios.post(`/TicketNotes/${noteId}/Attachments`, {
           title: attTitle.slice(0, 255),
           fullPath,
           contentType,
@@ -704,21 +743,21 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
         });
         attachmentResults.uploaded += 1;
       } catch (err) {
-        console.error(`Helpdesk Inbound: Filing -- failed to attach "${fullPath}" to ticket ${ticketId}:`, err.response?.data || err.message);
+        console.error(`Helpdesk Inbound: Filing -- failed to attach "${fullPath}" to note ${noteId} (ticket ${ticketId}):`, err.response?.data || err.message);
         attachmentResults.failed.push({ name: fullPath, error: err.response?.data?.error?.message || err.message });
       }
     }
     try {
-      const rawMime = await getAutoAttachMessageRawMime(messageId);
+      const rawMime = await getAutoAttachMessageRawMime(messageId, delegatedToken);
       await uploadAttachment(`Original Email - ${ticketNumber}`, `${ticketNumber}.eml`, 'message/rfc822', rawMime);
     } catch (err) {
       console.error(`Helpdesk Inbound: Filing -- failed to fetch raw MIME for ticket ${ticketId}:`, err.response?.data || err.message);
       attachmentResults.failed.push({ name: 'Original email (.eml)', error: err.message });
     }
     try {
-      const rawAttachments = realAttachments(await getAutoAttachMessageAttachments(messageId));
+      const rawAttachments = realAttachments(await getAutoAttachMessageAttachments(messageId, delegatedToken));
       for (const a of rawAttachments) {
-        const contentBytes = await getAutoAttachMessageAttachmentContent(messageId, a.id).catch((err) => {
+        const contentBytes = await getAutoAttachMessageAttachmentContent(messageId, a.id, delegatedToken).catch((err) => {
           console.error(`Helpdesk Inbound: Filing -- failed to fetch content for attachment "${a.name}":`, err.message);
           return null;
         });
@@ -748,7 +787,7 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
 
     let moved = true;
     try {
-      await moveAutoAttachMessageToSentFolder(messageId);
+      await moveAutoAttachMessageToSentFolder(messageId, delegatedToken);
     } catch (err) {
       moved = false;
       console.error(`Helpdesk Inbound: Filing -- filed to ticket ${ticketNumber} but failed to move the email to AUTO_ATTACH_MOVE_AFTER_SEND:`, err.message);
@@ -1697,11 +1736,21 @@ function truncateForAutotask(text, maxLen = 8000) {
 // packages/workshop/server.js's own photo-upload route) -- one bad file
 // shouldn't lose the others, and the caller decides what a partial
 // failure means for its own flow.
-async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { title, ticketNumber, includeAttachments }) {
+async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { title, ticketNumber, includeAttachments, noteId }) {
   const attachmentResults = { uploaded: 0, failed: [] };
+  // Attached to the email's own NOTE, not the ticket (by request, Dec
+  // 2026 -- same change already made for Filing's Send to Ticket).
+  // Autotask's real endpoint for this, confirmed live against a real
+  // test ticket/note: POST /TicketNotes/{noteId}/Attachments -- NOT
+  // nested under /Tickets/, and NOT the flat /TicketNoteAttachments the
+  // SDK's own .d.ts suggests (both 404 live). Falls back to the old
+  // ticket-level endpoint only if there's no note to attach to (an
+  // empty email body, so the "Email added via Helpdesk Inbound" /
+  // Filing note was never created) -- never silently drops attachments.
+  const uploadUrl = noteId ? `/TicketNotes/${noteId}/Attachments` : `/Tickets/${ticketId}/Attachments`;
   async function uploadAttachment(attTitle, fullPath, contentType, data) {
     try {
-      await client.ticketAttachments.axios.post(`/Tickets/${ticketId}/Attachments`, {
+      await client.ticketAttachments.axios.post(uploadUrl, {
         title: attTitle.slice(0, 255),
         fullPath,
         contentType,
@@ -1711,7 +1760,7 @@ async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { tit
       });
       attachmentResults.uploaded += 1;
     } catch (err) {
-      console.error(`Helpdesk Inbound: failed to attach "${fullPath}" to ticket ${ticketId}:`, err.response?.data || err.message);
+      console.error(`Helpdesk Inbound: failed to attach "${fullPath}" to ${noteId ? `note ${noteId}` : `ticket ${ticketId}`}:`, err.response?.data || err.message);
       attachmentResults.failed.push({ name: fullPath, error: err.response?.data?.error?.message || err.message });
     }
   }
@@ -1871,15 +1920,21 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
 
     // Always add the email as a real TicketNote first -- independent of
     // Description/Resolution, so it survives either being edited later.
+    // Its itemId is captured (by request, Dec 2026) so the .eml/
+    // attachments below can attach to THIS note instead of the ticket.
+    let emailNoteId = null;
     if (note) {
-      await client.ticketNotes.create(ticketId, {
-        title: `Email added via Helpdesk Inbound`,
-        description: note,
-        noteType: TICKET_NOTE_TYPE_ID,
-        publish: TICKET_ATTACHMENT_PUBLISH_ID,
-      }).catch((err) => {
+      try {
+        const emailNoteResult = await client.ticketNotes.create(ticketId, {
+          title: `Email added via Helpdesk Inbound`,
+          description: note,
+          noteType: TICKET_NOTE_TYPE_ID,
+          publish: TICKET_ATTACHMENT_PUBLISH_ID,
+        });
+        emailNoteId = emailNoteResult.data?.itemId || null;
+      } catch (err) {
         console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to add the note:`, err.response?.data || err.message);
-      });
+      }
     }
 
     // Operator audit note (by request, Dec 2026) -- recording who did
@@ -1956,6 +2011,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       title,
       ticketNumber,
       includeAttachments: body.includeAttachments,
+      noteId: emailNoteId,
     });
 
     await tagMessageWithTicketAction(messageId, body.categories, 'Sent to NEW');
@@ -2048,14 +2104,18 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
     const ticketId = matches[0].id;
 
-    // Always add the email as a real TicketNote first.
+    // Always add the email as a real TicketNote first. Its itemId is
+    // captured (by request, Dec 2026) so the .eml/attachments below can
+    // attach to THIS note instead of the ticket.
+    let emailNoteId = null;
     if (note) {
-      await client.ticketNotes.create(ticketId, {
+      const emailNoteResult = await client.ticketNotes.create(ticketId, {
         title: `Email added via Helpdesk Inbound`,
         description: note,
         noteType: TICKET_NOTE_TYPE_ID,
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
       });
+      emailNoteId = emailNoteResult.data?.itemId || null;
     }
     const patchFields = { id: ticketId };
     let hasPatch = false;
@@ -2181,6 +2241,7 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       title: ticketNumber,
       ticketNumber,
       includeAttachments: body.includeAttachments,
+      noteId: emailNoteId,
     });
 
     await tagMessageWithTicketAction(messageId, body.categories, 'Sent to EXISTING');

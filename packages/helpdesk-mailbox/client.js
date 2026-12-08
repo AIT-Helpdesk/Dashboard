@@ -886,6 +886,7 @@ export function mount(container) {
         <td class="hdm-col-center">${whoButtonHtml(m)}</td>
         <td class="hdm-ticket-cell">
           <input type="text" class="hdm-ticket-input hdm-filing-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
+          <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
         <td class="hdm-col-center">
@@ -989,8 +990,10 @@ export function mount(container) {
     group.querySelectorAll('.hdm-filing-ticket-input').forEach((input) => {
       const row = input.closest('tr');
       const sendBtn = row?.querySelector('.hdm-send-to-ticket-btn');
+      const openBtn = row?.querySelector('.hdm-open-ticket-btn');
       input.addEventListener('input', () => {
         if (sendBtn) sendBtn.disabled = !isValidTicketNumber(input.value);
+        if (openBtn) openBtn.hidden = !isValidTicketNumber(input.value);
       });
       const saveTicket = async () => {
         const m = messages.find((x) => x.id === input.dataset.id);
@@ -1008,15 +1011,40 @@ export function mount(container) {
           m.ticket = data.ticket;
           input.value = data.ticket;
           if (sendBtn) sendBtn.disabled = !isValidTicketNumber(data.ticket);
+          if (openBtn) openBtn.hidden = !isValidTicketNumber(data.ticket);
         } catch (err) {
           alert(`Error saving ticket: ${err.message}`);
           input.value = m.ticket || '';
           if (sendBtn) sendBtn.disabled = !isValidTicketNumber(m.ticket);
+          if (openBtn) openBtn.hidden = !isValidTicketNumber(m.ticket);
         }
       };
       input.addEventListener('blur', saveTicket);
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') input.blur();
+      });
+    });
+
+    // Open Ticket -- identical shape to the main Inbox tab's own
+    // .hdm-open-ticket-btn wiring (resolve the real Autotask URL, open
+    // in a real window).
+    group.querySelectorAll('.hdm-open-ticket-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const row = btn.closest('tr');
+        const input = row?.querySelector('.hdm-filing-ticket-input');
+        const number = input?.value.trim();
+        if (!isValidTicketNumber(number)) return;
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/ticket-url?number=${encodeURIComponent(number)}`);
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          window.open(data.url, '_blank', 'noopener,width=1200,height=900');
+        } catch (err) {
+          alert(`Error opening ticket: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
       });
     });
 

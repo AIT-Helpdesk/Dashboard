@@ -29,29 +29,57 @@ for (const [name, value] of Object.entries(REQUIRED)) {
   }
 }
 
-const scopes = ['openid', 'profile', 'email', 'User.Read', 'Calendars.ReadWrite'];
+const scopes = ['openid', 'profile', 'email', 'User.Read', 'Calendars.ReadWrite', 'Mail.ReadWrite.Shared'];
 
 // Resource (Graph) scopes ONLY -- used for acquireTokenSilent below, which
 // requests an access token for a specific resource. openid/profile/email
 // aren't resource scopes (they only shape the ID token from the initial
 // sign-in), so they're deliberately left out here; including them in a
 // silent-token request is invalid.
-const graphScopes = ['User.Read', 'Calendars.ReadWrite'];
+const graphScopes = ['User.Read', 'Calendars.ReadWrite', 'Mail.ReadWrite.Shared'];
 
-// Deliberately NOT adding Mail.Read here for the Helpdesk Inbound page
+// Mail.ReadWrite.Shared WAS deliberately left out here for the Helpdesk Inbound page
 // (considered, then reverted, Dec 2026): a DELEGATED Graph permission can't
 // be scoped to one mailbox -- it grants the app a token that can read
 // whatever mailbox the SIGNED-IN user personally has Exchange permission
-// on, which is never just the one shared mailbox a page wants. Adding it
-// here would mean every technician's sign-in hands this shared app a token
-// that can also read their own personal inbox, and any other shared
-// mailbox they happen to have Full Access to -- a real widening of this
-// one credential's blast radius, not a narrow grant. packages/helpdesk-
-// mailbox instead gets its OWN app-only Entra app registration (Mail.Read
-// APPLICATION permission + an Exchange Application Access Policy
-// restricting it to exactly that one mailbox, same shape as Invoice
-// Intake's) -- the only mechanism that can actually enforce "only this one
-// mailbox," independent of what any individual technician can reach.
+// on, which is never just the one shared mailbox a page wants. That
+// reasoning still holds for the MAIN Helpdesk mailbox (packages/helpdesk-
+// mailbox's own app-only Entra app registration + Exchange Application
+// Access Policy, same shape as Invoice Intake's, is what actually enforces
+// "only this one mailbox," independent of what any individual technician
+// can reach).
+//
+// It's added back here anyway (Dec 2026) as a STOPGAP specifically for the
+// Filing tab's second mailbox (AUTO_ATTACH_MAILBOX, at.ticket@ambientit.
+// com.au): the equivalent Exchange Application Access Policy for that
+// mailbox has been correctly configured (confirmed via Test-
+// ApplicationAccessPolicy and three separate control-mailbox tests) but
+// still isn't being honoured by live Graph calls, for reasons that could
+// not be diagnosed or fixed from this side -- Microsoft support's own
+// turnaround on this is measured in days/weeks, not acceptable while this
+// feature is needed now. Delegated access sidesteps that stuck Exchange
+// policy entirely: Filing's own routes (packages/helpdesk-mailbox/
+// server.js) pass getGraphTokenForSession(req)'s token into graph-client.
+// js's AUTO_ATTACH_* functions, which use it in place of their own app-
+// only token when one is supplied. This DOES reintroduce the blast-radius
+// widening described above, scoped to whoever is signed in and has real
+// Exchange permission on AUTO_ATTACH_MAILBOX -- accepted as a deliberate,
+// known trade-off for now (confirmed with Amber), not a permanent
+// replacement for the app-only+policy approach once Exchange's side starts
+// working. Mail.ReadWrite.Shared, not plain Mail.ReadWrite -- confirmed
+// live, Dec 2026: the PLAIN (non-.Shared) delegated scope only ever
+// covers the signed-in user's OWN mailbox (/me), regardless of real
+// Exchange Full Access permission on another mailbox -- a live attempt
+// against AUTO_ATTACH_MAILBOX with plain Mail.ReadWrite came back
+// ErrorAccessDenied/ODataAuthorizationException from Exchange itself, not
+// from the dashboard's own code. ".Shared" is Microsoft's own distinct
+// scope specifically for a mailbox other than the signed-in user's own
+// that they've been granted Exchange permission on (Full Access, in this
+// case) -- also covers write/move, so one scope covers Send to Ticket's
+// move-to-Filed step too, same as plain Mail.ReadWrite would have for
+// /me. Every already-signed-in session needs a fresh sign-out/sign-in to
+// actually pick up this new scope -- MSAL's cached refresh token from
+// before this change was added was never consented for it.
 
 // Derived from the CURRENT request's own Host header, not a single fixed
 // env var -- this app is reachable at more than one address at once

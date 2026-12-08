@@ -484,6 +484,18 @@ async function getMessagesCategoriesAndFlagBatch(messageIds) {
 // mailbox's own Inbox, never move-to-folder/categories/flag/Who-style
 // Outlook state the main page's own tabs manage.
 
+// Every AUTO_ATTACH_* function below takes an optional trailing
+// `delegatedToken` (Dec 2026 stopgap -- see packages/shell/auth.js's own
+// comment on why Mail.Read delegated access was added back there): when
+// given, it's used AS-IS instead of this module's own app-only
+// getToken(). Exchange's Application Access Policy for AUTO_ATTACH_MAILBOX
+// is still configured and could start working at any time -- once it
+// does, server.js can simply stop passing a token through and these fall
+// straight back to app-only, no further code change needed here.
+async function autoAttachToken(delegatedToken) {
+  return delegatedToken || (await getToken());
+}
+
 // `sinceIso` (by request, Dec 2026: "Only look back to 'now' to ignore
 // old emails in this mailbox") is applied as a Graph $filter, not a
 // client-side cut after the fact -- this mailbox has real mail dating
@@ -492,8 +504,8 @@ async function getMessagesCategoriesAndFlagBatch(messageIds) {
 // server.js's own getOrInitAutoAttachSince() computes/persists that
 // timestamp once, the first time this is ever called, and reuses it
 // forever after -- this function just takes whatever it's given.
-async function listAutoAttachInboxMessages(sinceIso) {
-  const token = await getToken();
+async function listAutoAttachInboxMessages(sinceIso, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
   let url =
     `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/mailFolders/inbox/messages` +
     `?$top=50&$orderby=receivedDateTime desc` +
@@ -511,8 +523,8 @@ async function listAutoAttachInboxMessages(sinceIso) {
 // Same shape as getMessageBody() above, just against AUTO_ATTACH_MAILBOX
 // -- used by Send to Ticket to build the note text (latest message only,
 // not the whole trail -- see server.js's own splitLatestFromTrail()).
-async function getAutoAttachMessageBody(messageId) {
-  const token = await getToken();
+async function getAutoAttachMessageBody(messageId, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
   const res = await axios.get(`${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}?$select=body`, {
     headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' },
   });
@@ -521,8 +533,8 @@ async function getAutoAttachMessageBody(messageId) {
 
 // Same shape as getMessageRawMime() above -- the .eml Send to Ticket
 // always attaches.
-async function getAutoAttachMessageRawMime(messageId) {
-  const token = await getToken();
+async function getAutoAttachMessageRawMime(messageId, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
   const res = await axios.get(`${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/$value`, {
     headers: { Authorization: `Bearer ${token}` },
     responseType: 'arraybuffer',
@@ -533,16 +545,16 @@ async function getAutoAttachMessageRawMime(messageId) {
 // Same shape as getMessageAttachments()/getMessageAttachmentContent()
 // above -- the email's own real (non-signature) attachments, also
 // uploaded to the ticket note (by request, Dec 2026).
-async function getAutoAttachMessageAttachments(messageId) {
-  const token = await getToken();
+async function getAutoAttachMessageAttachments(messageId, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
   const res = await axios.get(
     `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,size,isInline,contentType`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   return res.data.value || [];
 }
-async function getAutoAttachMessageAttachmentContent(messageId, attachmentId) {
-  const token = await getToken();
+async function getAutoAttachMessageAttachmentContent(messageId, attachmentId, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
   const res = await axios.get(
     `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
     { headers: { Authorization: `Bearer ${token}` } }
@@ -556,11 +568,11 @@ async function getAutoAttachMessageAttachmentContent(messageId, attachmentId) {
 // above. Confirmed with Amber, Dec 2026: the folder is "Filed", directly
 // under Inbox in at.ticket@ambientit.com.au.
 let autoAttachMoveFolderCache = null; // { id, expiresAt }
-async function resolveAutoAttachMoveAfterSendFolderId() {
+async function resolveAutoAttachMoveAfterSendFolderId(delegatedToken) {
   const label = (process.env.AUTO_ATTACH_MOVE_AFTER_SEND || '').trim();
   if (!label) throw new Error('AUTO_ATTACH_MOVE_AFTER_SEND is not set in .env.');
   if (autoAttachMoveFolderCache && Date.now() < autoAttachMoveFolderCache.expiresAt) return autoAttachMoveFolderCache.id;
-  const token = await getToken();
+  const token = await autoAttachToken(delegatedToken);
   const res = await axios.get(
     `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/mailFolders/inbox/childFolders` +
       `?$filter=${encodeURIComponent(`displayName eq '${label.replace(/'/g, "''")}'`)}&$select=id,displayName`,
@@ -573,9 +585,9 @@ async function resolveAutoAttachMoveAfterSendFolderId() {
   autoAttachMoveFolderCache = { id: match.id, expiresAt: Date.now() + FOLDER_ID_CACHE_TTL_MS };
   return match.id;
 }
-async function moveAutoAttachMessageToSentFolder(messageId) {
-  const folderId = await resolveAutoAttachMoveAfterSendFolderId();
-  const token = await getToken();
+async function moveAutoAttachMessageToSentFolder(messageId, delegatedToken) {
+  const folderId = await resolveAutoAttachMoveAfterSendFolderId(delegatedToken);
+  const token = await autoAttachToken(delegatedToken);
   const res = await axios.post(
     `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/move`,
     { destinationId: folderId },
