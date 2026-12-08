@@ -2179,9 +2179,12 @@ router.post('/activity-log/restore', express.json(), async (req, res) => {
     }
 
     // Who (by request, Dec 2026 -- "set Who to the person restoring the
-    // email") -- always the actor who clicked Restore, unconditionally,
-    // same as every other Who change on this page.
-    db.setWho(internetMessageId, actor.name, { userEmail: actor.email, userName: actor.name });
+    // email", then "use first name only") -- always the actor who
+    // clicked Restore, unconditionally, same as every other Who change
+    // on this page. The displayed Who value is first-name-only; the
+    // audit metadata (userName) still keeps the actor's full name.
+    const actorFirstName = (actor.name || '').trim().split(/\s+/)[0] || actor.name;
+    db.setWho(internetMessageId, actorFirstName, { userEmail: actor.email, userName: actor.name });
 
     res.json({ ok: true, categories: afterCategories });
   } catch (err) {
