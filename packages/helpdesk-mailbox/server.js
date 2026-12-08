@@ -1503,6 +1503,22 @@ function formatDateForNote(iso) {
   return new Date(iso).toLocaleDateString('en-AU', { timeZone: 'Australia/Brisbane', day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+// Same AEST convention as formatDateForNote, with a time -- used by
+// boldDividerBlock below to stamp the Additional Note with when it was
+// added.
+function formatDateTimeForNote(iso) {
+  if (!iso) return null;
+  return new Date(iso).toLocaleString('en-AU', {
+    timeZone: 'Australia/Brisbane',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 // Separate from the dropdown's own active-only list above -- resolving
 // an EXISTING ticket's CURRENT status (for "Ticket Current Status = ...",
 // Dec 2026) needs every value, active or not. Status 20 ("Billing -
@@ -1729,6 +1745,29 @@ function truncateForAutotask(text, maxLen = 8000) {
   return text.slice(0, Math.max(0, maxLen - marker.length)) + marker;
 }
 
+// Ticket Description/Resolution are plain text, confirmed live, Dec
+// 2026 -- two real bold attempts both failed: <b>...</b> showed as
+// literal "<b>" text, and Unicode's own bold letterforms (Mathematical
+// Alphanumeric Symbols, outside the Basic Multilingual Plane) came back
+// as "?????" -- Autotask's storage for this field doesn't support
+// non-BMP Unicode, only the HTML tags are stripped-to-plain-text, not
+// rendered. True bold isn't achievable here; ALL CAPS is the practical
+// stand-in for emphasis that's guaranteed to render correctly.
+
+// By request, Dec 2026: the Additional Note, when prepended to the top
+// of Ticket Description/Resolution, gets an ALL-CAPS dashed divider
+// block so it stands out from the rest of the field. Only for the
+// Description/Resolution prepend -- NOT the separate "Additional Note -
+// Helpdesk Inbound" TicketNote, which is unaffected.
+// Message (uppercased) first, then date-time and the technician's name
+// together on their own line underneath, neither uppercased (by
+// request, Dec 2026).
+const ADDITIONAL_NOTE_DIVIDER = '-'.repeat(75);
+function boldDividerBlock(text, actor) {
+  const timestamp = formatDateTimeForNote(new Date().toISOString());
+  return `${ADDITIONAL_NOTE_DIVIDER}\n${text.toUpperCase()}\n${timestamp} - ${actor.name}\n${ADDITIONAL_NOTE_DIVIDER}`;
+}
+
 // Shared by both Create Ticket and Add to Existing Ticket -- uploads the
 // whole original email (.eml, always) plus its real non-signature
 // attachments (unless includeAttachments === false) to one ticket.
@@ -1847,7 +1886,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
   const additionalNote = truncateForAutotask(String(body.additionalNote || ''));
   const includeAdditionalNoteInDescription = body.includeAdditionalNoteInDescription === true;
   const includeAdditionalNoteInResolution = body.includeAdditionalNoteInResolution === true;
-  const description = truncateForAutotask(includeAdditionalNoteInDescription && additionalNote ? `${additionalNote}\n\n${note}` : note, 8000);
+  const description = truncateForAutotask(includeAdditionalNoteInDescription && additionalNote ? `${boldDividerBlock(additionalNote, actorFrom(req))}\n\n${note}` : note, 8000);
 
   try {
     const client = await getClient();
@@ -1881,7 +1920,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       priority,
       status: createStatus,
     };
-    if (includeAdditionalNoteInResolution && additionalNote) ticketFields.resolution = truncateForAutotask(additionalNote, 32000);
+    if (includeAdditionalNoteInResolution && additionalNote) ticketFields.resolution = truncateForAutotask(boldDividerBlock(additionalNote, actor), 32000);
     if (body.contactId) ticketFields.contactID = Number(body.contactId);
     if (queueId) ticketFields.queueID = queueId;
     if (sourceId) ticketFields.source = sourceId;
@@ -2121,12 +2160,14 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     let hasPatch = false;
     if (additionalNote && includeAdditionalNoteInDescription) {
       const current = String(matches[0].description || '').trim();
-      patchFields.description = truncateForAutotask(current ? `${additionalNote}\n\n${current}` : additionalNote, 8000);
+      const block = boldDividerBlock(additionalNote, actor);
+      patchFields.description = truncateForAutotask(current ? `${block}\n\n${current}` : block, 8000);
       hasPatch = true;
     }
     if (additionalNote && includeAdditionalNoteInResolution) {
       const current = String(matches[0].resolution || '').trim();
-      patchFields.resolution = truncateForAutotask(current ? `${additionalNote}\n\n${current}` : additionalNote, 32000);
+      const block = boldDividerBlock(additionalNote, actor);
+      patchFields.resolution = truncateForAutotask(current ? `${block}\n\n${current}` : block, 32000);
       hasPatch = true;
     }
     if (appendStatus) { patchFields.status = appendStatus; hasPatch = true; }
