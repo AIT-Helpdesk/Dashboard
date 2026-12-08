@@ -6,7 +6,7 @@ export const label = "Asked for Review";
 // module itself is cached by the browser and stays alive for the session, so a
 // module-level variable survives across re-mounts and lets the last result
 // restore instantly instead of coming back blank.
-let lastDate = null;
+let lastParams = null; // { from, to }
 let lastData = null;
 
 // Whichever mount() is CURRENTLY on screen registers its own render()
@@ -25,31 +25,43 @@ export function mount(container) {
     <header class="page-header">
       <h1>Asked for Review</h1>
       <form id="date-form" class="date-form">
-        <label for="date-input">Date</label>
-        <input type="date" id="date-input" name="date" required />
+        <label for="from-input">From</label>
+        <input type="date" id="from-input" name="from" required />
+        <label for="to-input">To</label>
+        <input type="date" id="to-input" name="to" required />
         <button type="submit">Load</button>
       </form>
     </header>
-    <p id="status" class="status">Pick any date and click Load -- shows the whole Monday-Sunday week that date falls in.</p>
+    <p id="status" class="status">Pick a date range and click Load.</p>
     <div id="summary" class="summary" hidden></div>
     <div id="results" class="results"></div>
   `;
 
   const form = container.querySelector('#date-form');
-  const dateInput = container.querySelector('#date-input');
+  const fromInput = container.querySelector('#from-input');
+  const toInput = container.querySelector('#to-input');
   const statusEl = container.querySelector('#status');
   const summaryEl = container.querySelector('#summary');
   const resultsEl = container.querySelector('#results');
 
   // AEST (UTC+10, no DST in Queensland) "today", not the browser's own local
-  // timezone -- computed explicitly so the date picker defaults to the
+  // timezone -- computed explicitly so the date pickers default to the
   // business's calendar day regardless of where the browser happens to be.
   function todayISO() {
     return new Date(Date.now() + 10 * 60 * 60 * 1000).toISOString().slice(0, 10);
   }
-  dateInput.value = todayISO();
 
-  if (lastDate) dateInput.value = lastDate;
+  // Both default to Today (by request, Dec 2026, "allow date range From &
+  // to entry defaulting to Today") -- replaces the old single date picker
+  // that snapped to the whole Monday-Sunday week the picked date fell in.
+  if (lastParams) {
+    fromInput.value = lastParams.from;
+    toInput.value = lastParams.to;
+  } else {
+    const today = todayISO();
+    fromInput.value = today;
+    toInput.value = today;
+  }
 
   // This mount is now the active one -- see activeRender's own comment
   // up top.
@@ -57,23 +69,31 @@ export function mount(container) {
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    loadDate(dateInput.value);
+    load(fromInput.value, toInput.value);
   });
 
-  async function loadDate(date) {
+  async function load(from, to) {
+    if (to < from) {
+      statusEl.hidden = false;
+      statusEl.className = 'status error';
+      statusEl.textContent = 'Error: "To" must not be before "From".';
+      return;
+    }
+
     const button = form.querySelector('button');
     button.disabled = true;
     statusEl.hidden = false;
     statusEl.className = 'status';
-    statusEl.textContent = `Loading tickets asked for review for the week of ${date}...`;
+    statusEl.textContent = `Loading tickets asked for review from ${from} to ${to}...`;
     summaryEl.hidden = true;
     resultsEl.innerHTML = '';
 
     try {
-      const res = await fetch(`/api/asked-for-review?date=${encodeURIComponent(date)}`);
+      const qs = new URLSearchParams({ from, to });
+      const res = await fetch(`/api/asked-for-review?${qs.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      lastDate = date;
+      lastParams = { from, to };
       lastData = data;
       activeRender(data);
     } catch (err) {
@@ -88,47 +108,44 @@ export function mount(container) {
     statusEl.hidden = true;
 
     summaryEl.hidden = false;
-    summaryEl.innerHTML = `<strong>${data.totalCount}</strong> ticket${data.totalCount === 1 ? '' : 's'} asked for review, week of ${formatDate(data.weekStart)} - ${formatDate(data.weekEnd)}`;
+    const dateLabel = data.from === data.to ? formatDate(data.from) : `${formatDate(data.from)} - ${formatDate(data.to)}`;
+    summaryEl.innerHTML = `<strong>${data.totalCount}</strong> ticket${data.totalCount === 1 ? '' : 's'} asked for review, ${dateLabel}`;
 
     resultsEl.innerHTML = '';
-    for (const day of data.days) {
-      const dayEl = document.createElement('div');
-      dayEl.className = 'resource-group';
 
-      const header = document.createElement('div');
-      header.className = 'resource-group-header';
-      header.innerHTML = `<span>${escapeHtml(day.label)} -- ${formatDate(day.date)}</span><span class="count">${day.count} ticket${day.count === 1 ? '' : 's'}</span>`;
-      dayEl.appendChild(header);
+    // One flat list (by request, Dec 2026, "show only the results ...
+    // does not need to be split up by each day") -- server.js still
+    // groups data.days internally (each ticket keeps its own dayKey),
+    // just flattened and re-sorted here instead of one section per day.
+    const tickets = data.days.flatMap((d) => d.tickets).sort((a, b) => a.company.localeCompare(b.company));
 
-      if (day.count === 0) {
-        dayEl.insertAdjacentHTML('beforeend', '<p class="status" style="margin: 0.75rem 1rem;">None.</p>');
-        resultsEl.appendChild(dayEl);
-        continue;
-      }
-
-      const table = document.createElement('table');
-      table.className = 'asked-for-review-table';
-      table.innerHTML = `
-        <thead>
-          <tr><th>Company</th><th>Ticket #</th><th>Title</th><th>Completed By</th></tr>
-        </thead>
-        <tbody>
-          ${day.tickets
-            .map(
-              (t) => `
-            <tr>
-              <td>${escapeHtml(t.company)}</td>
-              <td class="ticket-number">${ticketLink(t)}</td>
-              <td${t.billingContract ? ' class="cell-flag-blue"' : ''}>${escapeHtml(t.title)}</td>
-              <td>${escapeHtml(t.completedBy)}</td>
-            </tr>`
-            )
-            .join('')}
-        </tbody>
-      `;
-      dayEl.appendChild(table);
-      resultsEl.appendChild(dayEl);
+    if (tickets.length === 0) {
+      resultsEl.innerHTML = '<p class="status">None.</p>';
+      return;
     }
+
+    const table = document.createElement('table');
+    table.className = 'asked-for-review-table';
+    table.innerHTML = `
+      <thead>
+        <tr><th>Date</th><th>Company</th><th>Ticket #</th><th>Title</th><th>Completed By</th></tr>
+      </thead>
+      <tbody>
+        ${tickets
+          .map(
+            (t) => `
+          <tr>
+            <td>${escapeHtml(formatDate(t.dayKey))}</td>
+            <td>${escapeHtml(t.company)}</td>
+            <td class="ticket-number">${ticketLink(t)}</td>
+            <td${t.billingContract ? ' class="cell-flag-blue"' : ''}>${escapeHtml(t.title)}</td>
+            <td>${escapeHtml(t.completedBy)}</td>
+          </tr>`
+          )
+          .join('')}
+      </tbody>
+    `;
+    resultsEl.appendChild(table);
   }
 
   if (lastData) render(lastData);
