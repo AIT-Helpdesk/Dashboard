@@ -8587,7 +8587,7 @@ tbody tr[draggable="true"] {
   margin-bottom: 1rem;
 }
 
-/* Helpdesk Mailbox -- a read-only Inbox listing. Table width is 100%
+/* Helpdesk Inbound -- a read-only Inbox listing. Table width is 100%
    (an explicit per-page override of this dashboard's usual width:auto
    default for new tables, by request -- "use more page width if
    available") so the Subject column (the one column with no fixed
@@ -9356,6 +9356,21 @@ tbody tr[draggable="true"] {
   font-size: 0.72rem;
   font-style: italic;
   color: var(--muted);
+}
+/* Activity Log's own Who/Action cell -- colour the action line itself
+   (by request, Dec 2026: "Colour the 'Created Ticket' Green and the
+   'Added to Ticket' orange"), same green/orange already used elsewhere
+   on this dashboard (--done/.refresh-button--emphasis's #16a34a,
+   .wsp-dot--in_progress's #f97316) rather than new colours. Every other
+   action (move/categories/flag) keeps the default muted text colour --
+   no rule needed for those. */
+.hdm-activity-action--create-ticket {
+  color: #16a34a;
+  font-weight: 600;
+}
+.hdm-activity-action--add-to-ticket {
+  color: #f97316;
+  font-weight: 600;
 }
 /* Activity Log's own ticket number + Open Ticket button (by request,
    Dec 2026 -- "do we have the ticket number that could be written into
@@ -11949,7 +11964,7 @@ tr.accrued-time-yellow-row th {
   border-radius: 2px;
   background: #16a34a;
 }
-/* "Show all tabs" checkbox, sitting at the end of the Helpdesk Mailbox
+/* "Show all tabs" checkbox, sitting at the end of the Helpdesk Inbound
    tab strip (by request, Dec 2026 -- replaces the earlier grey-out-when-
    empty treatment; shown tabs always render in full colour now). */
 .hdm-tabs-show-all {

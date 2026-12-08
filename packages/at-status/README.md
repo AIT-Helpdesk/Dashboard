@@ -2,7 +2,7 @@
 
 Displayed on the dashboard as **"Autotask Codes"** (renamed from "AT Status", Dec 2026 -- display label only; the package name, page id, and `/api/at-status` route are unchanged on purpose, since production's own live sidebar layout places this page by id).
 
-Dashboard page: lists every ticket status/priority/category Autotask has defined, including the metadata that doesn't show up on any Tickets-listing page elsewhere on this dashboard -- whether it's Active or Inactive, the Default value, whether it's a System value (one Autotask itself defines and won't let you delete), and its sort order in Autotask's own picklist. A straightforward field-metadata lookup, not a report over real ticket volume -- nothing here is scoped to a date range or a client. A fourth tab, Ticket Presets, is a read-only summary of Helpdesk Mailbox's own `HELPDESK_TICKET_PRESET_*` config instead of a raw picklist.
+Dashboard page: lists every ticket status/priority/category Autotask has defined, including the metadata that doesn't show up on any Tickets-listing page elsewhere on this dashboard -- whether it's Active or Inactive, the Default value, whether it's a System value (one Autotask itself defines and won't let you delete), and its sort order in Autotask's own picklist. A straightforward field-metadata lookup, not a report over real ticket volume -- nothing here is scoped to a date range or a client. A fourth tab, Ticket Presets, is a read-only summary of Helpdesk Inbound's own `HELPDESK_TICKET_PRESET_*` config instead of a raw picklist.
 
 - `client.js` - frontend module. Exports `id`, `label`, and `mount(container)`, picked up automatically by the shell.
 - `server.js` - Express router mounted by the shell at `/api/at-status`.

@@ -64,7 +64,7 @@ Not code this package can run itself:
    New-ApplicationAccessPolicy -AppId "<the new app's Application (client) ID>" `
      -PolicyScopeGroupId "helpdesk@ambientit.com.au" `
      -AccessRight RestrictAccess `
-     -Description "Helpdesk Mailbox dashboard page -- read-only, this one mailbox only"
+     -Description "Helpdesk Inbound dashboard page -- read-only, this one mailbox only"
    ```
    Confirm it with `Test-ApplicationAccessPolicy -AppId "<app id>" -Identity "helpdesk@ambientit.com.au"` (expect `AccessCheckResult: Granted`) and ideally also against a second, unrelated mailbox (expect `Denied`) to prove the restriction actually holds before relying on it.
 5. **Confirm the real shared mailbox address.** `HELPDESK_MAILBOX` below is currently a placeholder (`your_helpdesk_shared_mailbox@ambientit.com.au`) -- replace it with the real address (e.g. `helpdesk@ambientit.com.au` or `support@ambientit.com.au`, whichever one is actually the Helpdesk shared mailbox).

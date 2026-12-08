@@ -234,7 +234,7 @@ packages/purview-audit/data.db
 packages/purview-audit/data.db-shm
 packages/purview-audit/data.db-wal
 
-# Helpdesk Mailbox's own SQLite database (db.js) -- the real move-to-
+# Helpdesk Inbound's own SQLite database (db.js) -- the real move-to-
 # folder audit trail (who moved which email, where, when), not source,
 # same "live operational data never committed" reasoning as every other
 # data.db in this section.

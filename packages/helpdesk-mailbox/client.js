@@ -1,5 +1,5 @@
 export const id = "helpdesk-mailbox";
-export const label = "Helpdesk Mailbox";
+export const label = "Helpdesk Inbound";
 
 // Module-scope, not inside mount() -- same "survive a navigate-away and
 // back instantly instead of a blank flash" convention every other page
@@ -669,7 +669,7 @@ export function mount(container) {
 
   refreshButton.addEventListener('click', () => loadMessages());
   learnedRulesButton.addEventListener('click', () => openRulesManagementModal());
-  activityLogButton.addEventListener('click', () => openActivityLogModal());
+  activityLogButton.addEventListener('click', () => openActivityLogWindow());
 
   function renderTabs(messages) {
     tabsEl.hidden = false;
@@ -721,26 +721,26 @@ export function mount(container) {
         // column just renders with no select (moveSelectHtml() below
         // returns '' when destinationsCache is empty/unset).
         ensureDestinations().catch((err) => {
-          console.error('Helpdesk Mailbox: failed to load destinations:', err);
+          console.error('Helpdesk Inbound: failed to load destinations:', err);
           return null;
         }),
         // Also best-effort -- categories just render in the neutral pill
         // style if this fails.
         ensureCategoryColours().catch((err) => {
-          console.error('Helpdesk Mailbox: failed to load category colours:', err);
+          console.error('Helpdesk Inbound: failed to load category colours:', err);
           return null;
         }),
         // Also best-effort -- the "Set Categories" popup just shows
         // nothing until this loads if it fails first try (clicking the
         // cell re-fetches, see openSetCategoriesModal()).
         ensureAllCategories().catch((err) => {
-          console.error('Helpdesk Mailbox: failed to load the category list:', err);
+          console.error('Helpdesk Inbound: failed to load the category list:', err);
           return null;
         }),
         // Also best-effort -- a category just stays outline-only (never
         // wrong, just less emphasised) if this fails.
         ensureActionCategories().catch((err) => {
-          console.error('Helpdesk Mailbox: failed to load the action-required category list:', err);
+          console.error('Helpdesk Inbound: failed to load the action-required category list:', err);
           return null;
         }),
       ]);
@@ -1439,7 +1439,7 @@ export function mount(container) {
         return true;
       } catch (err) {
         if (silent) {
-          console.error(`Helpdesk Mailbox: failed to move message ${messageId}:`, err.message);
+          console.error(`Helpdesk Inbound: failed to move message ${messageId}:`, err.message);
         } else {
           alert(`Error moving message: ${err.message}`);
         }
@@ -2003,42 +2003,79 @@ export function mount(container) {
     'create-ticket': 'Created Ticket',
     'add-to-ticket': 'Added to Ticket',
   };
-  function openActivityLogModal() {
-    const overlay = document.createElement('div');
-    overlay.className = 'history-modal-overlay';
-    overlay.innerHTML = `
-      <div class="history-modal-panel hdm-rules-modal-panel">
-        <div class="history-modal-panel-header">
-          <span>Activity Log</span>
-          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
-        </div>
-        <div class="history-modal-body"><p class="status">Loading...</p></div>
-      </div>
+  // Which of the merged log's own `action` values count as "Tickets" for
+  // the Tickets/Other Activities tab split below -- the same two values
+  // server.js's own create-ticket/add-to-ticket routes write via
+  // db.recordTicketAction, nothing else ever uses them.
+  const ACTIVITY_TICKET_ACTIONS = new Set(['create-ticket', 'add-to-ticket']);
+  const ACTIVITY_TABS = [
+    { key: 'all', label: 'All Activity' },
+    { key: 'tickets', label: 'Tickets' },
+    { key: 'other', label: 'Other Activities' },
+  ];
+  function entriesForActivityTab(tabKey, list) {
+    if (tabKey === 'tickets') return list.filter((e) => ACTIVITY_TICKET_ACTIONS.has(e.action));
+    if (tabKey === 'other') return list.filter((e) => !ACTIVITY_TICKET_ACTIONS.has(e.action));
+    return list;
+  }
+  // Tickets tab's own condensed Detail column (by request, Dec 2026) --
+  // just the entry's own first two non-blank lines (for both create-
+  // ticket and add-to-ticket, that's always "<Action> by <name>
+  // (<email>)." then "Preset used: ..." -- see server.js's own
+  // summaryLines/lines arrays), with a Show more button revealing the
+  // rest (the Fields set/Fields breakdown underneath). Full detail,
+  // untouched, on every other tab.
+  function activityDetailCellHtml(e, condensed) {
+    const full = e.detail || '';
+    if (!condensed) return `<pre class="hdm-activity-detail">${escapeHtml(full)}</pre>`;
+    const lines = full.split('\n').filter(Boolean);
+    const summary = lines.slice(0, 2).join('\n');
+    const rest = lines.slice(2).join('\n');
+    if (!rest) return `<pre class="hdm-activity-detail">${escapeHtml(summary)}</pre>`;
+    return `
+      <pre class="hdm-activity-detail">${escapeHtml(summary)}</pre>
+      <button type="button" class="button-link button-link--small hdm-activity-detail-toggle">Show more</button>
+      <pre class="hdm-activity-detail" hidden>${escapeHtml(rest)}</pre>
     `;
-    document.body.appendChild(overlay);
-    const close = () => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKeydown);
-    };
-    function onKeydown(e) {
-      if (e.key === 'Escape') close();
-    }
-    document.addEventListener('keydown', onKeydown);
-    overlay.querySelector('.history-modal-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close();
-    });
+  }
 
-    const body = overlay.querySelector('.history-modal-body');
+  // Activity Log, as a real separate window (by request, Dec 2026 -- "on
+  // the Activity log popup modal window into an actual window") -- same
+  // window.open('', name, features) + injected stylesheet + copied
+  // data-theme boilerplate as openRulesManagementModal() above, just
+  // `winDoc`/`win` in place of `document`/the overlay element everywhere
+  // below.
+  function openActivityLogWindow() {
+    const win = window.open('', 'hdmActivityLogWindow', 'width=1400,height=900,resizable=yes,scrollbars=yes');
+    if (!win) {
+      alert('Could not open the Activity Log window -- check your browser is not blocking popups for this site.');
+      return;
+    }
+    const winDoc = win.document;
+    winDoc.title = 'Activity Log';
+    const link = winDoc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = new URL('/styles.css', window.location.href).href;
+    winDoc.head.appendChild(link);
+    winDoc.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
+    winDoc.body.style.margin = '0';
+    winDoc.body.innerHTML = `
+      <div class="hdm-rules-window-header"><h1>Activity Log</h1></div>
+      <div class="hdm-rules-window-body"><p class="status">Loading...</p></div>
+    `;
+
+    const body = winDoc.querySelector('.hdm-rules-window-body');
 
     let allEntries = [];
+    // Find box + per-column filters + sort are all shared across the 3
+    // tabs below (by request, Dec 2026 -- "The search at the top should
+    // search and perform all tabs at once") -- a single state, applied
+    // to the full entry list; which tab is active only decides which
+    // action-type subset of that already-filtered/sorted list renders.
     let filterText = '';
-    // Per-column filters (by request, Dec 2026 -- "add filters for each
-    // column. Keep the find at the top as well") -- alongside, not
-    // instead of, the combined Find box above: an entry has to match
-    // BOTH the broad text (if any) AND every column filter that's set.
     let columnFilters = { at: '', who: '', from: '', detail: '', categories: '' };
     let sort = { column: 'at', direction: 'desc' };
+    let activeTab = 'all';
     const SORT_GETTERS = {
       at: (e) => e.at,
       who: (e) => e.userName || e.userEmail || '',
@@ -2108,11 +2145,19 @@ export function mount(container) {
         body.innerHTML = '<p class="status">No activity recorded yet.</p>';
         return;
       }
-      const entries = applyFilterSort(allEntries);
+      const filtered = applyFilterSort(allEntries);
+      const tabEntries = entriesForActivityTab(activeTab, filtered);
+      const condensed = activeTab === 'tickets' || activeTab === 'all';
+      const tabsHtml = ACTIVITY_TABS.map((t) => {
+        const activeClass = t.key === activeTab ? ' rmmf-tab--active' : '';
+        const count = entriesForActivityTab(t.key, filtered).length;
+        return `<button type="button" class="rmmf-tab${activeClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
+      }).join('');
       body.innerHTML = `
         <div class="hdm-rules-filter-row">
-          <input type="text" class="hdm-rules-filter-input" placeholder="Find (who, action, subject, from, detail, ticket, categories)..." value="${escapeHtml(filterText)}" />
+          <input type="text" class="hdm-rules-filter-input" placeholder="Find (who, action, subject, from, detail, ticket, categories) -- applies across all 3 tabs..." value="${escapeHtml(filterText)}" />
         </div>
+        <div class="rmmf-tabs">${tabsHtml}</div>
         <table class="hdm-rules-table">
           <thead>
             <tr class="shaded-row">
@@ -2132,16 +2177,16 @@ export function mount(container) {
           </thead>
           <tbody>
             ${
-              entries.length === 0
+              tabEntries.length === 0
                 ? `<tr><td colspan="5" class="status">No activity matches the current filters.</td></tr>`
-                : entries
+                : tabEntries
                     .map(
                       (e) => `
               <tr>
                 <td class="hdm-nowrap">${escapeHtml(formatReceived(e.at))}</td>
                 <td class="hdm-nowrap">
                   <strong>${escapeHtml(e.userName || e.userEmail || '—')}</strong>
-                  <div>${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</div>
+                  <div class="hdm-activity-action hdm-activity-action--${escapeHtml(e.action)}">${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</div>
                   ${
                     e.ticketNumber
                       ? `<div class="hdm-activity-ticket">${escapeHtml(e.ticketNumber)} <button type="button" class="button-link button-link--small hdm-activity-open-ticket-btn" data-ticket="${escapeHtml(e.ticketNumber)}" title="Open Ticket in Autotask">&#8599;</button></div>`
@@ -2149,12 +2194,12 @@ export function mount(container) {
                   }
                   ${
                     e.internetMessageId && e.restoreDestinationKey
-                      ? `<div class="hdm-activity-restore"><button type="button" class="button-link button-link--small hdm-activity-restore-btn" data-internet-message-id="${escapeHtml(e.internetMessageId)}" data-destination-key="${escapeHtml(e.restoreDestinationKey)}" title="Fetch this email back from &quot;${escapeHtml(e.restoreDestinationLabel || '')}&quot; and put it in the Inbox">&#8617; Restore to Inbox</button></div>`
+                      ? `<div class="hdm-activity-restore"><button type="button" class="button-link button-link--small hdm-activity-restore-btn" data-internet-message-id="${escapeHtml(e.internetMessageId)}" data-destination-key="${escapeHtml(e.restoreDestinationKey)}" data-subject="${escapeHtml(e.subject || '')}" data-from-address="${escapeHtml(e.fromAddress || '')}" title="Fetch this email back from &quot;${escapeHtml(e.restoreDestinationLabel || '')}&quot; and put it in the Inbox">&#8617; Restore to Inbox</button></div>`
                       : ''
                   }
                 </td>
                 <td><strong>${escapeHtml(e.fromAddress || '—')}</strong><div>${escapeHtml(e.subject || '—')}</div></td>
-                <td><pre class="hdm-activity-detail">${escapeHtml(e.detail || '')}</pre></td>
+                <td>${activityDetailCellHtml(e, condensed)}</td>
                 <td>${categoriesHtml(e.categories)}</td>
               </tr>`
                     )
@@ -2163,6 +2208,19 @@ export function mount(container) {
           </tbody>
         </table>
       `;
+      body.querySelectorAll('.rmmf-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeTab = btn.dataset.tabKey;
+          render();
+        });
+      });
+      body.querySelectorAll('.hdm-activity-detail-toggle').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const pre = btn.nextElementSibling;
+          pre.hidden = !pre.hidden;
+          btn.textContent = pre.hidden ? 'Show more' : 'Show less';
+        });
+      });
       body.querySelectorAll('.hdm-sortable').forEach((th) => {
         th.addEventListener('click', () => {
           const key = th.dataset.sortKey;
@@ -2227,7 +2285,12 @@ export function mount(container) {
             const res = await fetch('/api/helpdesk-mailbox/activity-log/restore', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ internetMessageId: btn.dataset.internetMessageId, destinationKey: btn.dataset.destinationKey }),
+              body: JSON.stringify({
+                internetMessageId: btn.dataset.internetMessageId,
+                destinationKey: btn.dataset.destinationKey,
+                subject: btn.dataset.subject || null,
+                fromAddress: btn.dataset.fromAddress || null,
+              }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -3296,7 +3359,7 @@ export function mount(container) {
         }
       });
     } catch (err) {
-      console.error('Helpdesk Mailbox: quick refresh failed:', err);
+      console.error('Helpdesk Inbound: quick refresh failed:', err);
     }
   }
 
@@ -3327,7 +3390,7 @@ export function mount(container) {
         }, quickSeconds * 1000);
       }
     })
-    .catch((err) => console.error('Helpdesk Mailbox: failed to load mailbox config:', err));
+    .catch((err) => console.error('Helpdesk Inbound: failed to load mailbox config:', err));
 }
 
 // Explicit fixed Australia/Brisbane timezone (not the browser's local

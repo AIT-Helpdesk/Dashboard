@@ -38,7 +38,7 @@ const scopes = ['openid', 'profile', 'email', 'User.Read', 'Calendars.ReadWrite'
 // silent-token request is invalid.
 const graphScopes = ['User.Read', 'Calendars.ReadWrite'];
 
-// Deliberately NOT adding Mail.Read here for the Helpdesk Mailbox page
+// Deliberately NOT adding Mail.Read here for the Helpdesk Inbound page
 // (considered, then reverted, Dec 2026): a DELEGATED Graph permission can't
 // be scoped to one mailbox -- it grants the app a token that can read
 // whatever mailbox the SIGNED-IN user personally has Exchange permission

@@ -67,7 +67,7 @@ router.get('/categories', async (req, res) => {
 });
 
 // "Ticket Presets" tab (by request, Dec 2026) -- a read-only summary of
-// Helpdesk Mailbox's own HELPDESK_TICKET_PRESET_* config, resolved to
+// Helpdesk Inbound's own HELPDESK_TICKET_PRESET_* config, resolved to
 // real human-readable labels. The parsing logic here deliberately
 // mirrors packages/helpdesk-mailbox/server.js's own (not imported --
 // same "each package keeps its own small, page-local copy" convention

@@ -1,4 +1,4 @@
-// Helpdesk Mailbox's own audit trail of move-to-folder actions -- a
+// Helpdesk Inbound's own audit trail of move-to-folder actions -- a
 // package-local data.db (same node:sqlite + WAL pattern as every other
 // page's own db.js, e.g. packages/packages-received/db.js), NOT the
 // shell's shared activity_events table (packages/shell/activity-log-db.js):

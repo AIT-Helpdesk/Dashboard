@@ -401,11 +401,17 @@ async function restoreMessageToInbox(internetMessageId, sourceFolderId) {
     throw new Error('Message not found in that folder -- it may have already been moved, deleted, or never actually landed there.');
   }
   const token = await getToken();
-  await axios.post(
+  const res = await axios.post(
     `${baseUrl()}/messages/${encodeURIComponent(currentId)}/move`,
     { destinationId: 'inbox' },
     { headers: { Authorization: `Bearer ${token}` } }
   );
+  // Graph's move action responds with the FULL moved message resource,
+  // under its new (Inbox-scoped) id -- returned here so the caller (the
+  // Restore to Inbox route, by request Dec 2026: tag it and set Who
+  // immediately on restore) can act on it without a second round trip to
+  // re-find it by internetMessageId yet again.
+  return { newMessageId: res.data?.id || null, categories: res.data?.categories || [] };
 }
 
 // Live categories+flag for a known set of already-loaded messages, by

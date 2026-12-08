@@ -244,7 +244,7 @@ export function mount(container) {
     { key: 'dueDate', label: 'Due Date' },
   ];
 
-  // Read-only summary of Helpdesk Mailbox's own HELPDESK_TICKET_PRESET_*
+  // Read-only summary of Helpdesk Inbound's own HELPDESK_TICKET_PRESET_*
   // AND HELPDESK_TICKET_APPEND_PRESET_* config (by request, Dec 2026) --
   // each field already comes from the server as "Label (code)", resolved
   // against the real live picklists; two separate tables since they're

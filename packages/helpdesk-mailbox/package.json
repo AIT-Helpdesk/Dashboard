@@ -5,7 +5,7 @@
   "main": "server.js",
   "dashboardPage": {
     "id": "helpdesk-mailbox",
-    "label": "Helpdesk Mailbox",
+    "label": "Helpdesk Inbound",
     "client": "client.js",
     "server": "server.js"
   },

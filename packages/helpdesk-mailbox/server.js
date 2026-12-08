@@ -1,4 +1,4 @@
-// Helpdesk Mailbox -- a dashboard page over a shared mailbox's Inbox (by
+// Helpdesk Inbound -- a dashboard page over a shared mailbox's Inbox (by
 // request, Dec 2026: "First, lets create a page that displays a list of
 // current items in the Inbox", later extended with move-to-folder). All
 // Graph access goes through graph-client.js's own app-only credential,
@@ -286,7 +286,7 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
     }
   }
   if (messagesOverCap > 0) {
-    console.error(`Helpdesk Mailbox: learned-rule expensive-check cap (${LEARNED_RULE_EXPENSIVE_CHECK_CAP}) reached for "${targetTab}" -- ${messagesOverCap} message(s) were not checked against recipient/body rules this load.`);
+    console.error(`Helpdesk Inbound: learned-rule expensive-check cap (${LEARNED_RULE_EXPENSIVE_CHECK_CAP}) reached for "${targetTab}" -- ${messagesOverCap} message(s) were not checked against recipient/body rules this load.`);
   }
 
   let i = 0;
@@ -303,7 +303,7 @@ async function matchLearnedRulesForTab(candidates, targetTab) {
           }
         }
       } catch (err) {
-        console.error(`Helpdesk Mailbox: failed to fetch body for learned-rule check on message ${message.id}:`, err.message);
+        console.error(`Helpdesk Inbound: failed to fetch body for learned-rule check on message ${message.id}:`, err.message);
       }
     }
   }
@@ -372,7 +372,7 @@ async function applyLearnedRuleDefaultCategories(raw, monitoringMap, criticalMap
           categories,
         });
       } catch (err) {
-        console.error(`Helpdesk Mailbox: learned rule failed to apply default categories to message ${message.id}:`, err.response?.data || err.message);
+        console.error(`Helpdesk Inbound: learned rule failed to apply default categories to message ${message.id}:`, err.response?.data || err.message);
       }
     }
   }
@@ -436,14 +436,14 @@ async function tagMessageWithTicketAction(messageId, currentCategories, category
   try {
     await setMessageCategories(messageId, [...categories, category]);
   } catch (err) {
-    console.error(`Helpdesk Mailbox: failed to tag message ${messageId} with category "${category}":`, err.response?.data || err.message);
+    console.error(`Helpdesk Inbound: failed to tag message ${messageId} with category "${category}":`, err.response?.data || err.message);
   }
 }
 
 router.get('/messages', async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   try {
@@ -456,11 +456,11 @@ router.get('/messages', async (req, res) => {
     const senderAddresses = raw.map((m) => m.from?.emailAddress?.address);
     const [fromClientMap, fromInternalMap] = await Promise.all([
       resolveFromClientFlags(senderAddresses).catch((err) => {
-        console.error('Helpdesk Mailbox: failed to resolve From Client status:', err.message);
+        console.error('Helpdesk Inbound: failed to resolve From Client status:', err.message);
         return {};
       }),
       resolveFromInternalFlags(senderAddresses).catch((err) => {
-        console.error('Helpdesk Mailbox: failed to resolve From Internal status:', err.message);
+        console.error('Helpdesk Inbound: failed to resolve From Internal status:', err.message);
         return {};
       }),
     ]);
@@ -481,19 +481,19 @@ router.get('/messages', async (req, res) => {
     }));
     const [learnedMonitoringMap, learnedCriticalMap, learnedDeleteMap, learnedActionHelperMap] = await Promise.all([
       matchLearnedRulesForTab(ruleCandidates, 'monitoring').catch((err) => {
-        console.error('Helpdesk Mailbox: failed to evaluate learned Monitoring rules:', err.message);
+        console.error('Helpdesk Inbound: failed to evaluate learned Monitoring rules:', err.message);
         return new Map();
       }),
       matchLearnedRulesForTab(ruleCandidates, 'critical').catch((err) => {
-        console.error('Helpdesk Mailbox: failed to evaluate learned Critical rules:', err.message);
+        console.error('Helpdesk Inbound: failed to evaluate learned Critical rules:', err.message);
         return new Map();
       }),
       matchLearnedRulesForTab(ruleCandidates, 'delete').catch((err) => {
-        console.error('Helpdesk Mailbox: failed to evaluate learned Delete rules:', err.message);
+        console.error('Helpdesk Inbound: failed to evaluate learned Delete rules:', err.message);
         return new Map();
       }),
       matchLearnedRulesForTab(ruleCandidates, 'actionHelper').catch((err) => {
-        console.error('Helpdesk Mailbox: failed to evaluate learned Action Helper rules:', err.message);
+        console.error('Helpdesk Inbound: failed to evaluate learned Action Helper rules:', err.message);
         return new Map();
       }),
     ]);
@@ -502,7 +502,7 @@ router.get('/messages', async (req, res) => {
     // comment. Mutates raw[].categories in place for anything it writes,
     // so the response below reflects it immediately.
     await applyLearnedRuleDefaultCategories(raw, learnedMonitoringMap, learnedCriticalMap, learnedDeleteMap, learnedActionHelperMap, whoMap, ticketMap).catch((err) => {
-      console.error('Helpdesk Mailbox: failed to apply learned-rule default categories:', err.message);
+      console.error('Helpdesk Inbound: failed to apply learned-rule default categories:', err.message);
     });
     const messages = raw.map((m) => {
       const fromAddress = m.from?.emailAddress?.address || null;
@@ -560,7 +560,7 @@ router.get('/messages', async (req, res) => {
     });
     res.json({ mailbox: MAILBOX, messages });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to list messages:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to list messages:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to load the mailbox.' });
   }
 });
@@ -602,7 +602,7 @@ router.post('/messages/refresh-fields', express.json(), async (req, res) => {
     const graphIds = rows.map((r) => r?.id).filter(Boolean);
     const internetMessageIds = rows.map((r) => r?.internetMessageId).filter(Boolean);
     const liveFields = await getMessagesCategoriesAndFlagBatch(graphIds).catch((err) => {
-      console.error('Helpdesk Mailbox: quick refresh failed to pull live categories/flag:', err.response?.data || err.message);
+      console.error('Helpdesk Inbound: quick refresh failed to pull live categories/flag:', err.response?.data || err.message);
       return {};
     });
     const whoMap = db.getWhoMap(internetMessageIds);
@@ -629,7 +629,7 @@ router.post('/messages/refresh-fields', express.json(), async (req, res) => {
     }
     res.json({ fields });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to quick-refresh fields:', err.message);
+    console.error('Helpdesk Inbound: failed to quick-refresh fields:', err.message);
     res.status(502).json({ error: err.message || 'Failed to refresh fields.' });
   }
 });
@@ -687,7 +687,7 @@ async function getRawCategories() {
     data = categories.map((c) => ({ displayName: c.displayName, colorPreset: c.color }));
   } catch (err) {
     console.error(
-      'Helpdesk Mailbox: failed to read live master categories (needs MailboxSettings.Read), falling back to HELPDESK_CATEGORIES/HELPDESK_CATEGORY_COLOURS:',
+      'Helpdesk Inbound: failed to read live master categories (needs MailboxSettings.Read), falling back to HELPDESK_CATEGORIES/HELPDESK_CATEGORY_COLOURS:',
       err.response?.data || err.message
     );
     const names = new Set([...CATEGORY_NAMES_ENV_FALLBACK, ...Object.keys(CATEGORY_COLOURS_ENV_OVERRIDE)]);
@@ -736,6 +736,22 @@ router.get('/action-categories', (req, res) => {
   res.json({ categories: [...ACTION_REQUIRED_CATEGORIES] });
 });
 
+// Restore to Inbox's own two categories (by request, Dec 2026: "set the
+// category on the restored email to {PERSON} ... I will add a new
+// Category called 'Restored'. Add this one to the email as well") --
+// real, literal category names, same hardcoded-literal convention as
+// tagMessageWithTicketAction's own 'Sent to NEW'/'Sent to EXISTING'
+// below. "4. {PERSON}" is NOT a template to substitute the restorer's
+// own name into -- it is this mailbox's own real category name, confirmed
+// above (ACTION_REQUIRED_CATEGORIES' own comment: "both '4. {PERSON}'
+// (in) and '4. Filing' (not in) share the same number"). "Restored" is a
+// brand new category Amber is adding to the mailbox herself -- if it
+// doesn't exist yet when this runs, Graph just creates it on the
+// mailbox's own master list (same "harmless, not validated" behaviour as
+// every other category this dashboard ever sends, see POST
+// .../messages/:id/categories' own comment).
+const RESTORE_CATEGORIES = ['4. {PERSON}', 'Restored'];
+
 // subject/fromAddress are supplied by the client straight off the row it
 // already has in memory, for the audit log ONLY (what a technician saw
 // themselves move) -- never used to decide the Graph call itself, which
@@ -746,7 +762,7 @@ router.get('/action-categories', (req, res) => {
 router.post('/messages/:id/move', express.json(), async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   const destinationKey = req.body?.destinationKey;
@@ -771,7 +787,7 @@ router.post('/messages/:id/move', express.json(), async (req, res) => {
     });
     res.json({ ok: true });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to move message:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to move message:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to move the message.' });
   }
 });
@@ -790,7 +806,7 @@ router.post('/messages/:id/move', express.json(), async (req, res) => {
 router.post('/messages/:id/categories', express.json(), async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   const categories = req.body?.categories;
@@ -820,7 +836,7 @@ router.post('/messages/:id/categories', express.json(), async (req, res) => {
     });
     res.json({ ok: true });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to set categories:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to set categories:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to set categories.' });
   }
 });
@@ -833,7 +849,7 @@ const FLAG_STATUSES = new Set(['notFlagged', 'flagged', 'complete']);
 router.post('/messages/:id/flag', express.json(), async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   const flagStatus = req.body?.flagStatus;
@@ -858,7 +874,7 @@ router.post('/messages/:id/flag', express.json(), async (req, res) => {
     });
     res.json({ ok: true });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to set flag:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to set flag:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to set flag.' });
   }
 });
@@ -888,14 +904,14 @@ function cleanPlainTextBody(text) {
 router.get('/messages/:id/body', async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   try {
     const result = await getMessageBody(req.params.id);
     res.json({ body: cleanPlainTextBody(result.body), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to load message body:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to load message body:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to load the email body.' });
   }
 });
@@ -926,7 +942,7 @@ function safeEmlFilename(subject, messageId) {
 router.get('/messages/:id/eml', async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   try {
@@ -937,7 +953,7 @@ router.get('/messages/:id/eml', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, "'")}"`);
     res.send(buffer);
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to download .eml:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to download .eml:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to download the email.' });
   }
 });
@@ -1011,7 +1027,7 @@ function loadPresets(namesVar, prefix) {
       const envKey = presetEnvKey(prefix, name);
       const raw = process.env[envKey];
       if (raw === undefined) {
-        console.error(`Helpdesk Mailbox: ${namesVar} lists "${name}" but ${envKey} is not set in .env -- this preset will be skipped.`);
+        console.error(`Helpdesk Inbound: ${namesVar} lists "${name}" but ${envKey} is not set in .env -- this preset will be skipped.`);
         return null;
       }
       const { color, ...fields } = parseFieldValueList(raw);
@@ -1083,7 +1099,7 @@ async function createTicketWithCompleteRaceRetry(client, ticketFields, attempt =
   } catch (err) {
     const message = err.message || '';
     if (TICKET_COMPLETE_RACE_CONSTRAINT_RE.test(message) && attempt < MAX_ATTEMPTS) {
-      console.error(`Helpdesk Mailbox: ticket create hit Autotask's own completedDate race (attempt ${attempt}/${MAX_ATTEMPTS}) -- retrying shortly.`);
+      console.error(`Helpdesk Inbound: ticket create hit Autotask's own completedDate race (attempt ${attempt}/${MAX_ATTEMPTS}) -- retrying shortly.`);
       await new Promise((resolve) => setTimeout(resolve, 750 * attempt));
       return createTicketWithCompleteRaceRetry(client, ticketFields, attempt + 1);
     }
@@ -1208,7 +1224,7 @@ router.get('/assignable-resources', async (req, res) => {
   try {
     res.json({ resources: await getAssignableResources() });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to load assignable resources:', err.message);
+    console.error('Helpdesk Inbound: failed to load assignable resources:', err.message);
     res.status(502).json({ error: err.message || 'Failed to load assignable resources.' });
   }
 });
@@ -1271,7 +1287,7 @@ router.get('/ticket-field-options', async (req, res) => {
   try {
     res.json(await getTicketFieldOptions());
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to load ticket field options:', err.message);
+    console.error('Helpdesk Inbound: failed to load ticket field options:', err.message);
     res.status(502).json({ error: err.message || 'Failed to load ticket field options.' });
   }
 });
@@ -1295,7 +1311,7 @@ router.get('/ticket-url', async (req, res) => {
     const url = await getTicketUrl(matches[0].id);
     res.json({ url });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to resolve ticket URL:', err.message);
+    console.error('Helpdesk Inbound: failed to resolve ticket URL:', err.message);
     res.status(502).json({ error: err.message || 'Failed to resolve ticket URL.' });
   }
 });
@@ -1335,7 +1351,7 @@ router.get('/ticket-status', async (req, res) => {
       assignedResourceName,
     });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to resolve ticket status:', err.message);
+    console.error('Helpdesk Inbound: failed to resolve ticket status:', err.message);
     res.status(502).json({ error: err.message || 'Failed to resolve ticket status.' });
   }
 });
@@ -1364,7 +1380,7 @@ router.get('/ticket-config', async (req, res) => {
       myResourceId,
     });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to load ticket config:', err.message);
+    console.error('Helpdesk Inbound: failed to load ticket config:', err.message);
     res.status(502).json({ error: err.message || 'Failed to load ticket config.' });
   }
 });
@@ -1401,7 +1417,7 @@ router.get('/resolve-contact', async (req, res) => {
     const resolved = await resolveContactForAddress(address);
     res.json({ resolved });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to resolve contact for address:', err.message);
+    console.error('Helpdesk Inbound: failed to resolve contact for address:', err.message);
     res.status(502).json({ error: err.message || 'Failed to resolve contact.' });
   }
 });
@@ -1417,7 +1433,7 @@ router.get('/companies/search', async (req, res) => {
     const result = await resolveSingleCompany(client, q, null);
     res.json(result);
   } catch (err) {
-    console.error('Helpdesk Mailbox: company search failed:', err.message);
+    console.error('Helpdesk Inbound: company search failed:', err.message);
     res.status(502).json({ error: err.message || 'Company search failed.' });
   }
 });
@@ -1452,7 +1468,7 @@ router.get('/companies/:id/contacts/search', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('Helpdesk Mailbox: contact search failed:', err.message);
+    console.error('Helpdesk Inbound: contact search failed:', err.message);
     res.status(502).json({ error: err.message || 'Contact search failed.' });
   }
 });
@@ -1488,7 +1504,7 @@ async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { tit
       });
       attachmentResults.uploaded += 1;
     } catch (err) {
-      console.error(`Helpdesk Mailbox: failed to attach "${fullPath}" to ticket ${ticketId}:`, err.response?.data || err.message);
+      console.error(`Helpdesk Inbound: failed to attach "${fullPath}" to ticket ${ticketId}:`, err.response?.data || err.message);
       attachmentResults.failed.push({ name: fullPath, error: err.response?.data?.error?.message || err.message });
     }
   }
@@ -1499,7 +1515,7 @@ async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { tit
     const rawMime = await getMessageRawMime(messageId);
     await uploadAttachment(`Original Email - ${title}`, `${ticketNumber || 'original-email'}.eml`, 'message/rfc822', rawMime);
   } catch (err) {
-    console.error(`Helpdesk Mailbox: failed to fetch raw MIME for ticket ${ticketId}:`, err.response?.data || err.message);
+    console.error(`Helpdesk Inbound: failed to fetch raw MIME for ticket ${ticketId}:`, err.response?.data || err.message);
     attachmentResults.failed.push({ name: 'Original email (.eml)', error: err.message });
   }
 
@@ -1510,7 +1526,7 @@ async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { tit
       const rawAttachments = realAttachments(await getMessageAttachments(messageId));
       for (const a of rawAttachments) {
         const contentBytes = await getMessageAttachmentContent(messageId, a.id).catch((err) => {
-          console.error(`Helpdesk Mailbox: failed to fetch content for attachment "${a.name}":`, err.message);
+          console.error(`Helpdesk Inbound: failed to fetch content for attachment "${a.name}":`, err.message);
           return null;
         });
         if (!contentBytes) {
@@ -1520,7 +1536,7 @@ async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { tit
         await uploadAttachment(a.name, a.name, a.contentType || 'application/octet-stream', contentBytes);
       }
     } catch (err) {
-      console.error('Helpdesk Mailbox: failed to load attachments:', err.message);
+      console.error('Helpdesk Inbound: failed to load attachments:', err.message);
     }
   }
   return attachmentResults;
@@ -1537,7 +1553,7 @@ async function uploadEmailAttachmentsToTicket(client, ticketId, messageId, { tit
 router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   const messageId = req.params.id;
@@ -1638,7 +1654,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       try {
         await client.axios.patch('/Tickets', { id: ticketId, status: requestedStatus });
       } catch (err) {
-        console.error(`Helpdesk Mailbox: ticket ${ticketId} created but failed to correct its status to ${requestedStatus}:`, err.response?.data || err.message);
+        console.error(`Helpdesk Inbound: ticket ${ticketId} created but failed to correct its status to ${requestedStatus}:`, err.response?.data || err.message);
         statusCorrectionError = err.response?.data?.error?.message || err.message || 'Failed to set the ticket to the requested status.';
       }
     }
@@ -1650,12 +1666,12 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     // Description/Resolution, so it survives either being edited later.
     if (note) {
       await client.ticketNotes.create(ticketId, {
-        title: `Email added via Helpdesk Mailbox`,
+        title: `Email added via Helpdesk Inbound`,
         description: note,
         noteType: TICKET_NOTE_TYPE_ID,
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
       }).catch((err) => {
-        console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to add the note:`, err.response?.data || err.message);
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to add the note:`, err.response?.data || err.message);
       });
     }
 
@@ -1674,7 +1690,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
         ticketFields.assignedResourceID ? getResourceName(client, ticketFields.assignedResourceID) : Promise.resolve(null),
       ]);
       const summaryLines = [
-        `Ticket created via Helpdesk Mailbox by ${actor.name} (${actor.email}).`,
+        `Ticket created via Helpdesk Inbound by ${actor.name} (${actor.email}).`,
         '',
         `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
         '',
@@ -1706,13 +1722,13 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
         categories: Array.isArray(body.categories) ? body.categories : [],
       });
       await client.ticketNotes.create(ticketId, {
-        title: `Ticket Created via Helpdesk Mailbox`,
+        title: `Ticket Created via Helpdesk Inbound`,
         description: summaryLines.join('\n'),
         noteType: TICKET_NOTE_TYPE_ID,
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
       });
     } catch (err) {
-      console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to add the operator audit note:`, err.response?.data || err.message);
+      console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to add the operator audit note:`, err.response?.data || err.message);
     }
 
     // Additional Note (by request, Dec 2026) -- a second, optional note,
@@ -1720,12 +1736,12 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     // entry in the ticket's note history.
     if (additionalNote) {
       await client.ticketNotes.create(ticketId, {
-        title: `Additional Note - Helpdesk Mailbox`,
+        title: `Additional Note - Helpdesk Inbound`,
         description: additionalNote,
         noteType: TICKET_NOTE_TYPE_ID,
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
       }).catch((err) => {
-        console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to add the additional note:`, err.response?.data || err.message);
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to add the additional note:`, err.response?.data || err.message);
       });
     }
 
@@ -1749,7 +1765,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       const ticketColumnKey = body.internetMessageId || messageId;
       db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
     } else {
-      console.error(`Helpdesk Mailbox: ticket ${ticketId} created but no ticketNumber came back -- Ticket column left untouched.`);
+      console.error(`Helpdesk Inbound: ticket ${ticketId} created but no ticketNumber came back -- Ticket column left untouched.`);
     }
 
     // Same reasoning as Add to Existing Ticket's own fix -- never move
@@ -1763,14 +1779,14 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
         await moveMessageToTicketFolder(messageId);
       } catch (err) {
         moved = false;
-        console.error(`Helpdesk Mailbox: ticket ${ticketNumber} created but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
       }
     }
 
     const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
     res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to create ticket:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to create ticket:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
   }
 });
@@ -1786,7 +1802,7 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
 router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
-      error: 'Helpdesk Mailbox is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
     });
   }
   const messageId = req.params.id;
@@ -1828,7 +1844,7 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     // Always add the email as a real TicketNote first.
     if (note) {
       await client.ticketNotes.create(ticketId, {
-        title: `Email added via Helpdesk Mailbox`,
+        title: `Email added via Helpdesk Inbound`,
         description: note,
         noteType: TICKET_NOTE_TYPE_ID,
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
@@ -1870,7 +1886,7 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       try {
         await client.axios.patch('/Tickets', patchFields);
       } catch (err) {
-        console.error(`Helpdesk Mailbox: added note to ticket ${ticketNumber} but failed to update it:`, err.response?.data || err.message);
+        console.error(`Helpdesk Inbound: added note to ticket ${ticketNumber} but failed to update it:`, err.response?.data || err.message);
         fieldUpdateError = err.response?.data?.error?.message || err.message || 'Failed to update the ticket.';
       }
     }
@@ -1892,7 +1908,7 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
         appendAssignedResourceId ? getResourceName(client, appendAssignedResourceId) : Promise.resolve(null),
       ]);
       const lines = [
-        `Email added to ticket ${ticketNumber} via Helpdesk Mailbox by ${actor.name} (${actor.email}).`,
+        `Email added to ticket ${ticketNumber} via Helpdesk Inbound by ${actor.name} (${actor.email}).`,
         '',
         `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
         '',
@@ -1934,20 +1950,20 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
         categories: Array.isArray(body.categories) ? body.categories : [],
       });
       await client.ticketNotes.create(ticketId, {
-        title: `Added to Ticket via Helpdesk Mailbox`,
+        title: `Added to Ticket via Helpdesk Inbound`,
         description: lines.join('\n'),
         noteType: TICKET_NOTE_TYPE_ID,
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
       });
     } catch (err) {
-      console.error(`Helpdesk Mailbox: added to ticket ${ticketNumber} but failed to add the operator audit note:`, err.response?.data || err.message);
+      console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} but failed to add the operator audit note:`, err.response?.data || err.message);
     }
 
     // Additional Note -- created LAST (by request, Dec 2026 -- see
     // above) so it's the final entry in the ticket's note history.
     if (additionalNote) {
       await client.ticketNotes.create(ticketId, {
-        title: `Additional Note - Helpdesk Mailbox`,
+        title: `Additional Note - Helpdesk Inbound`,
         description: additionalNote,
         noteType: TICKET_NOTE_TYPE_ID,
         publish: TICKET_ATTACHMENT_PUBLISH_ID,
@@ -1982,14 +1998,14 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
         await moveMessageToTicketFolder(messageId);
       } catch (err) {
         moved = false;
-        console.error(`Helpdesk Mailbox: added to ticket ${ticketNumber} but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+        console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
       }
     }
 
     const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
     res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, fieldUpdateError });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to add to existing ticket:', err.response?.data || err.message);
+    console.error('Helpdesk Inbound: failed to add to existing ticket:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.' });
   }
 });
@@ -2109,7 +2125,7 @@ router.get('/activity-log', (req, res) => {
     const combined = [...moves, ...categoryFlagChanges, ...ticketActions].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, limit);
     res.json({ entries: combined });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to load activity log:', err.message);
+    console.error('Helpdesk Inbound: failed to load activity log:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -2124,15 +2140,52 @@ router.get('/activity-log', (req, res) => {
 // internetMessageId, then move THAT id back to Inbox.
 router.post('/activity-log/restore', express.json(), async (req, res) => {
   try {
-    const { internetMessageId, destinationKey } = req.body || {};
+    const { internetMessageId, destinationKey, subject, fromAddress } = req.body || {};
     if (!internetMessageId) return res.status(400).json({ error: 'internetMessageId is required.' });
     if (!destinationKey) return res.status(400).json({ error: 'destinationKey is required.' });
     const folderId =
       destinationKey === TICKET_FOLDER_RESTORE_KEY ? await resolveMoveAfterTicketFolderId() : await resolveDestinationFolderId(destinationKey);
-    await restoreMessageToInbox(internetMessageId, folderId);
-    res.json({ ok: true });
+    const { newMessageId, categories: beforeCategories } = await restoreMessageToInbox(internetMessageId, folderId);
+    const actor = actorFrom(req);
+
+    // Tag + reassign on restore (by request, Dec 2026 -- see
+    // RESTORE_CATEGORIES' own comment above) -- best-effort, same as
+    // every other "ticket/note already happened, a side-effect after it
+    // failing shouldn't look like the restore itself failed" reasoning
+    // elsewhere in this file: the message IS back in the Inbox either
+    // way, so a tagging hiccup is reported, not thrown.
+    let afterCategories = beforeCategories;
+    if (newMessageId) {
+      try {
+        afterCategories = Array.from(new Set([...(beforeCategories || []), ...RESTORE_CATEGORIES]));
+        await setMessageCategories(newMessageId, afterCategories);
+        db.recordCategoryFlagChange({
+          userEmail: actor.email,
+          userName: actor.name,
+          messageId: newMessageId,
+          internetMessageId,
+          subject: subject || null,
+          fromAddress: fromAddress || null,
+          action: 'categories',
+          before: (beforeCategories || []).join(', ') || '(none)',
+          after: afterCategories.join(', ') || '(none)',
+          categories: afterCategories,
+        });
+      } catch (err) {
+        console.error('Helpdesk Inbound: restored message but failed to tag its categories:', err.response?.data || err.message);
+      }
+    } else {
+      console.error(`Helpdesk Inbound: restored message ${internetMessageId} but Graph's move response had no new id -- categories left untouched.`);
+    }
+
+    // Who (by request, Dec 2026 -- "set Who to the person restoring the
+    // email") -- always the actor who clicked Restore, unconditionally,
+    // same as every other Who change on this page.
+    db.setWho(internetMessageId, actor.name, { userEmail: actor.email, userName: actor.name });
+
+    res.json({ ok: true, categories: afterCategories });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to restore message to Inbox:', err.message);
+    console.error('Helpdesk Inbound: failed to restore message to Inbox:', err.message);
     res.status(502).json({ error: err.message || 'Failed to restore message to Inbox.' });
   }
 });
@@ -2141,7 +2194,7 @@ router.get('/learned-rules', (req, res) => {
   try {
     res.json({ rules: db.listRules() });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to list learned rules:', err.message);
+    console.error('Helpdesk Inbound: failed to list learned rules:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -2150,7 +2203,7 @@ router.get('/learned-rules/:id/history', (req, res) => {
   try {
     res.json({ history: db.listRuleHistory(Number(req.params.id)) });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to load learned rule history:', err.message);
+    console.error('Helpdesk Inbound: failed to load learned rule history:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -2187,7 +2240,7 @@ router.delete('/learned-rules/:id', (req, res) => {
     if (!deleted) return res.status(404).json({ error: 'Rule not found.' });
     res.json({ ok: true });
   } catch (err) {
-    console.error('Helpdesk Mailbox: failed to delete learned rule:', err.message);
+    console.error('Helpdesk Inbound: failed to delete learned rule:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
