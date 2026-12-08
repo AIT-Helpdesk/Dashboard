@@ -8,6 +8,7 @@ export const label = "Subscriptions Expiring";
 // restore instantly instead of coming back blank.
 let lastWindow = "7";
 let lastFilter = "";
+let lastSubscriptionIdFilter = "";
 let lastData = null;
 
 // Whichever mount() is CURRENTLY on screen registers its own render()
@@ -44,6 +45,8 @@ export function mount(container) {
         </select>
         <label for="client-input">Client</label>
         <input type="text" id="client-input" name="client" placeholder="optional, e.g. Acme* (wildcards with *)" />
+        <label for="subscription-id-input">Subscription ID</label>
+        <input type="text" id="subscription-id-input" name="subscriptionId" placeholder="optional (wildcards with *)" />
         <button type="submit" id="load-button">Load</button>
       </form>
     </header>
@@ -55,6 +58,7 @@ export function mount(container) {
   const form = container.querySelector('#filter-form');
   const windowInput = container.querySelector('#window-input');
   const clientInput = container.querySelector('#client-input');
+  const subscriptionIdInput = container.querySelector('#subscription-id-input');
   const loadButton = container.querySelector('#load-button');
   const statusEl = container.querySelector('#status');
   const summaryEl = container.querySelector('#summary');
@@ -62,6 +66,7 @@ export function mount(container) {
 
   windowInput.value = lastWindow;
   clientInput.value = lastFilter;
+  subscriptionIdInput.value = lastSubscriptionIdFilter;
 
   // This mount is now the active one -- see activeRender's own comment
   // up top.
@@ -69,10 +74,10 @@ export function mount(container) {
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    load(windowInput.value, clientInput.value);
+    load(windowInput.value, clientInput.value, subscriptionIdInput.value);
   });
 
-  async function load(windowKey, clientFilter) {
+  async function load(windowKey, clientFilter, subscriptionIdFilter) {
     loadButton.disabled = true;
     statusEl.hidden = false;
     statusEl.className = 'status';
@@ -87,11 +92,13 @@ export function mount(container) {
       // and fetches fresh regardless.
       const params = new URLSearchParams({ window: windowKey });
       if (clientFilter) params.set('client', clientFilter);
+      if (subscriptionIdFilter) params.set('subscriptionId', subscriptionIdFilter);
       const res = await fetch(`/api/subscriptions-expiring?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       lastWindow = windowKey;
       lastFilter = clientFilter;
+      lastSubscriptionIdFilter = subscriptionIdFilter;
       lastData = data;
       activeRender(data);
     } catch (err) {
@@ -105,7 +112,10 @@ export function mount(container) {
   function render(data) {
     statusEl.hidden = true;
 
-    const filterSuffix = data.filterTerm ? ` matching "${escapeHtml(data.filterTerm)}"` : '';
+    const filterClauses = [];
+    if (data.filterTerm) filterClauses.push(`client "${escapeHtml(data.filterTerm)}"`);
+    if (data.subscriptionIdTerm) filterClauses.push(`Subscription ID "${escapeHtml(data.subscriptionIdTerm)}"`);
+    const filterSuffix = filterClauses.length ? ` matching ${filterClauses.join(' and ')}` : '';
     summaryEl.hidden = false;
     summaryEl.innerHTML = `<strong>${data.totalCount}</strong> subscription${data.totalCount === 1 ? '' : 's'} -- ${escapeHtml(data.windowLabel)}${filterSuffix}<span class="inline-subtext"> -- as of ${formatDateTime(data.asOf)}</span>`;
 
@@ -160,7 +170,7 @@ export function mount(container) {
     const table = document.createElement('table');
     table.innerHTML = `
       <thead>
-        <tr><th>Client</th><th>Subscription</th><th>Status</th><th>Auto-Renews</th><th>Term</th><th>Expires</th><th>Days</th></tr>
+        <tr><th>Client</th><th>Subscription</th><th>Subscription ID</th><th>Status</th><th>Auto-Renews</th><th>Term</th><th>Expires</th><th>Days</th></tr>
       </thead>
       <tbody>
         ${rows
@@ -169,6 +179,7 @@ export function mount(container) {
           <tr>
             <td>${escapeHtml(r.clientName)}</td>
             <td>${escapeHtml(r.name)}</td>
+            <td class="ticket-number">${escapeHtml(String(r.id))}</td>
             <td${r.status === 'pending' ? ' class="cell-flag-blue"' : ''}>${escapeHtml(r.status === 'hold' ? 'On Hold' : capitalize(r.status))}</td>
             <td class="${r.autoRenews ? 'cell-flag-green' : 'cell-flag-red'}">${r.autoRenews ? 'Yes' : 'No'}</td>
             <td class="ticket-number">${formatPeriod(r.term)}</td>

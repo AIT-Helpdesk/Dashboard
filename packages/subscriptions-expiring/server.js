@@ -34,7 +34,7 @@ function daysBetween(fromDateStr, toDateStr) {
   return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / msPerDay);
 }
 
-async function buildReport(windowKey, filterTerm) {
+async function buildReport(windowKey, filterTerm, subscriptionIdTerm) {
   const token = await getToken();
   const win = WINDOWS[windowKey];
 
@@ -60,6 +60,10 @@ async function buildReport(windowKey, filterTerm) {
     if (daysUntilExpiry < win.minDays || daysUntilExpiry > win.maxDays) continue;
     const clientName = customerNameById.get(s.customerId) || `Customer #${s.customerId}`;
     if (filterTerm && !matchesWildcard(clientName, filterTerm)) continue;
+    // Subscription ID, by request -- same wildcard convention as every
+    // other search box on this page (and the identical feature already
+    // on Ingram Subscriptions), matched against the id's string form.
+    if (subscriptionIdTerm && !matchesWildcard(String(s.id), subscriptionIdTerm)) continue;
     rows.push({
       customerId: s.customerId,
       clientName,
@@ -89,6 +93,7 @@ async function buildReport(windowKey, filterTerm) {
     window: windowKey,
     windowLabel: win.label,
     filterTerm: filterTerm || null,
+    subscriptionIdTerm: subscriptionIdTerm || null,
     today,
     totalCount: rows.length,
     rows,
@@ -103,16 +108,16 @@ const REPORT_CACHE_TTL_MS = 20 * 60 * 1000; // 20 min -- same convention as ever
 const reportCacheByKey = new Map(); // key -> { data, expiresAt }
 const inFlightByKey = new Map(); // key -> Promise, so concurrent cold-cache requests for the same key share one build
 
-function cacheKeyFor(windowKey, filterTerm) {
-  return `${windowKey}|${(filterTerm || '').trim().toLowerCase()}`;
+function cacheKeyFor(windowKey, filterTerm, subscriptionIdTerm) {
+  return `${windowKey}|${(filterTerm || '').trim().toLowerCase()}|${(subscriptionIdTerm || '').trim().toLowerCase()}`;
 }
 
-async function getReport(windowKey, filterTerm, force) {
-  const key = cacheKeyFor(windowKey, filterTerm);
+async function getReport(windowKey, filterTerm, subscriptionIdTerm, force) {
+  const key = cacheKeyFor(windowKey, filterTerm, subscriptionIdTerm);
   const cached = reportCacheByKey.get(key);
   if (!force && cached && Date.now() < cached.expiresAt) return cached.data;
   if (!inFlightByKey.has(key)) {
-    const build = buildReport(windowKey, filterTerm)
+    const build = buildReport(windowKey, filterTerm, subscriptionIdTerm)
       .then((data) => {
         reportCacheByKey.set(key, { data, expiresAt: Date.now() + REPORT_CACHE_TTL_MS });
         return data;
@@ -133,7 +138,7 @@ router.get('/', async (req, res) => {
     return res.status(400).json({ error: `Query param "window" must be one of: ${Object.keys(WINDOWS).join(', ')}.` });
   }
   try {
-    const data = await getReport(windowKey, req.query.client, req.query.force === 'true');
+    const data = await getReport(windowKey, req.query.client, req.query.subscriptionId, req.query.force === 'true');
     res.json(data);
   } catch (err) {
     console.error(err);
