@@ -7,6 +7,16 @@ export const label = "Helpdesk Inbound";
 let lastMessages = null;
 let lastMailbox = null;
 
+// Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) -- a genuinely separate data
+// source from the main Inbox's own `messages` array (a different
+// mailbox entirely), so it gets its OWN module-scope cache, same
+// "survives navigate away and back" convention as lastMessages above,
+// rather than being folded into HDM_TABS/messageMatchesTab's content-
+// classification scheme.
+let lastFilingMessages = null;
+let lastFilingMailbox = null;
+let lastFilingError = null;
+
 // Inbox tabs (by request, Dec 2026) -- NOT mutually exclusive, a message
 // can match several of these at once (server.js computes each flag
 // independently). "Other" is derived purely client-side (none of the
@@ -281,14 +291,17 @@ function closeMoveConfirmPopup() {
 // is clicked; clicking anywhere else, scrolling, or Escape dismiss it
 // with no action -- same behaviour as every other dismissable popup
 // here.
-function showMoveConfirmPopup(anchorEl, messageHtml, colorClassName, onConfirm) {
+// `buttonLabel` (by request, Dec 2026 -- added for Filing's own "Send to
+// Ticket" confirmation, which isn't a move at all) defaults to "Move" so
+// every existing call site above is unaffected.
+function showMoveConfirmPopup(anchorEl, messageHtml, colorClassName, onConfirm, buttonLabel) {
   closeMoveConfirmPopup();
 
   const popup = document.createElement('div');
   popup.className = 'hdm-move-confirm-popup';
   popup.innerHTML = `
     <span class="hdm-move-confirm-text">${messageHtml}</span>
-    <button type="button" class="hdm-move-confirm-btn ${colorClassName || 'hdm-move-btn--green'}">Move</button>
+    <button type="button" class="hdm-move-confirm-btn ${colorClassName || 'hdm-move-btn--green'}">${escapeHtml(buttonLabel || 'Move')}</button>
   `;
   document.body.appendChild(popup);
 
@@ -688,11 +701,19 @@ export function mount(container) {
       const colorClass = t.colorClass ? ` ${t.colorClass}` : '';
       return `<button type="button" class="rmmf-tab${activeClass}${colorClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
     }).join('');
-    tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>`;
+    // Filing (AUTO_ATTACH_MAILBOX, Dec 2026) -- always rendered, last,
+    // regardless of count/showAllTabsChecked: it's a separate mailbox's
+    // own queue, not a content classification of `messages` like every
+    // other tab here, so the usual "hide when empty" rule doesn't apply.
+    const filingCount = lastFilingMessages ? lastFilingMessages.length : 0;
+    const filingActiveClass = activeTab === 'filing' ? ' rmmf-tab--active' : '';
+    const filingTabHtml = `<button type="button" class="rmmf-tab${filingActiveClass} hdm-tab--filing" data-tab-key="filing">Filing (${filingCount})</button>`;
+    tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>${filingTabHtml}`;
     tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tabKey;
         renderResults(lastMessages, lastMailbox);
+        if (activeTab === 'filing') return;
         // Also pull fresh Who/Categories/Flag/Ticket for the tab just
         // switched to, rather than waiting for the next scheduled quick-
         // refresh tick (by request, Dec 2026 -- "or on a tab that a user
@@ -706,6 +727,19 @@ export function mount(container) {
       showAllTabsChecked = e.target.checked;
       renderTabs(messages);
     });
+  }
+
+  // Filing tab's own data source (AUTO_ATTACH_MAILBOX) -- a separate
+  // fetch from the main Inbox's /messages, called alongside it from
+  // loadMessages() below. Throws on failure; the caller decides what
+  // that means for the rest of the page (never blocks the main Inbox).
+  async function loadFilingMessages() {
+    const res = await fetch('/api/helpdesk-mailbox/filing-messages');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    lastFilingMessages = data.messages;
+    lastFilingMailbox = data.mailbox;
+    lastFilingError = null;
   }
 
   async function loadMessages() {
@@ -742,6 +776,17 @@ export function mount(container) {
         ensureActionCategories().catch((err) => {
           console.error('Helpdesk Inbound: failed to load the action-required category list:', err);
           return null;
+        }),
+        // Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) -- loaded/refreshed
+        // alongside the main Inbox every time, by request ("when a load
+        // or refresh of the Helpdesk Inbound page occurs"). Best-effort,
+        // same reasoning as the others above: if this mailbox isn't
+        // configured/reachable yet, the main Inbox still loads fine --
+        // the Filing tab just shows an error instead of a list.
+        loadFilingMessages().catch((err) => {
+          console.error('Helpdesk Inbound: failed to load Filing messages:', err);
+          lastFilingMessages = null;
+          lastFilingError = err.message;
         }),
       ]);
       const data = await messagesRes.json();
@@ -782,6 +827,13 @@ export function mount(container) {
     // "(N)" label covers it now that tabs have counts (by request).
     renderTabs(messages);
     resultsEl.innerHTML = '';
+    // Filing (AUTO_ATTACH_MAILBOX) is a separate dataset entirely --
+    // never goes through messageMatchesTab()/hdmFilterMessages() below,
+    // those all operate on the main Inbox's own `messages`.
+    if (activeTab === 'filing') {
+      renderFilingResults();
+      return;
+    }
     if (messages.length === 0) {
       resultsEl.innerHTML = '<p class="status">Inbox is empty.</p>';
       return;
@@ -803,6 +855,270 @@ export function mount(container) {
         if (hdmFocusedSelectionStart != null) input.setSelectionRange(hdmFocusedSelectionStart, hdmFocusedSelectionStart);
       }
     }
+  }
+
+  // Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) -- own columns (Received,
+  // From, Who, Ticket, Subject, Send to Ticket), own selection/send
+  // wiring, deliberately much simpler than the main table above (no
+  // sort/filter row, no Move column, no Categories/Flag/Learned/Files --
+  // none of that applies to a separate mailbox that's only ever passed
+  // through here on its way to a ticket).
+  function renderFilingResults() {
+    if (lastFilingMessages === null) {
+      resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(lastFilingError || 'Failed to load the Filing mailbox.')}</p>`;
+      return;
+    }
+    if (lastFilingMessages.length === 0) {
+      resultsEl.innerHTML = '<p class="status">No emails in the Filing mailbox.</p>';
+      return;
+    }
+    const tableGroup = buildFilingTableGroup(lastFilingMessages);
+    resultsEl.appendChild(tableGroup);
+    wireFilingSelectionAndSend(tableGroup, lastFilingMessages);
+  }
+
+  function filingMessageRowHtml(m) {
+    return `
+      <tr>
+        <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}" /></td>
+        <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
+        <td>${fromHtml(m)}</td>
+        <td class="hdm-col-center">${whoButtonHtml(m)}</td>
+        <td class="hdm-ticket-cell">
+          <input type="text" class="hdm-ticket-input hdm-filing-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
+        </td>
+        <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
+        <td class="hdm-col-center">
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' disabled'}>Send to Ticket</button>
+        </td>
+      </tr>`;
+  }
+
+  function buildFilingTableGroup(messages) {
+    const group = document.createElement('div');
+    group.className = 'resource-group hdm-table-wrap';
+    const rowsHtml = messages.map(filingMessageRowHtml).join('');
+    group.innerHTML = `
+      <table class="hdm-table">
+        <thead>
+          <tr class="hdm-bulk-row">
+            <th colspan="6" class="hdm-bulk-bar-count">No messages selected</th>
+            <th class="hdm-col-center"><button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-bulk-send-btn" disabled>Send to Ticket</button></th>
+          </tr>
+          <tr class="shaded-row">
+            <th class="hdm-col-center"><input type="checkbox" class="hdm-filing-select-all" title="Select all" /></th>
+            <th>Received</th>
+            <th>From</th>
+            <th class="hdm-col-center">Who</th>
+            <th>Ticket</th>
+            <th>Subject</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    `;
+    return group;
+  }
+
+  // Mirrors wireSelectionAndMoves()'s own checkbox/Who/Ticket wiring
+  // (same classes renamed hdm-filing-*, same saveWho()/saveTicket()
+  // shape) plus the Send to Ticket action itself, single-row and bulk.
+  // Kept separate from wireSelectionAndMoves() rather than merged in --
+  // the two tables are never on screen at the same time (activeTab
+  // picks one), and Filing has no Move/Categories/Flag/Learned concepts
+  // to share.
+  function wireFilingSelectionAndSend(group, messages) {
+    const selectAll = group.querySelector('.hdm-filing-select-all');
+    const rowCheckboxes = () => [...group.querySelectorAll('.hdm-filing-row-select')];
+    const bulkSendBtn = group.querySelector('.hdm-filing-bulk-send-btn');
+
+    function updateSelectionState() {
+      const boxes = rowCheckboxes();
+      const checked = boxes.filter((cb) => cb.checked);
+      group.querySelector('.hdm-bulk-bar-count').textContent =
+        checked.length === 0 ? 'No messages selected' : `${checked.length} selected`;
+      if (bulkSendBtn) bulkSendBtn.disabled = checked.length === 0;
+      if (selectAll) {
+        selectAll.checked = boxes.length > 0 && checked.length === boxes.length;
+        selectAll.indeterminate = checked.length > 0 && checked.length < boxes.length;
+      }
+    }
+
+    selectAll?.addEventListener('change', () => {
+      rowCheckboxes().forEach((cb) => (cb.checked = selectAll.checked));
+      updateSelectionState();
+    });
+    rowCheckboxes().forEach((cb) => cb.addEventListener('change', updateSelectionState));
+
+    // Who -- identical shape to wireSelectionAndMoves()'s own version
+    // (same /messages/:id/who route, mailbox-agnostic -- see server.js's
+    // own comment on that route).
+    async function saveWho(button, messageId, m, who) {
+      button.disabled = true;
+      try {
+        const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(messageId)}/who`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ who, internetMessageId: m?.internetMessageId || null }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        if (m) m.who = data.who;
+        button.innerHTML = whoButtonContentHtml(data.who);
+        button.classList.toggle('hdm-who-btn--unset', !data.who);
+      } catch (err) {
+        alert(`Error saving who: ${err.message}`);
+      } finally {
+        button.disabled = false;
+      }
+    }
+    group.querySelectorAll('.hdm-who-btn').forEach((button) => {
+      button.addEventListener('click', () => {
+        const messageId = button.dataset.id;
+        const m = messages.find((x) => x.id === messageId);
+        showWhoPopup(button, m?.who || '', (who) => saveWho(button, messageId, m, who));
+      });
+    });
+
+    // Ticket -- same save-on-blur/Enter shape as the main table's own
+    // .hdm-ticket-input, except toggling THIS table's own Send to Ticket
+    // button (live, as-you-type) instead of an Open-ticket link.
+    group.querySelectorAll('.hdm-filing-ticket-input').forEach((input) => {
+      const row = input.closest('tr');
+      const sendBtn = row?.querySelector('.hdm-send-to-ticket-btn');
+      input.addEventListener('input', () => {
+        if (sendBtn) sendBtn.disabled = !isValidTicketNumber(input.value);
+      });
+      const saveTicket = async () => {
+        const m = messages.find((x) => x.id === input.dataset.id);
+        if (!m) return;
+        const value = input.value.trim();
+        if (value === (m.ticket || '')) return;
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/ticket`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ticket: value, internetMessageId: m.internetMessageId || null }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          m.ticket = data.ticket;
+          input.value = data.ticket;
+          if (sendBtn) sendBtn.disabled = !isValidTicketNumber(data.ticket);
+        } catch (err) {
+          alert(`Error saving ticket: ${err.message}`);
+          input.value = m.ticket || '';
+          if (sendBtn) sendBtn.disabled = !isValidTicketNumber(m.ticket);
+        }
+      };
+      input.addEventListener('blur', saveTicket);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') input.blur();
+      });
+    });
+
+    // Send to Ticket -- one email, filed to WHATEVER ticket number is
+    // currently in that row's own Ticket input (not a shared destination
+    // like Move's bulk row, since every row can target a different
+    // ticket). On success: remove the row from view (the email moved to
+    // AUTO_ATTACH_MOVE_AFTER_SEND server-side, so it won't be in the
+    // list on the next refresh either) and show the real ticket number
+    // with a link, same "prominent confirmation" convention Create
+    // Ticket's own modal uses.
+    async function sendOne(row, m) {
+      const ticketNumber = row.querySelector('.hdm-filing-ticket-input')?.value.trim();
+      if (!isValidTicketNumber(ticketNumber)) return false;
+      row.querySelectorAll('button, input').forEach((el) => (el.disabled = true));
+      try {
+        const res = await fetch(`/api/helpdesk-mailbox/filing-messages/${encodeURIComponent(m.id)}/send-to-ticket`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ticketNumber,
+            internetMessageId: m.internetMessageId || null,
+            subject: m.subject || null,
+            fromAddress: m.fromAddress || null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        lastFilingMessages = lastFilingMessages.filter((x) => x.id !== m.id);
+        row.remove();
+        updateSelectionState();
+        renderTabs(lastMessages || []);
+        let note = `Filed to ticket ${data.ticketNumber}.`;
+        if (data.attachments?.failed?.length) {
+          note += ` ${data.attachments.failed.length} attachment(s) failed to upload -- check the console.`;
+        }
+        if (!data.moved) note += ' (Could not move the email to the Filed folder -- check the console.)';
+        if (data.ticketUrl) {
+          const openNow = confirm(`${note}\n\nOpen the ticket now?`);
+          if (openNow) window.open(data.ticketUrl, '_blank', 'noopener,width=1200,height=900');
+        } else {
+          alert(note);
+        }
+        return true;
+      } catch (err) {
+        row.querySelectorAll('button, input').forEach((el) => (el.disabled = false));
+        alert(`Error sending to ticket: ${err.message}`);
+        return false;
+      }
+    }
+
+    group.querySelectorAll('.hdm-send-to-ticket-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const row = btn.closest('tr');
+        const m = messages.find((x) => x.id === btn.dataset.id);
+        if (!m) return;
+        const ticketNumber = row.querySelector('.hdm-filing-ticket-input')?.value.trim();
+        showMoveConfirmPopup(
+          btn,
+          `Send this email to ticket <strong>${escapeHtml(ticketNumber)}</strong>?`,
+          null,
+          () => sendOne(row, m),
+          'Send to Ticket'
+        );
+      });
+    });
+
+    bulkSendBtn?.addEventListener('click', () => {
+      const checked = rowCheckboxes().filter((cb) => cb.checked);
+      if (checked.length === 0) return;
+      const count = checked.length;
+      showMoveConfirmPopup(
+        bulkSendBtn,
+        `Send ${count} email${count === 1 ? '' : 's'} to their own ticket number${count === 1 ? '' : 's'}?`,
+        null,
+        async () => {
+          bulkSendBtn.disabled = true;
+          let sent = 0;
+          let skipped = 0;
+          let failed = 0;
+          for (const cb of checked) {
+            const row = cb.closest('tr');
+            const m = messages.find((x) => x.id === cb.dataset.id);
+            const ticketNumber = row?.querySelector('.hdm-filing-ticket-input')?.value.trim();
+            if (!m || !isValidTicketNumber(ticketNumber)) {
+              skipped++;
+              continue;
+            }
+            const ok = await sendOne(row, m);
+            if (ok) sent++;
+            else failed++;
+          }
+          updateSelectionState();
+          if (skipped > 0 || failed > 0) {
+            alert(`Sent ${sent} of ${count}. ${skipped} skipped (no valid ticket number), ${failed} failed -- check the console, or try again.`);
+          }
+        },
+        'Send to Ticket'
+      );
+    });
+
+    updateSelectionState();
   }
 
   function wireSortAndFilters(group) {
@@ -2409,37 +2725,60 @@ export function mount(container) {
   // server.js's own job, not this function's). Same .history-modal-*
   // shell as openSetCategoriesModal above.
   async function openCreateTicketModal(m) {
-    const overlay = document.createElement('div');
-    overlay.className = 'history-modal-overlay';
-    // Computed up front (not down with the rest of state) so the modal's
+    // Computed up front (not down with the rest of state) so the window's
     // own header can reflect it immediately, by request ("Create/Append
     // to Ticket..." rather than always just "Create Ticket" when a
     // ticket number's already present).
     const hasExistingTicket = isValidTicketNumber(m.ticket);
-    overlay.innerHTML = `
-      <div class="history-modal-panel hdm-ticket-modal-panel">
-        <div class="history-modal-panel-header">
-          <span>${hasExistingTicket ? 'Create/Append to Ticket ...' : 'Create Ticket'}</span>
-          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
-        </div>
-        <div class="history-modal-body"><p class="status">Loading...</p></div>
+    // A real separate window now, not a modal overlay (by request, Dec
+    // 2026 -- "it closes when you move the mouse away") -- same
+    // window.open() boilerplate as openRulesManagementModal()/
+    // openActivityLogWindow() above. A dedicated named window re-focuses
+    // on repeat clicks instead of stacking duplicates, and since there's
+    // no backdrop and no mouseleave handler, nothing about where the
+    // mouse is can ever close it -- only the close button, Escape, or the
+    // window's own native close control.
+    const win = window.open('', 'hdmCreateTicketWindow', 'width=760,height=900,resizable=yes,scrollbars=yes');
+    if (!win) {
+      alert('Could not open the Create Ticket window -- check your browser is not blocking popups for this site.');
+      return;
+    }
+    const winDoc = win.document;
+    winDoc.title = hasExistingTicket ? 'Create/Append to Ticket ...' : 'Create Ticket';
+    const link = winDoc.createElement('link');
+    link.rel = 'stylesheet';
+    // Resolved against THIS window's own location, not left as a bare
+    // "/styles.css" -- a blank window.open() target's base URI for
+    // resolving an absolute path isn't reliably the opener's origin in
+    // every browser, so this computes the real absolute URL up front.
+    link.href = new URL('/styles.css', window.location.href).href;
+    winDoc.head.appendChild(link);
+    winDoc.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
+    winDoc.body.style.margin = '0';
+    // Same .history-modal-panel-header/.history-modal-close/.history-modal-body
+    // classes the modal used before -- none of their styling (padding,
+    // sticky header, close button) actually depended on the overlay/panel
+    // wrapper, only .history-modal-panel itself did (width/max-height/
+    // box-shadow for centering over a backdrop), so that's the only piece
+    // dropped here.
+    winDoc.body.innerHTML = `
+      <div class="history-modal-panel-header">
+        <span>${hasExistingTicket ? 'Create/Append to Ticket ...' : 'Create Ticket'}</span>
+        <button type="button" class="history-modal-close" aria-label="Close">✕</button>
       </div>
+      <div class="history-modal-body"><p class="status">Loading...</p></div>
     `;
-    document.body.appendChild(overlay);
     const close = () => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKeydown);
+      winDoc.removeEventListener('keydown', onKeydown);
+      win.close();
     };
     function onKeydown(e) {
       if (e.key === 'Escape') close();
     }
-    document.addEventListener('keydown', onKeydown);
-    overlay.querySelector('.history-modal-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close();
-    });
+    winDoc.addEventListener('keydown', onKeydown);
+    winDoc.querySelector('.history-modal-close').addEventListener('click', close);
 
-    const body = overlay.querySelector('.history-modal-body');
+    const body = winDoc.querySelector('.history-modal-body');
 
     // "Add to Existing Ticket" (by request, Dec 2026) -- only ever
     // available when the Ticket column's CURRENT value is a cleanly

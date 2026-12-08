@@ -37,6 +37,14 @@ const {
   resolveDestinationFolderId,
   resolveMoveAfterTicketFolderId,
   restoreMessageToInbox,
+  autoAttachMailboxConfigured,
+  listAutoAttachInboxMessages,
+  getAutoAttachMessageBody,
+  getAutoAttachMessageRawMime,
+  getAutoAttachMessageAttachments,
+  getAutoAttachMessageAttachmentContent,
+  moveAutoAttachMessageToSentFolder,
+  AUTO_ATTACH_MAILBOX,
 } = require('./graph-client.js');
 
 // Sentinel destinationKey for the Activity Log's Restore button on a
@@ -588,6 +596,172 @@ router.get('/mailbox-config', (req, res) => {
   res.json({ autoRefreshMinutes: MAILBOX_AUTO_REFRESH_MINUTES, quickRefreshSeconds: MAILBOX_QUICK_REFRESH_SECONDS });
 });
 
+// ---- Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) -----------------------
+// "Only look back to 'now' to ignore old emails in this mailbox" -- a
+// fixed cutoff, computed ONCE (the first time this is ever called) and
+// persisted in db.js's settings table, never recomputed from "now" on
+// every server restart (that would silently widen the window back out
+// every time the dev server restarts). AUTO_ATTACH_MAILBOX has real mail
+// back to 2019, so this matters.
+const AUTO_ATTACH_SINCE_SETTING_KEY = 'auto_attach_since';
+function getOrInitAutoAttachSince() {
+  let since = db.getSetting(AUTO_ATTACH_SINCE_SETTING_KEY);
+  if (!since) {
+    since = new Date().toISOString();
+    db.setSetting(AUTO_ATTACH_SINCE_SETTING_KEY, since);
+  }
+  return since;
+}
+
+router.get('/filing-messages', async (req, res) => {
+  if (!autoAttachMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  try {
+    const sinceIso = getOrInitAutoAttachSince();
+    const raw = await listAutoAttachInboxMessages(sinceIso);
+    const internetMessageIds = raw.map((m) => m.internetMessageId).filter(Boolean);
+    // Who/Ticket are the SAME local SQLite tables the main Inbox tab
+    // uses (message_who/message_ticket, keyed on internetMessageId, not
+    // tied to any one mailbox) -- reused as-is, no new storage needed.
+    const whoMap = db.getWhoMap(internetMessageIds);
+    const ticketMap = db.getTicketMap(internetMessageIds);
+    const messages = raw.map((m) => {
+      const subject = m.subject || '';
+      const storedTicket = m.internetMessageId ? ticketMap[m.internetMessageId] : undefined;
+      return {
+        id: m.id,
+        internetMessageId: m.internetMessageId || null,
+        receivedDateTime: m.receivedDateTime,
+        fromName: m.from?.emailAddress?.name || null,
+        fromAddress: m.from?.emailAddress?.address || null,
+        subject,
+        who: (m.internetMessageId && whoMap[m.internetMessageId]) || null,
+        ticket: storedTicket !== undefined ? storedTicket : extractTicketNumber(subject),
+      };
+    });
+    res.json({ mailbox: AUTO_ATTACH_MAILBOX, messages, since: sinceIso });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to list Filing messages:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to load the Filing mailbox.' });
+  }
+});
+
+// Send to Ticket (by request, Dec 2026): adds a note to the ticket
+// containing ONLY the latest email (not the whole trail) plus a comment
+// naming the trail size, attaches the whole original email (.eml) and
+// its own real (non-signature) attachments, then moves the email to
+// AUTO_ATTACH_MOVE_AFTER_SEND ("Filed"). Deliberately much simpler than
+// /messages/:id/add-to-ticket above -- no presets, no status/priority/
+// due-date changes, no Additional Note -- this route does exactly the
+// one thing Filing's own Send to Ticket button is for.
+router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, res) => {
+  if (!autoAttachMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  const messageId = req.params.id;
+  const body = req.body || {};
+  const ticketNumber = String(body.ticketNumber || '').trim();
+  if (!TICKET_NUMBER_EXACT_PATTERN.test(ticketNumber)) {
+    return res.status(400).json({ error: 'Not a validly formatted ticket number.' });
+  }
+  try {
+    const client = await getClient();
+    const actor = actorFrom(req);
+    const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: ticketNumber }]);
+    if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
+    const ticketId = matches[0].id;
+
+    const rawBody = await getAutoAttachMessageBody(messageId);
+    const { latest, trailCount } = splitLatestFromTrail(cleanPlainTextBody(rawBody));
+    const noteText = truncateForAutotask(
+      `${latest || '(No content)'}\n\n(This email is part of a trail of ${trailCount} message${trailCount === 1 ? '' : 's'}.)`
+    );
+    await client.ticketNotes.create(ticketId, {
+      title: 'Email filed via Helpdesk Inbound - Filing',
+      description: noteText,
+      noteType: TICKET_NOTE_TYPE_ID,
+      publish: TICKET_ATTACHMENT_PUBLISH_ID,
+    });
+
+    // Best-effort, same "never all-or-nothing" reasoning as
+    // uploadEmailAttachmentsToTicket() above -- the note itself is
+    // already safely on the ticket by this point either way.
+    const attachmentResults = { uploaded: 0, failed: [] };
+    async function uploadAttachment(attTitle, fullPath, contentType, data) {
+      try {
+        await client.ticketAttachments.axios.post(`/Tickets/${ticketId}/Attachments`, {
+          title: attTitle.slice(0, 255),
+          fullPath,
+          contentType,
+          data,
+          publish: TICKET_ATTACHMENT_PUBLISH_ID,
+          attachmentType: 'FILE_ATTACHMENT',
+        });
+        attachmentResults.uploaded += 1;
+      } catch (err) {
+        console.error(`Helpdesk Inbound: Filing -- failed to attach "${fullPath}" to ticket ${ticketId}:`, err.response?.data || err.message);
+        attachmentResults.failed.push({ name: fullPath, error: err.response?.data?.error?.message || err.message });
+      }
+    }
+    try {
+      const rawMime = await getAutoAttachMessageRawMime(messageId);
+      await uploadAttachment(`Original Email - ${ticketNumber}`, `${ticketNumber}.eml`, 'message/rfc822', rawMime);
+    } catch (err) {
+      console.error(`Helpdesk Inbound: Filing -- failed to fetch raw MIME for ticket ${ticketId}:`, err.response?.data || err.message);
+      attachmentResults.failed.push({ name: 'Original email (.eml)', error: err.message });
+    }
+    try {
+      const rawAttachments = realAttachments(await getAutoAttachMessageAttachments(messageId));
+      for (const a of rawAttachments) {
+        const contentBytes = await getAutoAttachMessageAttachmentContent(messageId, a.id).catch((err) => {
+          console.error(`Helpdesk Inbound: Filing -- failed to fetch content for attachment "${a.name}":`, err.message);
+          return null;
+        });
+        if (!contentBytes) {
+          attachmentResults.failed.push({ name: a.name, error: 'Could not fetch attachment content.' });
+          continue;
+        }
+        await uploadAttachment(a.name, a.name, a.contentType || 'application/octet-stream', contentBytes);
+      }
+    } catch (err) {
+      console.error('Helpdesk Inbound: Filing -- failed to load attachments:', err.message);
+    }
+
+    const ticketColumnKey = body.internetMessageId || messageId;
+    db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
+    db.recordTicketAction({
+      userEmail: actor.email,
+      userName: actor.name,
+      messageId,
+      internetMessageId: body.internetMessageId || null,
+      subject: body.subject || null,
+      fromAddress: body.fromAddress || null,
+      action: 'send-to-ticket',
+      ticketNumber,
+      detail: `Email filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab by ${actor.name} (${actor.email}). Trail size: ${trailCount}.`,
+    });
+
+    let moved = true;
+    try {
+      await moveAutoAttachMessageToSentFolder(messageId);
+    } catch (err) {
+      moved = false;
+      console.error(`Helpdesk Inbound: Filing -- filed to ticket ${ticketNumber} but failed to move the email to AUTO_ATTACH_MOVE_AFTER_SEND:`, err.message);
+    }
+
+    const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved });
+  } catch (err) {
+    console.error('Helpdesk Inbound: Filing -- failed to send to ticket:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to send to ticket.' });
+  }
+});
+
 // The light half of the refresh above: Who/Categories/Flag/Ticket only,
 // for the exact rows already on screen -- NOT a re-run of the full
 // /messages route (no re-paging the whole Inbox, no From Client/From
@@ -896,6 +1070,39 @@ function cleanPlainTextBody(text) {
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+// Server-side port of client.js's own splitEmailTrail() -- same boundary
+// patterns (an Outlook underscore divider, a "From: ...@..." header
+// line, a "-----Original Message-----" line, or a "On ... wrote:"
+// attribution), same 3-line cooldown, deliberately kept in sync rather
+// than shared, since one is client-side (Subject hover popup) and this
+// one is server-side (Filing's Send to Ticket note, by request Dec
+// 2026: "only the latest email ... followed by a comment showing how
+// many emails in the trail"). Returns the FIRST block (the latest
+// message) plus the total block count (the trail size, latest message
+// included) -- a message with no quoted history at all is simply a
+// trail of 1.
+const TRAIL_BOUNDARY_PATTERNS = [/^_{5,}$/, /^From:\s*.+@.+/i, /^On .+\bwrote:\s*$/i, /^-{3,}\s*Original Message\s*-{3,}$/i];
+function splitLatestFromTrail(text) {
+  const lines = (text || '').split('\n');
+  const blocks = [];
+  let current = [];
+  let linesSinceSplit = Infinity;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const isBoundary = TRAIL_BOUNDARY_PATTERNS.some((re) => re.test(trimmed));
+    if (isBoundary && current.length > 0 && linesSinceSplit > 3) {
+      blocks.push(current.join('\n'));
+      current = [line];
+      linesSinceSplit = 0;
+    } else {
+      current.push(line);
+      linesSinceSplit++;
+    }
+  }
+  if (current.length > 0) blocks.push(current.join('\n'));
+  return { latest: (blocks[0] || '').trim(), trailCount: Math.max(blocks.length, 1) };
 }
 
 // Full plain-text body, on demand (Subject hover popup) -- NOT part of

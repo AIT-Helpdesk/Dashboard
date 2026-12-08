@@ -9095,7 +9095,9 @@ tbody tr[draggable="true"] {
    that it's easier to tick") -- applies to both the per-row checkbox and
    the header's "select all". */
 .hdm-row-select,
-.hdm-select-all {
+.hdm-select-all,
+.hdm-filing-row-select,
+.hdm-filing-select-all {
   width: 1.1rem;
   height: 1.1rem;
   cursor: pointer;
@@ -9676,6 +9678,20 @@ tbody tr[draggable="true"] {
   background: #db2777;
   border-color: #db2777;
   color: #fff;
+}
+/* Filing (AUTO_ATTACH_MAILBOX, Dec 2026) -- a separate mailbox's own
+   queue, not a content classification like every other tab here, so it
+   gets a colour none of them use: a warm manila-folder amber. Extra
+   left margin (by request) -- it sits after the "Show all tabs"
+   checkbox in source order, and needs a clearly bigger gap than the
+   tab strip's own 0.3rem .rmmf-tabs gap to read as visually separate
+   from the rest of the tab row, not just the next tab along. */
+.rmmf-tab.hdm-tab--filing,
+.rmmf-tab.hdm-tab--filing:hover {
+  background: #b45309;
+  border-color: #b45309;
+  color: #fff;
+  margin-left: 1.5rem;
 }
 .pgr-form-body {
   padding: 0.75rem 1rem 1rem;

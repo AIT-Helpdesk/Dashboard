@@ -28,10 +28,21 @@ const {
   AZURE_HELPDESK_MAILBOX_VALUE: CLIENT_SECRET,
   AZURE_HELPDESK_MAILBOX_TENANT: TENANT_ID,
   HELPDESK_MAILBOX: MAILBOX,
+  // The Filing tab's own mailbox ("Autotask Ticket", at.ticket@ambientit.com.au,
+  // Dec 2026) -- same app/credentials as MAILBOX above, a SECOND Exchange
+  // Application Access Policy entry (same AppId, see README.md), its own
+  // closed-over module constant. Same discipline as MAILBOX itself: every
+  // function below that touches this mailbox takes no mailbox parameter
+  // from outside this file.
+  AUTO_ATTACH_MAILBOX,
 } = process.env;
 
 function helpdeskMailboxConfigured() {
   return !!(CLIENT_ID && CLIENT_SECRET && TENANT_ID && MAILBOX);
+}
+
+function autoAttachMailboxConfigured() {
+  return !!(CLIENT_ID && CLIENT_SECRET && TENANT_ID && AUTO_ATTACH_MAILBOX);
 }
 
 let tokenCache = null; // { token, expiresAt }
@@ -64,8 +75,21 @@ async function getToken() {
 // stops the credential itself from reaching any OTHER mailbox even if
 // this code were compromised or rewritten; this is what stops this
 // package's own code from ever being asked to.
+//
+// baseUrlForMailbox() is the one shared place that actually builds a
+// Graph base URL from an address -- private (not exported), and only
+// ever called below with one of the two closed-over constants above
+// (MAILBOX or AUTO_ATTACH_MAILBOX), never with anything a caller
+// supplies, so the "no code path accepts a mailbox from outside this
+// file" property above still holds: the exported surface is still one
+// zero-argument function per mailbox (baseUrl() / the AUTO_ATTACH_*
+// functions below), this just avoids duplicating every Graph call
+// underneath them twice.
+function baseUrlForMailbox(mailboxAddress) {
+  return `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailboxAddress)}`;
+}
 function baseUrl() {
-  return `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(MAILBOX)}`;
+  return baseUrlForMailbox(MAILBOX);
 }
 
 // EVERY Inbox item, newest first (by request, Dec 2026: "Show all
@@ -454,6 +478,112 @@ async function getMessagesCategoriesAndFlagBatch(messageIds) {
   return result;
 }
 
+// ---- Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) ----------------------
+// Deliberately a much smaller surface than the main mailbox's above --
+// the Filing tab only ever needs to list, read, and move on from this
+// mailbox's own Inbox, never move-to-folder/categories/flag/Who-style
+// Outlook state the main page's own tabs manage.
+
+// `sinceIso` (by request, Dec 2026: "Only look back to 'now' to ignore
+// old emails in this mailbox") is applied as a Graph $filter, not a
+// client-side cut after the fact -- this mailbox has real mail dating
+// back to 2019, so filtering AT the query is what keeps this cheap
+// (years of old mail are never even fetched), not just hidden.
+// server.js's own getOrInitAutoAttachSince() computes/persists that
+// timestamp once, the first time this is ever called, and reuses it
+// forever after -- this function just takes whatever it's given.
+async function listAutoAttachInboxMessages(sinceIso) {
+  const token = await getToken();
+  let url =
+    `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/mailFolders/inbox/messages` +
+    `?$top=50&$orderby=receivedDateTime desc` +
+    `&$select=id,internetMessageId,receivedDateTime,from,subject` +
+    `&$filter=${encodeURIComponent(`receivedDateTime ge ${sinceIso}`)}`;
+  const all = [];
+  while (url) {
+    const res = await axios.get(url, { headers: { Authorization: `Bearer ${token}` } });
+    all.push(...res.data.value);
+    url = res.data['@odata.nextLink'] || null;
+  }
+  return all;
+}
+
+// Same shape as getMessageBody() above, just against AUTO_ATTACH_MAILBOX
+// -- used by Send to Ticket to build the note text (latest message only,
+// not the whole trail -- see server.js's own splitLatestFromTrail()).
+async function getAutoAttachMessageBody(messageId) {
+  const token = await getToken();
+  const res = await axios.get(`${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}?$select=body`, {
+    headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' },
+  });
+  return res.data.body?.content || '';
+}
+
+// Same shape as getMessageRawMime() above -- the .eml Send to Ticket
+// always attaches.
+async function getAutoAttachMessageRawMime(messageId) {
+  const token = await getToken();
+  const res = await axios.get(`${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/$value`, {
+    headers: { Authorization: `Bearer ${token}` },
+    responseType: 'arraybuffer',
+  });
+  return Buffer.from(res.data).toString('base64');
+}
+
+// Same shape as getMessageAttachments()/getMessageAttachmentContent()
+// above -- the email's own real (non-signature) attachments, also
+// uploaded to the ticket note (by request, Dec 2026).
+async function getAutoAttachMessageAttachments(messageId) {
+  const token = await getToken();
+  const res = await axios.get(
+    `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,size,isInline,contentType`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data.value || [];
+}
+async function getAutoAttachMessageAttachmentContent(messageId, attachmentId) {
+  const token = await getToken();
+  const res = await axios.get(
+    `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data.contentBytes || null;
+}
+
+// Where a message goes once Send to Ticket has successfully filed it --
+// AUTO_ATTACH_MOVE_AFTER_SEND, same "read directly from the env var at
+// call time, never hardcoded" convention as resolveMoveAfterTicketFolderId()
+// above. Confirmed with Amber, Dec 2026: the folder is "Filed", directly
+// under Inbox in at.ticket@ambientit.com.au.
+let autoAttachMoveFolderCache = null; // { id, expiresAt }
+async function resolveAutoAttachMoveAfterSendFolderId() {
+  const label = (process.env.AUTO_ATTACH_MOVE_AFTER_SEND || '').trim();
+  if (!label) throw new Error('AUTO_ATTACH_MOVE_AFTER_SEND is not set in .env.');
+  if (autoAttachMoveFolderCache && Date.now() < autoAttachMoveFolderCache.expiresAt) return autoAttachMoveFolderCache.id;
+  const token = await getToken();
+  const res = await axios.get(
+    `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/mailFolders/inbox/childFolders` +
+      `?$filter=${encodeURIComponent(`displayName eq '${label.replace(/'/g, "''")}'`)}&$select=id,displayName`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  const match = res.data.value?.[0];
+  if (!match) {
+    throw new Error(`Folder "${label}" (under Inbox) was not found in ${AUTO_ATTACH_MAILBOX}. Check AUTO_ATTACH_MOVE_AFTER_SEND is spelled exactly right.`);
+  }
+  autoAttachMoveFolderCache = { id: match.id, expiresAt: Date.now() + FOLDER_ID_CACHE_TTL_MS };
+  return match.id;
+}
+async function moveAutoAttachMessageToSentFolder(messageId) {
+  const folderId = await resolveAutoAttachMoveAfterSendFolderId();
+  const token = await getToken();
+  const res = await axios.post(
+    `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: folderId },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data;
+}
+
 module.exports = {
   helpdeskMailboxConfigured,
   listInboxMessages,
@@ -473,4 +603,12 @@ module.exports = {
   resolveDestinationFolderId,
   resolveMoveAfterTicketFolderId,
   restoreMessageToInbox,
+  autoAttachMailboxConfigured,
+  listAutoAttachInboxMessages,
+  getAutoAttachMessageBody,
+  getAutoAttachMessageRawMime,
+  getAutoAttachMessageAttachments,
+  getAutoAttachMessageAttachmentContent,
+  moveAutoAttachMessageToSentFolder,
+  AUTO_ATTACH_MAILBOX,
 };

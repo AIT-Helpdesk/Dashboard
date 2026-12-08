@@ -706,6 +706,27 @@ function listRuleHistory(ruleId) {
   return db.prepare('SELECT * FROM learned_rules_history WHERE rule_id = $ruleId ORDER BY at DESC').all({ $ruleId: ruleId });
 }
 
+// Plain key/value store (Dec 2026) -- first use is the Filing tab's own
+// "only look back to 'now'" cutoff (server.js's own
+// getOrInitAutoAttachSince()): computed once, the first time the Filing
+// tab is ever loaded, then persisted here forever so a server restart
+// never moves it forward again and re-widens the window.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+`);
+
+function getSetting(key) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = $key').get({ $key: key });
+  return row ? row.value : null;
+}
+
+function setSetting(key, value) {
+  db.prepare('INSERT INTO settings (key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run({ $key: key, $value: value });
+}
+
 module.exports = {
   recordMove,
   listRecentMoves,
@@ -729,4 +750,6 @@ module.exports = {
   deleteRule,
   duplicateRule,
   listRuleHistory,
+  getSetting,
+  setSetting,
 };
