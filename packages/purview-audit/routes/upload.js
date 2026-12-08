@@ -7,11 +7,13 @@ const { resolveClientFolderPath, sanitisePathPart } = require('../client-folder-
 const sp = require('../sharepoint-client');
 
 // Same multer convention repeated verbatim across every other upload
-// page on this dashboard -- memoryStorage, 15MB/file, never diskStorage.
+// page on this dashboard -- memoryStorage, never diskStorage. Raised to
+// 100MB/file (above the shared 15MB default) because Purview audit CSV
+// exports run much larger than the other upload pages' files.
 // upload.array() (not .single()) -- new call shape for this dashboard,
 // since this is the first page where "one or more files for the same
 // upload" is a real requirement (spec section 2).
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
 const router = express.Router();
 router.use(express.json());
