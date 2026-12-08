@@ -7,6 +7,7 @@
 // comment) -- see README.md for the Entra/Exchange admin setup this
 // still needs before it works.
 const express = require('express');
+const cheerio = require('cheerio');
 const db = require('./db.js');
 const {
   getClient,
@@ -32,6 +33,7 @@ const {
   setMessageCategories,
   setMessageFlag,
   getMessageBody,
+  getMessageBodyHtml,
   getMessageRawMime,
   getMessageAttachments,
   getMessageAttachmentContent,
@@ -46,6 +48,7 @@ const {
   listAutoAttachInboxMessages,
   getAutoAttachMessageBody,
   getAutoAttachMessageBodyWithRecipients,
+  getAutoAttachMessageBodyHtml,
   getAutoAttachMessageRawMime,
   getAutoAttachMessageAttachments,
   getAutoAttachMessageAttachmentContent,
@@ -688,8 +691,11 @@ router.get('/filing-messages/:id/body', async (req, res) => {
     return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
   }
   try {
-    const result = await getAutoAttachMessageBodyWithRecipients(req.params.id, delegatedToken);
-    res.json({ body: cleanPlainTextBody(result.body), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
+    const [result, html] = await Promise.all([
+      getAutoAttachMessageBodyWithRecipients(req.params.id, delegatedToken),
+      getAutoAttachMessageBodyHtml(req.params.id, delegatedToken),
+    ]);
+    res.json({ body: cleanPlainTextBody(result.body, html), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to load Filing message body:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to load the email body.' });
@@ -729,8 +735,11 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
     if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
     const ticketId = matches[0].id;
 
-    const rawBody = await getAutoAttachMessageBody(messageId, delegatedToken);
-    const { latest, trailCount } = splitLatestFromTrail(cleanPlainTextBody(rawBody));
+    const [rawBody, rawHtml] = await Promise.all([
+      getAutoAttachMessageBody(messageId, delegatedToken),
+      getAutoAttachMessageBodyHtml(messageId, delegatedToken),
+    ]);
+    const { latest, trailCount } = splitLatestFromTrail(cleanPlainTextBody(rawBody, rawHtml));
     const noteText = truncateForAutotask(
       `${latest || '(No content)'}\n\n(This email is part of a trail of ${trailCount} message${trailCount === 1 ? '' : 's'}.)`
     );
@@ -1126,9 +1135,90 @@ router.post('/messages/:id/flag', express.json(), async (req, res) => {
 // visible anchor text right before it already says what it was. Doesn't
 // touch the rest of the body; a real, non-wrapped URL a sender typed out
 // in plain text is left alone (it was never inside <...>).
-function cleanPlainTextBody(text) {
+// Inky's banner is mostly an inline image (excluded structurally, see the
+// comment above), but its own classification line + action menu render as
+// real visible TEXT in Graph's plain-text conversion, so that still leaks
+// into the ticket note (by request, Dec 2026: "get rid of the Inky banner
+// content"). A first attempt hardcoded one English wording ("Internal
+// (sender@domain)" / "Safe Spam Phish More... Settings Banner-FAQ") --
+// confirmed live against this account's real mail this doesn't generalize
+// (Internal vs. External, Safe vs. Graymail/Sensitive Content/Not
+// Graymail, different footer links depending on classification), so this
+// instead reads the REAL HTML markup Inky injects rather than guessing at
+// wording:
+//   <a name="ipw-begin-ID"></a> ... <a name="ipw-end-ID"></a>
+// is Inky's own banner wrapper (confirmed live, stable across every
+// variant above) -- extractBannerAnchors() walks that fragment, splitting
+// on <a> boundaries (the only thing that changes shape in Graph's own
+// text conversion, which inserts "<url>" after a link's visible text), to
+// get the banner's own visible text as an ordered list of literal
+// fragments. buildBannerRegex() turns those into one regex (fragment0,
+// then ANYTHING, then fragment1, then ANYTHING, ... ) and
+// stripInkyBanner() removes the shortest real span of the plain-text body
+// that matches it -- which only ever matches the real banner, in whatever
+// wording it actually used, never a guess. No match (banner structurally
+// absent, or this message has no HTML counterpart) means no change --
+// this never invents a removal it can't find real evidence for.
+function extractBannerAnchors(html) {
+  if (!html) return null;
+  const m = html.match(/<a name="ipw-begin-(\d+)">[\s\S]*?<a name="ipw-end-\1">[\s\S]*?<\/a>/);
+  if (!m) return null;
+  const $ = cheerio.load(m[0]);
+  // The sender's own hidden preheader trick (display:none, font-size:1px)
+  // sometimes ends up inside the same ipw wrapper -- that's the sender's
+  // content, not Inky's banner, so it's dropped before collecting text.
+  $('div[style*="display:none"]').each((_, el) => {
+    if (/font-size:\s*1px/i.test($(el).attr('style') || '')) $(el).remove();
+  });
+
+  const segments = [];
+  let current = '';
+  const flush = () => {
+    const trimmed = current.replace(/\s+/g, ' ').trim();
+    if (trimmed) segments.push(trimmed);
+    current = '';
+  };
+  const walk = (node) => {
+    if (node.type === 'text') {
+      current += node.data;
+    } else if (node.type === 'tag') {
+      if (node.name === 'a') {
+        flush();
+        const linkText = $(node).text().replace(/\s+/g, ' ').trim();
+        if (linkText) segments.push(linkText);
+      } else {
+        $(node)
+          .contents()
+          .toArray()
+          .forEach(walk);
+      }
+    }
+  };
+  $.root().contents().toArray().forEach(walk);
+  flush();
+  return segments.length ? segments : null;
+}
+
+function buildBannerRegex(segments) {
+  const escaped = segments.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'));
+  return new RegExp(escaped.join('[\\s\\S]*?'), 'i');
+}
+
+function stripInkyBanner(text, html) {
+  const segments = extractBannerAnchors(html);
+  if (!segments) return text;
+  const match = text.match(buildBannerRegex(segments));
+  if (!match) return text;
+  return text.slice(0, match.index) + text.slice(match.index + match[0].length);
+}
+
+// `html` is optional -- every call site now fetches it alongside the
+// plain-text body (see the routes/functions below), but if it's ever
+// unavailable for some reason, this still runs every other cleanup rather
+// than throwing.
+function cleanPlainTextBody(text, html) {
   if (!text) return text;
-  return text
+  return stripInkyBanner(text, html)
     .replace(/\[cid:[^\]]*\]/gi, '')
     .replace(/<(?:https?|mailto):[^>]*>/gi, '')
     .replace(/[ \t]+\n/g, '\n')
@@ -1179,8 +1269,8 @@ router.get('/messages/:id/body', async (req, res) => {
     });
   }
   try {
-    const result = await getMessageBody(req.params.id);
-    res.json({ body: cleanPlainTextBody(result.body), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
+    const [result, html] = await Promise.all([getMessageBody(req.params.id), getMessageBodyHtml(req.params.id)]);
+    res.json({ body: cleanPlainTextBody(result.body, html), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to load message body:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to load the email body.' });

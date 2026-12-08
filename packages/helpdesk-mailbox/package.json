@@ -12,6 +12,7 @@
   "dependencies": {
     "@dashboard/autotask-client": "*",
     "axios": "^1.7.2",
+    "cheerio": "^1.0.0",
     "express": "^4.19.2"
   }
 }

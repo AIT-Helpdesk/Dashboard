@@ -342,6 +342,26 @@ async function getMessageBody(messageId) {
   };
 }
 
+// The message's own real HTML body (Dec 2026) -- NOT for rendering
+// (client.js never gets raw HTML, only cleanPlainTextBody()'s plain-text
+// output), just so server.js's own stripInkyBanner() can find the real
+// <a name="ipw-begin-ID">...<a name="ipw-end-ID"> markers Inky's banner
+// is wrapped in and work out what to strip from Graph's own plain-text
+// conversion -- confirmed live (Dec 2026) that a fixed-wording regex
+// breaks across this account's real banner variants (Internal/External,
+// Safe/Graymail/Sensitive Content/Not Graymail, different footer link
+// sets depending on classification), so detection has to read the real
+// markup, not guess at English wording. No Prefer header -- the default
+// is the message's own stored content type, HTML for every real-world
+// case this package deals with.
+async function getMessageBodyHtml(messageId) {
+  const token = await getToken();
+  const res = await axios.get(`${baseUrl()}/messages/${encodeURIComponent(messageId)}?$select=body`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.data.body?.content || '';
+}
+
 // The message's own raw MIME (.eml) content, base64 -- for Create
 // Ticket's "attach the whole email" requirement (Dec 2026). Graph's
 // `/$value` on a message returns the raw bytes directly (not JSON), so
@@ -550,6 +570,18 @@ async function getAutoAttachMessageBodyWithRecipients(messageId, delegatedToken)
   };
 }
 
+// Same shape as getMessageBodyHtml() above, just against
+// AUTO_ATTACH_MAILBOX via the delegated token -- see that function's own
+// comment for why server.js needs the real HTML, not just Graph's
+// plain-text conversion, to find Inky's banner.
+async function getAutoAttachMessageBodyHtml(messageId, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
+  const res = await axios.get(`${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}?$select=body`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.data.body?.content || '';
+}
+
 // Same shape as getMessageRawMime() above -- the .eml Send to Ticket
 // always attaches.
 async function getAutoAttachMessageRawMime(messageId, delegatedToken) {
@@ -623,6 +655,7 @@ module.exports = {
   setMessageCategories,
   setMessageFlag,
   getMessageBody,
+  getMessageBodyHtml,
   getMessageRawMime,
   getMessageAttachments,
   getMessageAttachmentContent,
@@ -638,6 +671,7 @@ module.exports = {
   listAutoAttachInboxMessages,
   getAutoAttachMessageBody,
   getAutoAttachMessageBodyWithRecipients,
+  getAutoAttachMessageBodyHtml,
   getAutoAttachMessageRawMime,
   getAutoAttachMessageAttachments,
   getAutoAttachMessageAttachmentContent,
