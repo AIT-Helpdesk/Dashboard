@@ -65,11 +65,19 @@ const API_USER_LICENSE_TYPE = 7; // same real fact @dashboard/times' own README 
 
 async function fetchPickerResources(client) {
   const membership = await fetchServiceDeskAndProfessionalServicesMembership(client);
-  const ids = [...new Set([...membership.serviceDesk, ...membership.professionalServices])];
+  // Leadership Team members now included in the picker list itself too
+  // (by request), not just used for the separate canSelectOthers
+  // authorization check below.
+  const ids = [...new Set([...membership.serviceDesk, ...membership.professionalServices, ...membership.leadership])];
   if (ids.length === 0) return [];
   const resources = await fetchByFieldIn(client.resources, 'id', ids);
   return resources
-    .filter((r) => r.licenseType !== API_USER_LICENSE_TYPE)
+    // A Resource's own isActive flag, not just its ResourceRoleDepartments
+    // row -- a departed staff member's department-role row can outlive
+    // their own deactivation (confirmed live, Dec 2026: Jett Filmer and
+    // Romulo Roquim Jr both isActive: false on the Resource itself, but
+    // still had an active department row, so they kept appearing here).
+    .filter((r) => r.isActive && r.licenseType !== API_USER_LICENSE_TYPE)
     .map((r) => ({
       id: r.id,
       name: [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || `Resource #${r.id}`,
