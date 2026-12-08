@@ -9091,6 +9091,14 @@ tbody tr[draggable="true"] {
   display: flex;
   gap: 0.5rem;
 }
+/* Create Ticket's own actions row (by request, Dec 2026 -- match Add to
+   Ticket's, whose buttons sit flush right as the 2nd child of a
+   space-between flex row alongside "Include attachments"). Scoped to
+   this one modifier, not the shared class -- other modals using
+   .hdm-category-modal-actions keep their own left-aligned default. */
+.hdm-category-modal-actions--end {
+  justify-content: flex-end;
+}
 /* Bigger than the browser default, by request ("a little bit bigger so
    that it's easier to tick") -- applies to both the per-row checkbox and
    the header's "select all". */

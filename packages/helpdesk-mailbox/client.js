@@ -3269,7 +3269,7 @@ export function mount(container) {
           </div>
         </div>
         <p class="status error hdm-ticket-error" hidden></p>
-        <div class="hdm-category-modal-actions">
+        <div class="hdm-category-modal-actions hdm-category-modal-actions--end">
           <button type="button" class="button-link refresh-button--emphasis hdm-ticket-create-btn">Create Ticket</button>
           <button type="button" class="hdm-category-cancel-btn">Cancel</button>
         </div>
