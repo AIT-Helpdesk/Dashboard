@@ -701,13 +701,18 @@ export function mount(container) {
       const colorClass = t.colorClass ? ` ${t.colorClass}` : '';
       return `<button type="button" class="rmmf-tab${activeClass}${colorClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
     }).join('');
-    // Filing (AUTO_ATTACH_MAILBOX, Dec 2026) -- always rendered, last,
-    // regardless of count/showAllTabsChecked: it's a separate mailbox's
-    // own queue, not a content classification of `messages` like every
-    // other tab here, so the usual "hide when empty" rule doesn't apply.
+    // Filing (AUTO_ATTACH_MAILBOX, Dec 2026) -- rendered last, outside
+    // HDM_TABS since it's a separate mailbox's own queue, not a content
+    // classification of `messages` like every other tab here, but
+    // otherwise follows the exact same "hide when empty" rule as those
+    // (by request, Dec 2026 -- previously always shown regardless of
+    // count).
     const filingCount = lastFilingMessages ? lastFilingMessages.length : 0;
     const filingActiveClass = activeTab === 'filing' ? ' rmmf-tab--active' : '';
-    const filingTabHtml = `<button type="button" class="rmmf-tab${filingActiveClass} hdm-tab--filing" data-tab-key="filing">Filing (${filingCount})</button>`;
+    const filingTabHtml =
+      filingCount === 0 && activeTab !== 'filing' && !showAllTabsChecked
+        ? ''
+        : `<button type="button" class="rmmf-tab${filingActiveClass} hdm-tab--filing" data-tab-key="filing">Filing (${filingCount})</button>`;
     tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>${filingTabHtml}`;
     tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -883,6 +888,7 @@ export function mount(container) {
         <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
         <td>${fromHtml(m)}</td>
+        <td>${toHtml(m)}</td>
         <td class="hdm-col-center">${whoButtonHtml(m)}</td>
         <td class="hdm-ticket-cell">
           <input type="text" class="hdm-ticket-input hdm-filing-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
@@ -903,13 +909,14 @@ export function mount(container) {
       <table class="hdm-table">
         <thead>
           <tr class="hdm-bulk-row">
-            <th colspan="6" class="hdm-bulk-bar-count">No messages selected</th>
+            <th colspan="7" class="hdm-bulk-bar-count">No messages selected</th>
             <th class="hdm-col-center"><button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-bulk-send-btn" disabled>Send to Ticket</button></th>
           </tr>
           <tr class="shaded-row">
             <th class="hdm-col-center"><input type="checkbox" class="hdm-filing-select-all" title="Select all" /></th>
             <th>Received</th>
             <th>From</th>
+            <th>To</th>
             <th class="hdm-col-center">Who</th>
             <th>Ticket</th>
             <th>Subject</th>
@@ -1045,6 +1052,39 @@ export function mount(container) {
         } finally {
           btn.disabled = false;
         }
+      });
+    });
+
+    // Subject hover -- same behaviour as the main Inbox tab's own
+    // .hdm-subject-cell wiring above (debounced, cached), just via
+    // getFilingBodyPreviewText() since Filing messages live in a
+    // different mailbox (Dec 2026, by request: "show the email content
+    // on hover like on the other tabs").
+    group.querySelectorAll('.hdm-subject-cell').forEach((cell) => {
+      let hoverTimer = null;
+      let isHovering = false;
+      cell.addEventListener('mouseenter', () => {
+        isHovering = true;
+        hoverTimer = setTimeout(async () => {
+          if (!isHovering) return;
+          const m = messages.find((x) => x.id === cell.dataset.id);
+          if (!m) return;
+          if (bodyPreviewCache.has(m.id)) {
+            showBodyPreviewPopup(cell, bodyPreviewCache.get(m.id));
+            return;
+          }
+          showBodyPreviewPopup(cell, 'Loading email...');
+          try {
+            const fullText = await getFilingBodyPreviewText(m);
+            if (isHovering) showBodyPreviewPopup(cell, fullText);
+          } catch (err) {
+            if (isHovering) showBodyPreviewPopup(cell, `Error loading email: ${err.message}`);
+          }
+        }, 350);
+      });
+      cell.addEventListener('mouseleave', () => {
+        isHovering = false;
+        if (hoverTimer) clearTimeout(hoverTimer);
       });
     });
 
@@ -3591,6 +3631,18 @@ export function mount(container) {
     return `<span${title}>${escapeHtml(name)}</span>`;
   }
 
+  // Filing tab's own To column (Dec 2026) -- same display convention as
+  // fromHtml() above (name, falling back to address, full address list
+  // in the title on hover), just joined across every recipient rather
+  // than a single From.
+  function toHtml(m) {
+    const recipients = m.toRecipients || [];
+    if (recipients.length === 0) return '—';
+    const display = recipients.map((r) => r.name || r.address || '').filter(Boolean).join(', ');
+    const title = recipientListText(recipients);
+    return `<span title="${escapeHtml(title)}">${escapeHtml(display || '—')}</span>`;
+  }
+
   function whoButtonHtml(m) {
     const unsetClass = m.who ? '' : ' hdm-who-btn--unset';
     return `<button type="button" class="hdm-who-btn${unsetClass}" data-id="${escapeHtml(m.id)}">${whoButtonContentHtml(m.who)}</button>`;
@@ -3850,6 +3902,21 @@ function buildCurrentEmailHeader(m, toRecipients, ccRecipients) {
 async function getBodyPreviewText(m) {
   if (bodyPreviewCache.has(m.id)) return bodyPreviewCache.get(m.id);
   const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/body`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  const fullText = `${buildCurrentEmailHeader(m, data.toRecipients, data.ccRecipients)}\n\n${data.body}`;
+  bodyPreviewCache.set(m.id, fullText);
+  return fullText;
+}
+
+// Same as getBodyPreviewText() above, just against the Filing tab's own
+// AUTO_ATTACH_MAILBOX route (Dec 2026) -- Filing message ids live in a
+// different mailbox, so the main /messages/:id/body route doesn't apply
+// here. Shares the same bodyPreviewCache (ids are real Graph ids, never
+// collide across mailboxes).
+async function getFilingBodyPreviewText(m) {
+  if (bodyPreviewCache.has(m.id)) return bodyPreviewCache.get(m.id);
+  const res = await fetch(`/api/helpdesk-mailbox/filing-messages/${encodeURIComponent(m.id)}/body`);
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   const fullText = `${buildCurrentEmailHeader(m, data.toRecipients, data.ccRecipients)}\n\n${data.body}`;

@@ -509,7 +509,7 @@ async function listAutoAttachInboxMessages(sinceIso, delegatedToken) {
   let url =
     `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/mailFolders/inbox/messages` +
     `?$top=50&$orderby=receivedDateTime desc` +
-    `&$select=id,internetMessageId,receivedDateTime,from,subject` +
+    `&$select=id,internetMessageId,receivedDateTime,from,toRecipients,subject` +
     `&$filter=${encodeURIComponent(`receivedDateTime ge ${sinceIso}`)}`;
   const all = [];
   while (url) {
@@ -529,6 +529,25 @@ async function getAutoAttachMessageBody(messageId, delegatedToken) {
     headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' },
   });
   return res.data.body?.content || '';
+}
+
+// Same shape as getMessageBody() above (body + To/Cc, for the Subject
+// hover popup -- Dec 2026), just against AUTO_ATTACH_MAILBOX via the
+// delegated token every other Filing route already needs. Kept
+// separate from getAutoAttachMessageBody() above since that one's
+// plain-string return is already relied on by Send to Ticket.
+async function getAutoAttachMessageBodyWithRecipients(messageId, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
+  const res = await axios.get(
+    `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}?$select=body,toRecipients,ccRecipients`,
+    { headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' } }
+  );
+  const toRecipient = (r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null });
+  return {
+    body: res.data.body?.content || '',
+    toRecipients: (res.data.toRecipients || []).map(toRecipient),
+    ccRecipients: (res.data.ccRecipients || []).map(toRecipient),
+  };
 }
 
 // Same shape as getMessageRawMime() above -- the .eml Send to Ticket
@@ -618,6 +637,7 @@ module.exports = {
   autoAttachMailboxConfigured,
   listAutoAttachInboxMessages,
   getAutoAttachMessageBody,
+  getAutoAttachMessageBodyWithRecipients,
   getAutoAttachMessageRawMime,
   getAutoAttachMessageAttachments,
   getAutoAttachMessageAttachmentContent,

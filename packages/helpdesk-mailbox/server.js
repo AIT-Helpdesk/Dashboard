@@ -45,6 +45,7 @@ const {
   autoAttachMailboxConfigured,
   listAutoAttachInboxMessages,
   getAutoAttachMessageBody,
+  getAutoAttachMessageBodyWithRecipients,
   getAutoAttachMessageRawMime,
   getAutoAttachMessageAttachments,
   getAutoAttachMessageAttachmentContent,
@@ -651,6 +652,7 @@ router.get('/filing-messages', async (req, res) => {
         receivedDateTime: m.receivedDateTime,
         fromName: m.from?.emailAddress?.name || null,
         fromAddress: m.from?.emailAddress?.address || null,
+        toRecipients: (m.toRecipients || []).map((r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null })),
         subject,
         who: (m.internetMessageId && whoMap[m.internetMessageId]) || null,
         ticket: storedTicket !== undefined ? storedTicket : extractTicketNumber(subject),
@@ -668,6 +670,29 @@ router.get('/filing-messages', async (req, res) => {
     const graphCode = err.response?.data?.error?.code;
     const graphMessage = err.response?.data?.error?.message || err.message || 'Failed to load the Filing mailbox.';
     res.status(502).json({ error: graphCode ? `[${graphCode}] ${graphMessage}` : graphMessage });
+  }
+});
+
+// Full plain-text body, on demand (Filing tab's own Subject hover popup,
+// Dec 2026) -- same shape as the main Inbox tab's own /messages/:id/body,
+// just against AUTO_ATTACH_MAILBOX via the delegated token the rest of
+// this Filing section already needs.
+router.get('/filing-messages/:id/body', async (req, res) => {
+  if (!autoAttachMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
+  try {
+    const result = await getAutoAttachMessageBodyWithRecipients(req.params.id, delegatedToken);
+    res.json({ body: cleanPlainTextBody(result.body), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to load Filing message body:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to load the email body.' });
   }
 });
 
