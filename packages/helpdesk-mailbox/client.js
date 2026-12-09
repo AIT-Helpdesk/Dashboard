@@ -27,6 +27,12 @@ let activeTab = 'new'; // default tab on open, by request
 // earlier "hide empty tabs" default) -- module-scope, same survives-
 // navigate-away convention as activeTab above.
 let showAllTabsChecked = false;
+// Tabs hidden by default (server.js's own HELPDESK_TABS_HIDER env var,
+// exact tab labels) -- module-scope, same survives-navigate-away
+// convention as showAllTabsChecked above. Populated best-effort by
+// loadMessages() below; empty until that first resolves, so the very
+// first paint can briefly show a tab this is meant to hide.
+let hiddenTabLabels = [];
 
 // Sort/filter (by request, Dec 2026) -- module-scope, same "survives
 // navigate away and back" convention as activeTab above. Sort is a
@@ -697,6 +703,11 @@ export function mount(container) {
       // colour now (by request, Dec 2026 -- removed the earlier grey-out-
       // when-empty treatment).
       if (count === 0 && t.key !== 'all' && !isActive && !showAllTabsChecked) return '';
+      // HELPDESK_TABS_HIDER (server.js env var, Dec 2026) -- same active-
+      // tab/"Show all tabs" exceptions as the empty-tab rule above, so a
+      // hidden tab still reappears the moment it's switched to or "Show
+      // all tabs" is ticked.
+      if (hiddenTabLabels.includes(t.label) && !isActive && !showAllTabsChecked) return '';
       const activeClass = isActive ? ' rmmf-tab--active' : '';
       const colorClass = t.colorClass ? ` ${t.colorClass}` : '';
       return `<button type="button" class="rmmf-tab${activeClass}${colorClass}" data-tab-key="${t.key}">${escapeHtml(t.label)} (${count})</button>`;
@@ -709,8 +720,9 @@ export function mount(container) {
     // count).
     const filingCount = lastFilingMessages ? lastFilingMessages.length : 0;
     const filingActiveClass = activeTab === 'filing' ? ' rmmf-tab--active' : '';
+    const filingHiddenByConfig = hiddenTabLabels.includes('Filing');
     const filingTabHtml =
-      filingCount === 0 && activeTab !== 'filing' && !showAllTabsChecked
+      (filingCount === 0 || filingHiddenByConfig) && activeTab !== 'filing' && !showAllTabsChecked
         ? ''
         : `<button type="button" class="rmmf-tab${filingActiveClass} hdm-tab--filing" data-tab-key="filing">Filing (${filingCount})</button>`;
     tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>${filingTabHtml}`;
@@ -793,6 +805,15 @@ export function mount(container) {
           lastFilingMessages = null;
           lastFilingError = err.message;
         }),
+        // HELPDESK_TABS_HIDER (server.js) -- also best-effort: a tab just
+        // stays visible (never wrongly hidden) if this fails.
+        ensureMailboxConfig()
+          .then((cfg) => {
+            hiddenTabLabels = Array.isArray(cfg?.hiddenTabLabels) ? cfg.hiddenTabLabels : [];
+          })
+          .catch((err) => {
+            console.error('Helpdesk Inbound: failed to load mailbox config:', err);
+          }),
       ]);
       const data = await messagesRes.json();
       if (!messagesRes.ok) throw new Error(data.error || `Request failed (${messagesRes.status})`);

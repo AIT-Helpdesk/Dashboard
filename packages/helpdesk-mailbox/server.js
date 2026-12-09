@@ -601,8 +601,20 @@ const MAILBOX_AUTO_REFRESH_MINUTES = Number(process.env.HELPDESK_MAILBOX_AUTO_RE
 // Inbox, without waiting for or paying the cost of the full reload
 // above). 0/unset disables it.
 const MAILBOX_QUICK_REFRESH_SECONDS = Number(process.env.HELPDESK_MAILBOX_AUTO_REFRESH_SECS_LOCALFIELDS) || 0;
+// Tabs to hide by default (by request, Dec 2026) -- semicolon-separated
+// exact tab LABELS (HDM_TABS' own display text, e.g. "Has a Ticket", or
+// "Filing" for that one-off tab), matched client-side against HDM_TABS/
+// the Filing tab's hardcoded labels. Hiding is cosmetic only -- a hidden
+// tab's data is still loaded/counted exactly as before, and the existing
+// "Show all tabs" checkbox (client.js) still reveals it, same as it
+// already does for an empty tab.
+const HELPDESK_TABS_HIDER = parseSemicolonList(process.env.HELPDESK_TABS_HIDER);
 router.get('/mailbox-config', (req, res) => {
-  res.json({ autoRefreshMinutes: MAILBOX_AUTO_REFRESH_MINUTES, quickRefreshSeconds: MAILBOX_QUICK_REFRESH_SECONDS });
+  res.json({
+    autoRefreshMinutes: MAILBOX_AUTO_REFRESH_MINUTES,
+    quickRefreshSeconds: MAILBOX_QUICK_REFRESH_SECONDS,
+    hiddenTabLabels: HELPDESK_TABS_HIDER,
+  });
 });
 
 // ---- Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) -----------------------
