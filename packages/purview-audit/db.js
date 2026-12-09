@@ -128,6 +128,20 @@ db.exec(`
 `);
 db.exec('CREATE INDEX IF NOT EXISTS idx_analysis_runs_investigation ON analysis_runs(investigation_id)');
 
+// Migration: filters_json (Dec 2026) -- the Search section's own Date
+// Range/UserId/Operation, if any were active when this run was started.
+// Needed so the Client Report/Internal Assessment tabs can show the
+// actual date range a run covered instead of always the full
+// investigation's span, even though those tabs are a separate view from
+// the Analysis tab that ran it. Same idempotent ALTER-TABLE-ADD-COLUMN
+// pattern packages/announcements/db.js already uses.
+function migrateAddAnalysisRunFilters() {
+  const current = db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'analysis_runs'`).get();
+  if (!current || current.sql.includes('filters_json')) return;
+  db.exec('ALTER TABLE analysis_runs ADD COLUMN filters_json TEXT');
+}
+migrateAddAnalysisRunFilters();
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS findings (
     id INTEGER PRIMARY KEY,
@@ -427,7 +441,7 @@ function countEvents(investigationId) {
 // accumulates stale findings, and never touches events/source_files (the
 // original evidence), satisfying "regenerate without losing original
 // evidence" (spec section 10).
-function replaceAnalysis(investigationId, { runByEmail, runByName, detectionConfig, findings }) {
+function replaceAnalysis(investigationId, { runByEmail, runByName, detectionConfig, findings, filters }) {
   db.exec('BEGIN');
   try {
     const oldRuns = db.prepare('SELECT id FROM analysis_runs WHERE investigation_id = ?').all(investigationId).map((r) => r.id);
@@ -438,8 +452,8 @@ function replaceAnalysis(investigationId, { runByEmail, runByName, detectionConf
     db.prepare('DELETE FROM analysis_runs WHERE investigation_id = ?').run(investigationId);
 
     const runResult = db
-      .prepare('INSERT INTO analysis_runs (investigation_id, run_at, run_by_email, run_by_name, detection_config_json) VALUES (?, ?, ?, ?, ?)')
-      .run(investigationId, nowIso(), runByEmail || null, runByName || null, JSON.stringify(detectionConfig || {}));
+      .prepare('INSERT INTO analysis_runs (investigation_id, run_at, run_by_email, run_by_name, detection_config_json, filters_json) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(investigationId, nowIso(), runByEmail || null, runByName || null, JSON.stringify(detectionConfig || {}), filters ? JSON.stringify(filters) : null);
     const runId = Number(runResult.lastInsertRowid);
 
     const insertFinding = db.prepare(`
@@ -472,6 +486,22 @@ function replaceAnalysis(investigationId, { runByEmail, runByName, detectionConf
 
 function listFindings(investigationId) {
   return db.prepare('SELECT * FROM findings WHERE investigation_id = ? ORDER BY earliest_event_utc ASC').all(investigationId);
+}
+
+// The filters (if any) the CURRENT analysis run used -- at most one
+// analysis_runs row ever exists per investigation (replaceAnalysis above
+// always clears prior runs first), so this is just that row's own
+// filters_json. Null when no run has happened yet, or the run that did
+// happen wasn't filtered -- callers should fall back to the whole
+// investigation in either case.
+function getCurrentAnalysisRunFilters(investigationId) {
+  const row = db.prepare('SELECT filters_json FROM analysis_runs WHERE investigation_id = ?').get(investigationId);
+  if (!row || !row.filters_json) return null;
+  try {
+    return JSON.parse(row.filters_json);
+  } catch (err) {
+    return null;
+  }
 }
 
 function getFinding(findingId, investigationId) {
@@ -623,6 +653,7 @@ module.exports = {
   getEventsByIds,
   countEvents,
   replaceAnalysis,
+  getCurrentAnalysisRunFilters,
   listFindings,
   getFinding,
   getFindingEventIds,

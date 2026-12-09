@@ -1,10 +1,45 @@
 const express = require('express');
 const db = require('../db');
 const { runDeterministicAnalysis } = require('../analysis/run-analysis');
+const { applyEventFilters } = require('../analysis/event-filters');
 const { DOWNLOAD_OPERATIONS, SHARING_OPERATIONS } = require('../analysis/operations');
 
 const router = express.Router();
 router.use(express.json());
+
+// Search section (Analysis tab, by request Dec 2026) -- Date Range/
+// UserId/Operation (multi-select). `/events` reads these off the query
+// string (GET); `/analyze` reads the same shape off the JSON body (POST)
+// so Run Analysis can be scoped to the same criteria as the Events table.
+function filtersFromQuery(query) {
+  const operations = []
+    .concat(query.operations || [])
+    .flatMap((v) => String(v).split(','))
+    .map((v) => v.trim())
+    .filter(Boolean);
+  return {
+    dateFrom: query.dateFrom ? String(query.dateFrom).trim() : null,
+    dateTo: query.dateTo ? String(query.dateTo).trim() : null,
+    userId: query.userId ? String(query.userId).trim() : null,
+    operations,
+  };
+}
+function filtersFromBody(body) {
+  const operations = Array.isArray(body?.operations) ? body.operations.map((v) => String(v).trim()).filter(Boolean) : [];
+  return {
+    dateFrom: body?.dateFrom ? String(body.dateFrom).trim() : null,
+    dateTo: body?.dateTo ? String(body.dateTo).trim() : null,
+    userId: body?.userId ? String(body.userId).trim() : null,
+    operations,
+  };
+}
+// filtersFromQuery/filtersFromBody always return a fully-shaped object,
+// never null -- this is what tells apart "genuinely filtered" from "every
+// field just happens to be empty," so a no-criteria run is stored/treated
+// as unfiltered (null), not as an empty-but-present filter set.
+function filtersAreEmpty(f) {
+  return !f.dateFrom && !f.dateTo && !f.userId && f.operations.length === 0;
+}
 
 function eventToJson(e) {
   return {
@@ -40,14 +75,38 @@ router.post('/investigations/:id/analyze', (req, res) => {
   const investigation = db.getInvestigation(investigationId);
   if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
   try {
-    runDeterministicAnalysis(investigationId, { runByEmail: req.session.user.email, runByName: req.session.user.name });
+    const rawFilters = filtersFromBody(req.body);
+    const filters = filtersAreEmpty(rawFilters) ? null : rawFilters;
+    const { matchedEventCount } = runDeterministicAnalysis(investigationId, {
+      runByEmail: req.session.user.email,
+      runByName: req.session.user.name,
+      filters,
+    });
     const findings = db.listFindings(investigationId);
-    db.logActivity({ investigationId, userEmail: req.session.user.email, userName: req.session.user.name, action: 'analysis_run', detail: { findingCount: findings.length } });
-    res.json({ findingCount: findings.length });
+    db.logActivity({
+      investigationId,
+      userEmail: req.session.user.email,
+      userName: req.session.user.name,
+      action: 'analysis_run',
+      detail: { findingCount: findings.length, matchedEventCount, filters },
+    });
+    res.json({ findingCount: findings.length, matchedEventCount });
   } catch (err) {
     console.error('Microsoft 365 Audit Analysis: run analysis failed:', err.message);
     res.status(500).json({ error: err.message });
   }
+});
+
+// The filters (if any) the current analysis run used -- so the Report
+// tabs (routes/reports.js is a separate view entirely) can show a "data
+// period" line that matches what was actually analyzed, by request Dec
+// 2026 ("still shows the full date range ... instead of the selected
+// date range").
+router.get('/investigations/:id/current-run-filters', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  res.json({ filters: db.getCurrentAnalysisRunFilters(investigationId) });
 });
 
 router.get('/investigations/:id/summary', (req, res) => {
@@ -55,7 +114,14 @@ router.get('/investigations/:id/summary', (req, res) => {
   const investigation = db.getInvestigation(investigationId);
   if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
   try {
-    const events = db.getEventsForInvestigation(investigationId);
+    // Search section's own live counts (by request, Dec 2026) -- the
+    // Analysis tab calls this same route twice: once with no query
+    // params at all for the main (unfiltered) summary cards, and again
+    // with dateFrom/dateTo/userId/operations as the search fields change,
+    // for the second "Results" counts section inside the Search box.
+    // Scoping via the shared applyEventFilters() keeps this in lockstep
+    // with /events and /analyze -- never a separate, divergent count.
+    const events = applyEventFilters(db.getEventsForInvestigation(investigationId), filtersFromQuery(req.query));
     const accounts = new Set();
     const filesAccessed = new Set();
     const downloadedFiles = new Set();
@@ -128,6 +194,7 @@ router.get('/investigations/:id/events', (req, res) => {
         [e.source_file_name, e.object_id, e.client_ip, e.user_id, e.operation].some((v) => v && String(v).toLowerCase().includes(term))
       );
     }
+    events = applyEventFilters(events, filtersFromQuery(req.query));
     res.json({ events: events.map(eventToJson), totalCount: events.length });
   } catch (err) {
     console.error('Microsoft 365 Audit Analysis: list events failed:', err.message);

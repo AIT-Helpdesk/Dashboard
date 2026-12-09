@@ -6714,6 +6714,16 @@ tr.row-text-highlight-blue td {
   max-width: min(60rem, 90vw);
 }
 
+/* M365 Audit Analysis's own per-event "View" popup (openEvidenceModal(),
+   purview-audit/client.js) -- widened ~60% over the shared 30rem default
+   (by request, Dec 2026) since its evidence table carries long values
+   (file paths, user agents, site URLs) that wrap awkwardly at the
+   default width. Compound selector, same equal-specificity reasoning as
+   .saas-widget-modal-panel/.tkd-modal-panel above. */
+.history-modal-panel.pa-evidence-modal-panel {
+  max-width: min(48rem, 90vw);
+}
+
 /* Every Tickets Dashboard widget card is clickable now (openTicketsModal(),
    client.js) -- cursor + a subtle border/shadow lift on hover is the only
    affordance needed, same "no visual noise beyond a pointer cursor"
@@ -14526,6 +14536,45 @@ tr.accrued-time-yellow-row th {
   gap: 0.75rem;
   margin-bottom: 1rem;
 }
+/* Space between the source files table and the summary cards below it
+   (by request, Dec 2026) -- they were sitting flush against each other. */
+.purview-audit-source-files-table {
+  margin-bottom: 1rem;
+}
+/* Every data table on the Analysis tab (Source Files, Events -- by far
+   the most rows of any table here) -- tighter rows, by request, same
+   compact-table sizing convention as .hdm-table/.contract-services-table/
+   .chk-tce-table elsewhere, overriding the dashboard-wide th/td default
+   (0.5rem 1rem / 0.9rem). Headers keep the normal dashboard-wide th look
+   (muted, uppercase, letter-spacing) -- only padding/font-size shrink. */
+.purview-audit-source-files-table th,
+.purview-audit-source-files-table td,
+.purview-audit-events-table th,
+.purview-audit-events-table td {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+}
+/* Collapsible section header (Summary/Activity Clusters/Events, by
+   request, Dec 2026 -- "allow minimising the section ... Export function
+   per section") -- title and Minimize/Maximize sit together as one group
+   on the left (by request, "Minimise/Maximise button next to the table/
+   section titles" -- not spaced apart to the far edge), Export pushed to
+   the right via the header's own space-between. */
+.purview-audit-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+.purview-audit-section-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.purview-audit-section-header h3 {
+  margin: 0;
+}
 .purview-audit-summary-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -14546,6 +14595,66 @@ tr.accrued-time-yellow-row th {
   font-size: 0.75rem;
   color: var(--muted);
   margin-top: 0.25rem;
+}
+/* Analysis tab's own Search section (by request, Dec 2026) -- "Box it
+   all so that it's clear it all sits together": same bordered-box
+   recipe as .lr-section-box, sitting between the summary cards and the
+   Run Analysis button. Reuses .date-form/.date-form-row for its rows
+   (same look as every other filter row on this dashboard) -- only the
+   two control types .date-form doesn't already style (a plain text
+   input, and a multi-select) get their own rules here. */
+.purview-audit-search-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+}
+.purview-audit-search-box .date-form-row {
+  margin-bottom: 0.5rem;
+}
+.purview-audit-search-box .date-form-row:last-child {
+  margin-bottom: 0;
+}
+.purview-audit-search-box input[type="text"] {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 0.95rem;
+  min-width: 220px;
+}
+/* Source file Warnings count, now clickable (by request, Dec 2026 --
+   "how do I see what the warning is") -- same red/bold look as the
+   plain .cell-flag-red span it replaces, this reset just strips the
+   native <button> chrome back out and adds an underline so it still
+   reads as clickable. */
+.purview-audit-warning-count-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.purview-audit-search-results {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+.purview-audit-search-results h4 {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.purview-audit-search-box select[multiple] {
+  padding: 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 0.9rem;
+  min-width: 240px;
 }
 .purview-audit-finding-card {
   display: flex;

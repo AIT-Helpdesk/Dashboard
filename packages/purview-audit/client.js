@@ -226,12 +226,27 @@ async function renderReportTab(panelEl, investigation, kind) {
   // included at the top of both the on-screen view and the Copy
   // output, so a reader always knows the real span of the underlying
   // export(s) -- never just Claude's prose.
+  //
+  // Scoped to the Search section's filters (Dec 2026, "still shows the
+  // full date range ... instead of the selected data range") whenever
+  // the CURRENT analysis run (whichever findings this report is actually
+  // reporting on) was itself run against a filtered subset --
+  // db.getCurrentAnalysisRunFilters, looked up fresh here since the
+  // Report tabs are a separate view from the Analysis tab that ran it.
+  // Falls back to the whole investigation when no run has happened yet,
+  // or the run that did happen wasn't filtered.
   let dataPeriodText = '';
   try {
-    const summaryRes = await fetch(`/api/purview-audit/investigations/${investigation.id}/summary`);
+    const filtersRes = await fetch(`/api/purview-audit/investigations/${investigation.id}/current-run-filters`);
+    const filtersData = await filtersRes.json();
+    const runFilters = filtersRes.ok ? filtersData.filters : null;
+    const qs = runFilters ? buildFilterQueryString(runFilters) : '';
+    const summaryRes = await fetch(`/api/purview-audit/investigations/${investigation.id}/summary${qs ? `?${qs}` : ''}`);
     const summary = await summaryRes.json();
     if (summaryRes.ok && summary.earliestEventUtc && summary.latestEventUtc) {
-      dataPeriodText = `Reports/Logs contained data for: ${formatDateTime(summary.earliestEventUtc)} TO ${formatDateTime(summary.latestEventUtc)}.`;
+      dataPeriodText = runFilters
+        ? `Reports/Logs contained data for (selected date range): ${formatDateTime(summary.earliestEventUtc)} TO ${formatDateTime(summary.latestEventUtc)}.`
+        : `Reports/Logs contained data for: ${formatDateTime(summary.earliestEventUtc)} TO ${formatDateTime(summary.latestEventUtc)}.`;
     }
   } catch (err) {
     // Non-critical -- the report itself still works without this line.
@@ -982,6 +997,127 @@ async function renderInvestigation(container, thisMount, investigationId) {
 
 // ---- Analysis tab: upload, source files, summary cards, event table, evidence modal ----
 
+// Shared by the main (unfiltered) summary cards and the Search section's
+// own live "Results" counts below -- same card set, same /summary
+// response shape, just fed a different summary object.
+function summaryCardsHtml(s) {
+  const CARDS = [
+    ['Total Records', s.totalRecords],
+    ['Unique Accounts', s.uniqueAccounts],
+    ['Files Accessed', s.filesAccessed],
+    ['Download Events', s.downloadEvents],
+    ['Distinct Downloaded Files', s.distinctDownloadedFiles],
+    ['Modifications', s.modifications],
+    ['Sharing Events', s.sharingEvents],
+    ['Bulk ZIP Operations', s.bulkZipOperations],
+    ['Unique Originating IPs', s.uniqueOriginatingIps],
+  ];
+  return `<div class="purview-audit-summary-cards">${CARDS.map(([label2, value]) => `<div class="purview-audit-summary-card"><div class="purview-audit-summary-card-value">${value}</div><div class="purview-audit-summary-card-label">${escapeHtml(label2)}</div></div>`).join('')}</div>`;
+}
+
+// Collapsible "section" shell shared by Summary/Activity Clusters/Events
+// (by request, Dec 2026, "allow minimising the section") -- a header
+// (title, optional Export, Minimize/Maximize toggle) wrapping a body
+// that's just hidden/shown; the toggle never re-fetches or re-renders
+// the section's own content. `collapsedState` is a small object the
+// CALLER owns ({ collapsed: false }) so a section's collapsed/expanded
+// state survives that section's own re-renders (e.g. Events re-renders
+// on every Search/Clear click) -- this function only ever reads/writes
+// its one `collapsed` field, never replaces the object itself.
+function renderSectionShell(containerEl, { title, collapsedState, bodyHtml, onExport }) {
+  const collapsed = !!collapsedState?.collapsed;
+  containerEl.innerHTML = `
+    <div class="purview-audit-section-header">
+      <div class="purview-audit-section-title-group">
+        <h3>${title}</h3>
+        <button type="button" class="wsp-icon-btn" data-section-action="toggle" title="${collapsed ? 'Maximize' : 'Minimize'}">${collapsed ? '+' : '−'}</button>
+      </div>
+      ${onExport ? `<button type="button" class="wsp-icon-btn" data-section-action="export" title="Export to CSV">&#8681; Export</button>` : ''}
+    </div>
+    <div class="purview-audit-section-body"${collapsed ? ' hidden' : ''}>${bodyHtml}</div>
+  `;
+  const bodyEl = containerEl.querySelector('.purview-audit-section-body');
+  containerEl.querySelector('[data-section-action="toggle"]').addEventListener('click', (e) => {
+    const nowCollapsed = !bodyEl.hidden;
+    bodyEl.hidden = nowCollapsed;
+    e.currentTarget.textContent = nowCollapsed ? '+' : '−';
+    e.currentTarget.title = nowCollapsed ? 'Maximize' : 'Minimize';
+    if (collapsedState) collapsedState.collapsed = nowCollapsed;
+  });
+  if (onExport) {
+    containerEl.querySelector('[data-section-action="export"]').addEventListener('click', onExport);
+  }
+  return bodyEl;
+}
+
+// CSV export, shared by all three sections' own Export button -- plain
+// comma-separated, quoting only cells that need it (contain a comma,
+// quote, or newline), same minimal-escaping convention as every other
+// CSV writer on this dashboard.
+function downloadCsv(filename, rows) {
+  const escapeCsvCell = (v) => {
+    const s = v == null ? '' : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+function csvFilename(investigation, suffix) {
+  const slug = (investigation.clientName || 'investigation').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+  return `${slug}-${suffix}.csv`;
+}
+function exportSummaryCsv(investigation, summary) {
+  downloadCsv(csvFilename(investigation, 'summary'), [
+    ['Metric', 'Value'],
+    ['Total Records', summary.totalRecords],
+    ['Unique Accounts', summary.uniqueAccounts],
+    ['Files Accessed', summary.filesAccessed],
+    ['Download Events', summary.downloadEvents],
+    ['Distinct Downloaded Files', summary.distinctDownloadedFiles],
+    ['Modifications', summary.modifications],
+    ['Sharing Events', summary.sharingEvents],
+    ['Bulk ZIP Operations', summary.bulkZipOperations],
+    ['Unique Originating IPs', summary.uniqueOriginatingIps],
+    ['Earliest Event (UTC)', summary.earliestEventUtc || ''],
+    ['Latest Event (UTC)', summary.latestEventUtc || ''],
+  ]);
+}
+function exportFindingsCsv(investigation, findings) {
+  const rows = [['Category', 'Title', 'Earliest Event (UTC)', 'Latest Event (UTC)', 'Summary']];
+  for (const f of findings) {
+    rows.push([findingCategoryLabel(f.category), f.title, f.earliestEventUtc || '', f.latestEventUtc || '', JSON.stringify(f.summary || {})]);
+  }
+  downloadCsv(csvFilename(investigation, 'activity-clusters'), rows);
+}
+function exportEventsCsv(investigation, events) {
+  const rows = [['Time (Local)', 'Account', 'Operation', 'Workload', 'File/Object', 'IP']];
+  for (const e of events) {
+    rows.push([e.creationDateLocal || e.creationDateUtc || '', e.userId || '', e.operation || '', e.workload || '', e.sourceFileName || e.objectId || '', e.clientIp || '']);
+  }
+  downloadCsv(csvFilename(investigation, 'events'), rows);
+}
+
+// Shared by the Analysis tab's own Search section and the Report tabs'
+// "data period" line below -- both need to turn a {dateFrom, dateTo,
+// userId, operations} filters object into the same query string /events/
+// /summary/etc already understand.
+function buildFilterQueryString(filters) {
+  const params = new URLSearchParams();
+  if (filters?.dateFrom) params.set('dateFrom', filters.dateFrom);
+  if (filters?.dateTo) params.set('dateTo', filters.dateTo);
+  if (filters?.userId) params.set('userId', filters.userId);
+  for (const op of filters?.operations || []) params.append('operations', op);
+  return params.toString();
+}
+
 async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles, reload) {
   panelEl.innerHTML = `
     <div class="purview-audit-upload-area">
@@ -991,6 +1127,36 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
     </div>
     <div id="pa-source-files"></div>
     <div id="pa-summary" class="summary"></div>
+    <div id="pa-search-box" class="purview-audit-search-box" hidden>
+      <h3>Filter By</h3>
+      <div class="date-form date-form--stacked">
+        <div class="date-form-row">
+          <label for="pa-search-date-from">Date Range</label>
+          <input type="date" id="pa-search-date-from" />
+          <input type="time" id="pa-search-time-from" value="00:00" />
+          <span>to</span>
+          <input type="date" id="pa-search-date-to" />
+          <input type="time" id="pa-search-time-to" />
+        </div>
+        <div class="date-form-row">
+          <label for="pa-search-userid">UserId</label>
+          <input type="text" id="pa-search-userid" placeholder="e.g. jane@client.com" />
+        </div>
+        <div class="date-form-row">
+          <label for="pa-search-operation">Operation</label>
+          <select id="pa-search-operation" multiple size="6"></select>
+        </div>
+        <div class="date-form-row">
+          <button type="button" id="pa-search-button" class="button-link button-link--small">Search</button>
+          <button type="button" id="pa-search-clear-button" class="button-link button-link--small">Clear</button>
+          <span id="pa-search-status" class="status"></span>
+        </div>
+      </div>
+      <div class="purview-audit-search-results">
+        <h4>Results</h4>
+        <div id="pa-search-results-summary"><p class="status">Enter search criteria above to see live counts for what matches.</p></div>
+      </div>
+    </div>
     <div class="date-form">
       <button type="button" id="pa-run-analysis-button" class="button-link button-link--small refresh-button--emphasis">Run Analysis</button>
       <span id="pa-analysis-status" class="status"></span>
@@ -1006,17 +1172,21 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
       return;
     }
     sourceFilesEl.innerHTML = `
-      <table>
+      <table class="purview-audit-source-files-table">
         <thead><tr><th>File</th><th>Rows</th><th>Uploaded</th><th>Warnings</th><th>Original</th></tr></thead>
         <tbody>
           ${sourceFiles
             .map(
-              (f) => `
+              (f, i) => `
             <tr>
               <td>${escapeHtml(f.filename)}</td>
               <td>${f.rowCount}</td>
               <td>${formatDateTime(f.uploadedAt)}</td>
-              <td>${f.parseWarnings.length > 0 ? `<span class="cell-flag-red">${f.parseWarnings.length}</span>` : '0'}</td>
+              <td>${
+                f.parseWarnings.length > 0
+                  ? `<button type="button" class="cell-flag-red purview-audit-warning-count-btn" data-view-warnings="${i}" title="Click to see the warning(s)">${f.parseWarnings.length}</button>`
+                  : '0'
+              }</td>
               <td>${f.sharePointWebUrl ? `<a href="${escapeHtml(f.sharePointWebUrl)}" target="_blank" rel="noopener noreferrer">Open</a>` : '--'}</td>
             </tr>`
             )
@@ -1024,6 +1194,12 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
         </tbody>
       </table>
     `;
+    sourceFilesEl.querySelectorAll('[data-view-warnings]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const f = sourceFiles[Number(btn.dataset.viewWarnings)];
+        openSourceFileWarningsModal(f.filename, f.parseWarnings);
+      });
+    });
   }
   renderSourceFiles();
 
@@ -1076,50 +1252,187 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
     return;
   }
 
-  const CARDS = [
-    ['Total Records', summary.totalRecords],
-    ['Unique Accounts', summary.uniqueAccounts],
-    ['Files Accessed', summary.filesAccessed],
-    ['Download Events', summary.downloadEvents],
-    ['Distinct Downloaded Files', summary.distinctDownloadedFiles],
-    ['Modifications', summary.modifications],
-    ['Sharing Events', summary.sharingEvents],
-    ['Bulk ZIP Operations', summary.bulkZipOperations],
-    ['Unique Originating IPs', summary.uniqueOriginatingIps],
-  ];
-  summaryEl.innerHTML = `
-    <div class="purview-audit-summary-cards">
-      ${CARDS.map(([label2, value]) => `<div class="purview-audit-summary-card"><div class="purview-audit-summary-card-value">${value}</div><div class="purview-audit-summary-card-label">${escapeHtml(label2)}</div></div>`).join('')}
-    </div>
-    <p class="status">
-      ${summary.requestedPeriodStart || summary.requestedPeriodEnd ? `Requested period: ${summary.requestedPeriodStart ? formatDateTime(summary.requestedPeriodStart) : 'not specified'} &ndash; ${summary.requestedPeriodEnd ? formatDateTime(summary.requestedPeriodEnd) : 'not specified'}<br/>` : ''}
-      Available events: ${formatDateTime(summary.earliestEventUtc)} &ndash; ${formatDateTime(summary.latestEventUtc)}
-    </p>
-  `;
+  const summaryCollapsedState = { collapsed: false };
+  renderSectionShell(summaryEl, {
+    title: 'Summary',
+    collapsedState: summaryCollapsedState,
+    bodyHtml: `
+      ${summaryCardsHtml(summary)}
+      <p class="status">
+        ${summary.requestedPeriodStart || summary.requestedPeriodEnd ? `Requested period: ${summary.requestedPeriodStart ? formatDateTime(summary.requestedPeriodStart) : 'not specified'} &ndash; ${summary.requestedPeriodEnd ? formatDateTime(summary.requestedPeriodEnd) : 'not specified'}<br/>` : ''}
+        Available events: ${formatDateTime(summary.earliestEventUtc)} &ndash; ${formatDateTime(summary.latestEventUtc)}
+      </p>
+    `,
+    onExport: () => exportSummaryCsv(investigation, summary),
+  });
 
-  renderEventsTable(eventsAreaEl, investigation, eventsData.events);
+  const eventsCollapsedState = { collapsed: false };
+  renderEventsTable(eventsAreaEl, investigation, eventsData.events, eventsCollapsedState);
+
+  // Search & Extract (by request, Dec 2026) -- Date Range/UserId/
+  // Operation. Run Analysis (below) always reads these fields live and
+  // scopes itself to whatever's currently entered -- by request, Dec
+  // 2026 ("That section is still showing results for the whole csv file
+  // instead of the chosen set"), it never depends on Search having been
+  // clicked first. Search itself still has its own job: filtering the
+  // Events table below for manual review/export (the live Results
+  // section above only ever shows counts, never the matching rows).
+  const searchBoxEl = panelEl.querySelector('#pa-search-box');
+  const searchStatusEl = panelEl.querySelector('#pa-search-status');
+  const dateFromInput = panelEl.querySelector('#pa-search-date-from');
+  const timeFromInput = panelEl.querySelector('#pa-search-time-from');
+  const dateToInput = panelEl.querySelector('#pa-search-date-to');
+  const timeToInput = panelEl.querySelector('#pa-search-time-to');
+  const userIdInput = panelEl.querySelector('#pa-search-userid');
+  const operationSelect = panelEl.querySelector('#pa-search-operation');
+
+  // "Now" (local wall-clock HH:MM), by request -- the start time field
+  // defaults to 00:00 (set directly in the HTML above), the end time
+  // field defaults to the current time instead, both editable.
+  function nowTimeString() {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  timeToInput.value = nowTimeString();
+
+  const distinctOperations = [...new Set(eventsData.events.map((e) => e.operation).filter(Boolean))].sort();
+  operationSelect.innerHTML = distinctOperations.map((op) => `<option value="${escapeHtml(op)}">${escapeHtml(op)}</option>`).join('');
+  searchBoxEl.hidden = false;
+
+  // Combines the date + optional time field into one value comparable
+  // against creation_date_utc's own full ISO timestamps (event-filters.js,
+  // server side) -- a bare date with no time component falls back to
+  // "whole day" bounds there, so this only needs to supply a value when a
+  // date was actually picked. No explicit timezone conversion -- these
+  // time fields are plain local wall-clock entries compared directly
+  // against the UTC-labelled creation_date_utc, same simplification the
+  // date-only version of this filter already made.
+  function combineDateTime(dateVal, timeVal) {
+    if (!dateVal) return null;
+    return `${dateVal}T${timeVal || '00:00'}:00`;
+  }
+  function readFiltersFromFields() {
+    return {
+      dateFrom: combineDateTime(dateFromInput.value, timeFromInput.value),
+      dateTo: combineDateTime(dateToInput.value, timeToInput.value),
+      userId: userIdInput.value.trim() || null,
+      operations: [...operationSelect.selectedOptions].map((o) => o.value),
+    };
+  }
+  function filtersAreEmpty(f) {
+    return !f.dateFrom && !f.dateTo && !f.userId && f.operations.length === 0;
+  }
+  async function fetchEvents(filters) {
+    const qs = buildFilterQueryString(filters);
+    const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/events${qs ? `?${qs}` : ''}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data.events;
+  }
+  async function fetchLiveSummary(filters) {
+    const qs = buildFilterQueryString(filters);
+    const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/summary${qs ? `?${qs}` : ''}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  // Live search (by request, Dec 2026, "live while editing if possible" /
+  // "Events section is showing All lines from the CSV instead of the
+  // filtered set") -- as the search fields change, both the Results
+  // counts (/summary) AND the Events table (/events) below update
+  // together, with no button press required. A request token guards
+  // against a slower earlier response landing after a newer edit's
+  // response; Search/Clear just trigger the same update immediately
+  // instead of waiting out the debounce.
+  const resultsSummaryEl = panelEl.querySelector('#pa-search-results-summary');
+  let liveSearchRequestId = 0;
+  let liveSearchDebounceTimer = null;
+  async function updateLiveSearch() {
+    const filters = readFiltersFromFields();
+    const empty = filtersAreEmpty(filters);
+    const requestId = ++liveSearchRequestId;
+    if (empty) {
+      resultsSummaryEl.innerHTML = '<p class="status">Enter search criteria above to see live counts for what matches.</p>';
+    } else {
+      resultsSummaryEl.innerHTML = '<p class="status">Loading...</p>';
+    }
+    searchStatusEl.className = 'status';
+    searchStatusEl.textContent = empty ? '' : 'Searching...';
+    try {
+      const [liveSummary, events] = await Promise.all([empty ? null : fetchLiveSummary(filters), fetchEvents(empty ? null : filters)]);
+      if (requestId !== liveSearchRequestId) return;
+      if (liveSummary) {
+        resultsSummaryEl.innerHTML = `
+          ${summaryCardsHtml(liveSummary)}
+          <p class="status">Matching events: ${formatDateTime(liveSummary.earliestEventUtc)} &ndash; ${formatDateTime(liveSummary.latestEventUtc)}</p>
+        `;
+      }
+      renderEventsTable(eventsAreaEl, investigation, events, eventsCollapsedState);
+      searchStatusEl.textContent = empty ? '' : `Showing ${events.length} matching event(s).`;
+    } catch (err) {
+      if (requestId !== liveSearchRequestId) return;
+      if (!empty) resultsSummaryEl.innerHTML = `<p class="status error">Could not load live counts: ${escapeHtml(err.message)}</p>`;
+      searchStatusEl.className = 'status error';
+      searchStatusEl.textContent = `Search failed: ${err.message}`;
+    }
+  }
+  function scheduleLiveSearchUpdate() {
+    if (liveSearchDebounceTimer) clearTimeout(liveSearchDebounceTimer);
+    liveSearchDebounceTimer = setTimeout(updateLiveSearch, 300);
+  }
+  dateFromInput.addEventListener('change', updateLiveSearch);
+  timeFromInput.addEventListener('change', updateLiveSearch);
+  dateToInput.addEventListener('change', updateLiveSearch);
+  timeToInput.addEventListener('change', updateLiveSearch);
+  userIdInput.addEventListener('input', scheduleLiveSearchUpdate);
+  operationSelect.addEventListener('change', updateLiveSearch);
+
+  panelEl.querySelector('#pa-search-button').addEventListener('click', updateLiveSearch);
+  panelEl.querySelector('#pa-search-clear-button').addEventListener('click', () => {
+    dateFromInput.value = '';
+    timeFromInput.value = '00:00';
+    dateToInput.value = '';
+    timeToInput.value = nowTimeString();
+    userIdInput.value = '';
+    [...operationSelect.options].forEach((o) => (o.selected = false));
+    updateLiveSearch();
+  });
 
   const findingsAreaEl = panelEl.querySelector('#pa-findings-area');
   const analysisStatusEl = panelEl.querySelector('#pa-analysis-status');
+  const findingsCollapsedState = { collapsed: false };
   async function loadFindings() {
     findingsAreaEl.innerHTML = '<p class="status">Loading findings...</p>';
     try {
       const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/findings`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      renderFindings(findingsAreaEl, investigation.id, data.findings);
+      renderFindings(findingsAreaEl, investigation, data.findings, findingsCollapsedState);
     } catch (err) {
       findingsAreaEl.innerHTML = `<p class="status error">Could not load findings: ${escapeHtml(err.message)}</p>`;
     }
   }
   panelEl.querySelector('#pa-run-analysis-button').addEventListener('click', async () => {
+    // Always reads the Search fields live (by request, Dec 2026) -- no
+    // dependency on the Search button having been clicked first, so this
+    // can never silently fall back to the whole investigation just
+    // because Search wasn't pressed.
+    const filters = readFiltersFromFields();
+    const scoped = !filtersAreEmpty(filters);
     analysisStatusEl.className = 'status';
-    analysisStatusEl.textContent = 'Running analysis...';
+    analysisStatusEl.textContent = scoped ? 'Running analysis on the chosen set...' : 'Running analysis...';
     try {
-      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/analyze`, { method: 'POST' });
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(scoped ? filters : {}),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      analysisStatusEl.textContent = `Done -- ${data.findingCount} finding(s). You can now Generate the reports on the other tabs.`;
+      analysisStatusEl.textContent = scoped
+        ? `Done -- ${data.findingCount} finding(s) from ${data.matchedEventCount} matching event(s). You can now Generate the reports on the other tabs.`
+        : `Done -- ${data.findingCount} finding(s). You can now Generate the reports on the other tabs.`;
       loadFindings();
     } catch (err) {
       analysisStatusEl.className = 'status error';
@@ -1143,27 +1456,30 @@ function findingCategoryLabel(category) {
   return labels[category] || category;
 }
 
-function renderFindings(findingsAreaEl, investigationId, findings) {
-  if (!findings || findings.length === 0) {
-    findingsAreaEl.innerHTML = '<p class="status">No findings yet -- click Run Analysis above.</p>';
-    return;
-  }
-  findingsAreaEl.innerHTML = `
-    <h3>Activity Clusters Identified (${findings.length})</h3>
-    <div class="results">
-      ${findings
-        .map(
-          (f) => `
-        <div class="purview-audit-finding-card">
-          <div><strong>${escapeHtml(findingCategoryLabel(f.category))}</strong> -- ${escapeHtml(f.title)}</div>
-          <button type="button" class="button-link button-link--small" data-view-finding-evidence="${f.id}">View Evidence</button>
-        </div>`
-        )
-        .join('')}
-    </div>
-  `;
-  findingsAreaEl.querySelectorAll('[data-view-finding-evidence]').forEach((btn) => {
-    btn.addEventListener('click', () => openFindingEvidenceModal(investigationId, Number(btn.dataset.viewFindingEvidence)));
+function renderFindings(findingsAreaEl, investigation, findings, collapsedState) {
+  const hasFindings = findings && findings.length > 0;
+  const bodyEl = renderSectionShell(findingsAreaEl, {
+    title: `Activity Clusters Identified (${hasFindings ? findings.length : 0})`,
+    collapsedState,
+    bodyHtml: hasFindings
+      ? `
+      <div class="results">
+        ${findings
+          .map(
+            (f) => `
+          <div class="purview-audit-finding-card">
+            <div><strong>${escapeHtml(findingCategoryLabel(f.category))}</strong> -- ${escapeHtml(f.title)}</div>
+            <button type="button" class="button-link button-link--small" data-view-finding-evidence="${f.id}">View Evidence</button>
+          </div>`
+          )
+          .join('')}
+      </div>
+    `
+      : '<p class="status">No findings yet -- click Run Analysis above.</p>',
+    onExport: hasFindings ? () => exportFindingsCsv(investigation, findings) : null,
+  });
+  bodyEl.querySelectorAll('[data-view-finding-evidence]').forEach((btn) => {
+    btn.addEventListener('click', () => openFindingEvidenceModal(investigation.id, Number(btn.dataset.viewFindingEvidence)));
   });
 }
 
@@ -1227,33 +1543,77 @@ async function openFindingEvidenceModal(investigationId, findingId) {
   }
 }
 
-function renderEventsTable(eventsAreaEl, investigation, events) {
-  eventsAreaEl.innerHTML = `
-    <h3>Events (${events.length})</h3>
-    <div class="results">
-      <table>
-        <thead><tr><th>Time (local)</th><th>Account</th><th>Operation</th><th>Workload</th><th>File/Object</th><th>IP</th><th></th></tr></thead>
-        <tbody>
-          ${events
-            .map(
-              (e) => `
-            <tr${e.isParseError ? ' class="cell-flag-red"' : ''}>
-              <td>${escapeHtml(e.creationDateLocal || e.creationDateUtc || '--')}</td>
-              <td>${escapeHtml(e.userId)}</td>
-              <td>${escapeHtml(e.operation)}</td>
-              <td>${escapeHtml(e.workload)}</td>
-              <td>${escapeHtml(e.sourceFileName || e.objectId || '--')}</td>
-              <td>${escapeHtml(e.clientIp)}</td>
-              <td><button type="button" class="button-link button-link--small" data-view-evidence="${e.id}">View</button></td>
-            </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
+function renderEventsTable(eventsAreaEl, investigation, events, collapsedState) {
+  const bodyEl = renderSectionShell(eventsAreaEl, {
+    title: `Events (${events.length})`,
+    collapsedState,
+    bodyHtml: `
+      <div class="results">
+        <table class="purview-audit-events-table">
+          <thead><tr><th>Time (local)</th><th>Account</th><th>Operation</th><th>Workload</th><th>File/Object</th><th>IP</th><th></th></tr></thead>
+          <tbody>
+            ${events
+              .map(
+                (e) => `
+              <tr${e.isParseError ? ' class="cell-flag-red"' : ''}>
+                <td>${escapeHtml(e.creationDateLocal || e.creationDateUtc || '--')}</td>
+                <td>${escapeHtml(e.userId)}</td>
+                <td>${escapeHtml(e.operation)}</td>
+                <td>${escapeHtml(e.workload)}</td>
+                <td>${escapeHtml(e.sourceFileName || e.objectId || '--')}</td>
+                <td>${escapeHtml(e.clientIp)}</td>
+                <td><button type="button" class="button-link button-link--small" data-view-evidence="${e.id}">View</button></td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `,
+    onExport: () => exportEventsCsv(investigation, events),
+  });
+  bodyEl.querySelectorAll('[data-view-evidence]').forEach((btn) => {
+    btn.addEventListener('click', () => openEvidenceModal(investigation.id, Number(btn.dataset.viewEvidence)));
+  });
+}
+
+// ---- Source file warnings modal ----
+// Parse warnings (by request, Dec 2026 -- "how do I see what the warning
+// is") are already shipped down with each source file's own record
+// (routes/investigations.js), just never shown beyond a bare count until
+// now -- no fetch needed here, just render what renderSourceFiles()
+// already has in hand. Typical contents: a row whose CreationDate didn't
+// parse, a row that failed to parse at all, duplicate events skipped on
+// a re-upload, or an empty file.
+
+function openSourceFileWarningsModal(filename, warnings) {
+  const overlay = document.createElement('div');
+  overlay.className = 'history-modal-overlay';
+  overlay.innerHTML = `
+    <div class="history-modal-panel">
+      <div class="history-modal-panel-header">
+        <span>Warnings -- ${escapeHtml(filename)}</span>
+        <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="history-modal-body">
+        <ul>
+          ${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}
+        </ul>
+      </div>
     </div>
   `;
-  eventsAreaEl.querySelectorAll('[data-view-evidence]').forEach((btn) => {
-    btn.addEventListener('click', () => openEvidenceModal(investigation.id, Number(btn.dataset.viewEvidence)));
+  document.body.appendChild(overlay);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKeydown);
+  };
+  function onKeydown(e) {
+    if (e.key === 'Escape') close();
+  }
+  document.addEventListener('keydown', onKeydown);
+  overlay.querySelector('.history-modal-close').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
   });
 }
 
@@ -1263,7 +1623,7 @@ async function openEvidenceModal(investigationId, eventId) {
   const overlay = document.createElement('div');
   overlay.className = 'history-modal-overlay';
   overlay.innerHTML = `
-    <div class="history-modal-panel">
+    <div class="history-modal-panel pa-evidence-modal-panel">
       <div class="history-modal-panel-header">
         <span>Event Evidence</span>
         <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
