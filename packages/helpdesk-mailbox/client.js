@@ -834,8 +834,14 @@ export function mount(container) {
   // same "never fire several Autotask calls at once" reasoning the rest
   // of this app follows; each send-to-ticket call already makes several
   // Autotask calls of its own (ticket lookup, note create, attachment
-  // uploads).
+  // uploads). Off unless server.js's own AUTO_ATTACH_AUTO_FILING=ON (by
+  // request, Dec 2026) -- checked via /mailbox-config, same cached-once
+  // call the auto-refresh interval below already uses; server.js also
+  // rejects `auto: true` on its own if this is off, so a stale page can't
+  // run it behind that setting's back either.
   async function autoFileValidFilingTickets() {
+    const cfg = await ensureMailboxConfig().catch(() => null);
+    if (!cfg?.autoFilingEnabled) return;
     const candidates = (lastFilingMessages || []).filter((m) => isValidTicketNumber(m.ticket));
     for (const m of candidates) {
       try {

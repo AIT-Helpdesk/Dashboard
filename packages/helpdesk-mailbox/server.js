@@ -677,12 +677,18 @@ const HELPDESK_TABS_HIDER = parseSemicolonList(process.env.HELPDESK_TABS_HIDER);
 // exception (client.js) into something configurable, and covering
 // Filing/My Mail's own separate empty-hiding rules too.
 const HELPDESK_TABS_NEVER_HIDE = parseSemicolonList(process.env.HELPDESK_TABS_NEVER_HIDE);
+// Filing's own automatic Send to Ticket on refresh (Dec 2026) -- off
+// unless explicitly turned on (by request: "should only occur if .env
+// has AUTO_ATTACH_AUTO_FILING=ON"), so an environment that hasn't
+// deliberately opted in keeps the old manual-only behaviour.
+const AUTO_ATTACH_AUTO_FILING_ENABLED = (process.env.AUTO_ATTACH_AUTO_FILING || '').trim().toUpperCase() === 'ON';
 router.get('/mailbox-config', (req, res) => {
   res.json({
     autoRefreshMinutes: MAILBOX_AUTO_REFRESH_MINUTES,
     quickRefreshSeconds: MAILBOX_QUICK_REFRESH_SECONDS,
     hiddenTabLabels: HELPDESK_TABS_HIDER,
     neverHideTabLabels: HELPDESK_TABS_NEVER_HIDE,
+    autoFilingEnabled: AUTO_ATTACH_AUTO_FILING_ENABLED,
   });
 });
 
@@ -871,6 +877,13 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
   const ticketNumber = String(body.ticketNumber || '').trim();
   if (!TICKET_NUMBER_EXACT_PATTERN.test(ticketNumber)) {
     return res.status(400).json({ error: 'Not a validly formatted ticket number.' });
+  }
+  // Defense in depth -- client.js already won't call this with auto:
+  // true unless /mailbox-config said autoFilingEnabled, but a stale page
+  // or a direct request shouldn't be able to run the automatic path
+  // behind that setting's back.
+  if (body.auto === true && !AUTO_ATTACH_AUTO_FILING_ENABLED) {
+    return res.status(403).json({ error: 'Automatic Send to Ticket is disabled (AUTO_ATTACH_AUTO_FILING is not ON).' });
   }
   // Stopgap (Dec 2026, see packages/shell/auth.js): delegated token for
   // whoever is signed in, used in place of the app-only credential.
