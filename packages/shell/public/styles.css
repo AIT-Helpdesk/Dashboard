@@ -9653,6 +9653,18 @@ tbody tr[draggable="true"] {
   border-color: #3b82f6;
   color: #fff;
 }
+/* From Vendor (Dec 2026, split out of From Client) -- a neutral
+   slate-blue, deliberately calm/informational rather than alarming (by
+   request: the original orange "looks way too much like red and
+   therefore appears important"). Distinct from From Client's own blue
+   and from Filing's amber (that one marks a separate mailbox's queue,
+   not a content classification). */
+.rmmf-tab.hdm-tab--slate,
+.rmmf-tab.hdm-tab--slate:hover {
+  background: #475569;
+  border-color: #475569;
+  color: #fff;
+}
 .rmmf-tab.hdm-tab--blue-dark,
 .rmmf-tab.hdm-tab--blue-dark:hover {
   background: #1e40af;

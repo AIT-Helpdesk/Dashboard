@@ -140,14 +140,15 @@ const HDM_TABS = [
   { key: 'all', label: 'All', colorClass: 'hdm-tab--pink' },
   { key: 'new', label: 'New', colorClass: 'hdm-tab--green', workflow: true },
   { key: 'fromClient', label: 'From Client', colorClass: 'hdm-tab--blue-light' },
+  { key: 'fromVendor', label: 'From Vendor', colorClass: 'hdm-tab--slate' },
   { key: 'hasTicket', label: 'Has a Ticket', colorClass: 'hdm-tab--blue-dark' },
   { key: 'monitoring', label: 'Monitoring', colorClass: 'hdm-tab--teal' },
   { key: 'critical', label: 'Critical/Urgent', colorClass: 'hdm-tab--red' },
-  { key: 'fyiDiscuss', label: 'FYI/Discuss', colorClass: 'hdm-tab--sky' },
   { key: 'toDelete', label: 'To Delete', colorClass: 'hdm-tab--grey' },
   { key: 'allocated', label: 'Allocated', colorClass: 'hdm-tab--yellow', workflow: true },
   { key: 'fromInternal', label: 'From Internal', colorClass: 'hdm-tab--purple' },
   { key: 'other', label: 'Other', colorClass: 'hdm-tab--pink' },
+  { key: 'fyiDiscuss', label: 'FYI/Discuss', colorClass: 'hdm-tab--sky' },
 ];
 // FYI/Discuss suppresses every other CONTENT tab (not workflow tabs New/
 // Allocated, not All, and not itself/Critical) once a message is
@@ -157,7 +158,7 @@ const HDM_TABS = [
 // exempt from this suppression (see its own case below, which already
 // matches on isUrgentCategory too), so an also-URGENT email still shows
 // on both.
-const FYI_DISCUSS_SUPPRESSED_TABS = ['fromClient', 'hasTicket', 'monitoring', 'toDelete', 'fromInternal'];
+const FYI_DISCUSS_SUPPRESSED_TABS = ['fromClient', 'fromVendor', 'hasTicket', 'monitoring', 'toDelete', 'fromInternal'];
 function messageMatchesTab(m, tabKey) {
   if (m.isFyiDiscuss && !m.isUrgentCategory && FYI_DISCUSS_SUPPRESSED_TABS.includes(tabKey)) return false;
   switch (tabKey) {
@@ -167,6 +168,8 @@ function messageMatchesTab(m, tabKey) {
       return (!m.categories || m.categories.length === 0) && m.flagStatus === 'notFlagged';
     case 'fromClient':
       return !!m.isFromClient;
+    case 'fromVendor':
+      return !!m.isFromVendor;
     case 'hasTicket':
       return !!m.hasTicket;
     case 'monitoring':
@@ -818,6 +821,50 @@ export function mount(container) {
     lastFilingError = null;
   }
 
+  // Filing's own "Send to Ticket", automatically, for anything that
+  // already has a validly-formatted ticket number (by request, Dec 2026:
+  // "on a refresh, can we do a quick check of the Filing tab and
+  // automatically 'Send to Ticket' for any item with a valid ticket on
+  // that tab (in that mailbox) ONLY") -- scoped to Filing's own messages
+  // only, same as the manual button; the main Inbox/My Mail tabs are
+  // untouched. A ticket number that LOOKS validly formatted but doesn't
+  // match a real Autotask ticket is rejected server-side (404, same as
+  // the manual button) -- left in place, logged, not alerted (nobody's
+  // watching a button for this one). Run sequentially, not in parallel --
+  // same "never fire several Autotask calls at once" reasoning the rest
+  // of this app follows; each send-to-ticket call already makes several
+  // Autotask calls of its own (ticket lookup, note create, attachment
+  // uploads).
+  async function autoFileValidFilingTickets() {
+    const candidates = (lastFilingMessages || []).filter((m) => isValidTicketNumber(m.ticket));
+    for (const m of candidates) {
+      try {
+        const res = await fetch(`/api/helpdesk-mailbox/filing-messages/${encodeURIComponent(m.id)}/send-to-ticket`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ticketNumber: m.ticket,
+            internetMessageId: m.internetMessageId || null,
+            subject: m.subject || null,
+            fromAddress: m.fromAddress || null,
+            auto: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          console.error(`Helpdesk Inbound: Filing -- auto Send to Ticket skipped for "${m.subject}" (${m.ticket}): ${data.error || res.status}`);
+          continue;
+        }
+        lastFilingMessages = (lastFilingMessages || []).filter((x) => x.id !== m.id);
+        if (data.attachments?.failed?.length || !data.moved) {
+          console.error(`Helpdesk Inbound: Filing -- auto-filed "${m.subject}" to ticket ${data.ticketNumber}, but with issues:`, data.attachments?.failed, data.moved);
+        }
+      } catch (err) {
+        console.error(`Helpdesk Inbound: Filing -- auto Send to Ticket failed for "${m.subject}" (${m.ticket}):`, err.message);
+      }
+    }
+  }
+
   // My Mail tab's own data source (the signed-in technician's own
   // mailbox) -- same "separate fetch, throws on failure, caller decides"
   // shape as loadFilingMessages() above.
@@ -875,11 +922,13 @@ export function mount(container) {
         // same reasoning as the others above: if this mailbox isn't
         // configured/reachable yet, the main Inbox still loads fine --
         // the Filing tab just shows an error instead of a list.
-        loadFilingMessages().catch((err) => {
-          console.error('Helpdesk Inbound: failed to load Filing messages:', err);
-          lastFilingMessages = null;
-          lastFilingError = err.message;
-        }),
+        loadFilingMessages()
+          .then(() => autoFileValidFilingTickets())
+          .catch((err) => {
+            console.error('Helpdesk Inbound: failed to load Filing messages:', err);
+            lastFilingMessages = null;
+            lastFilingError = err.message;
+          }),
         // My Mail tab (Dec 2026) -- same "load alongside the main Inbox,
         // best-effort" reasoning as Filing above.
         loadMyMailMessages().catch((err) => {
@@ -2706,6 +2755,7 @@ export function mount(container) {
     'create-ticket': 'Created Ticket',
     'add-to-ticket': 'Added to Ticket',
     'send-to-ticket': 'Filed to Ticket',
+    'auto-send-to-ticket': 'Autofiled to Ticket',
   };
   // Which of the merged log's own `action` values count as "Tickets" for
   // the Tickets/Filing/Other Activities tab split below -- the same two
@@ -2717,7 +2767,7 @@ export function mount(container) {
   // action/mailbox from the main Inbox's create-ticket/add-to-ticket
   // above, so it gets its own Activity Log tab (by request, Dec 2026)
   // rather than being folded into "Tickets".
-  const ACTIVITY_FILING_ACTIONS = new Set(['send-to-ticket']);
+  const ACTIVITY_FILING_ACTIONS = new Set(['send-to-ticket', 'auto-send-to-ticket']);
   const ACTIVITY_TABS = [
     { key: 'all', label: 'All Activity' },
     { key: 'tickets', label: 'Tickets' },

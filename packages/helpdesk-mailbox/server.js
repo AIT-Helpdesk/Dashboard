@@ -95,43 +95,77 @@ function extractTicketNumber(subject) {
   return match ? match[0] : '';
 }
 
-// Whether a sender address is a known Autotask Contact (any of the 3
-// email fields Contact Search's own FIELD_GROUPS already searches,
-// active AND inactive -- same "a lookup shouldn't silently hide a real
-// record" reasoning that page's README gives for not gating on
-// isActive). Originally this bulk-fetched EVERY Contact on every load
-// (cached 10 min) -- correct, but the cost scaled with the size of the
-// whole Contacts table, not the Inbox, so a cold cache was slow
-// regardless of how few messages were actually in the Inbox (confirmed
-// live, Dec 2026: 2 messages, ~30s on a cold cache). Replaced with a
-// per-ADDRESS result persisted in db.js's from_client_cache (not just an
-// in-memory TTL) -- a CONFIRMED contact is never queried again, by
-// request ("once assessed... keep that info and don't reprocess"). A
-// "not a contact" result is NOT permanent, though (see db.js's own
-// comment -- caught live: a brand new client's first-ever email would
-// otherwise be marked "not a client" forever, even after they're added
-// as a real Contact). db.getFromClientMap() only returns addresses it
-// still considers current; this function only ever sends the ones
-// MISSING from that map to Autotask, via a targeted `IN` query
-// (fetchByFieldIn) scoped to just those addresses -- not a full-table
-// fetch either way.
-async function resolveFromClientFlags(senderAddresses) {
-  const normalized = [...new Set(senderAddresses.filter(Boolean).map((a) => a.trim().toLowerCase()))];
-  const known = db.getFromClientMap(normalized);
-  const unknown = normalized.filter((a) => !(a in known));
+// Companies.companyType picklist id for "Vendor" -- confirmed live
+// against this tenant's real picklist (Dec 2026).
+const VENDOR_COMPANY_TYPE = 7;
+// Companies.companyCategoryID for the category Autotask's admin UI calls
+// "Supplier" -- NOT directly confirmed by a label lookup (this field is a
+// reference to a separate CompanyCategory lookup, which doesn't expose
+// labels through this tenant's available tooling). Inferred instead from
+// every real Vendor-type company in this tenant (Dell, Telstra, Ingram
+// Micro, Ingram Micro, Synnex, Kaseya, etc.) sharing category id 101,
+// one of them literally named "CopyLink Office Products Depot
+// (Vendor/Supplier Account)". Flag to Amber if Autotask's own category
+// list shows a different id for "Supplier".
+const SUPPLIER_COMPANY_CATEGORY_ID = 101;
+
+function extractDomain(address) {
+  const at = (address || '').lastIndexOf('@');
+  return at === -1 ? '' : address.slice(at + 1).trim().toLowerCase();
+}
+
+// "From Client"/"From Vendor" tabs (Dec 2026, replacing the old
+// exact-address From Client check) -- classifies a SENDER'S DOMAIN, not
+// just one address, by finding every real Autotask Contact whose email
+// address ends with that domain (same 3-field check the old exact-match
+// version used), then checking the owning Compan(ies)' own companyType/
+// companyCategoryID. A domain is 'vendor' only if EVERY company it
+// matches is a Vendor/Supplier; if it matches at least one regular
+// company too, it's 'client' (by request: "If the domain happened to
+// appear on both types, put it on From Client just in case"). Persisted
+// per-domain in db.js's domain_category_cache, same "confirmed result
+// never re-queried, a 'none' re-checked periodically" reasoning the old
+// From Client cache used -- see that file's own comment.
+async function resolveDomainCategoryFlags(senderAddresses) {
+  const domains = [...new Set(senderAddresses.filter(Boolean).map(extractDomain).filter(Boolean))];
+  const known = db.getDomainCategoryMap(domains);
+  const unknown = domains.filter((d) => !(d in known));
   if (unknown.length > 0) {
     const client = await getClient();
-    const found = new Set();
+    const companyIdsByDomain = new Map();
     for (const field of ['emailAddress', 'emailAddress2', 'emailAddress3']) {
-      const matches = await fetchByFieldIn(client.contacts, field, unknown);
+      const filter = [{ op: 'or', items: unknown.map((d) => ({ op: 'endsWith', field, value: `@${d}` })) }];
+      const matches = await listAll(client.contacts, filter);
       for (const c of matches) {
-        if (c[field]) found.add(c[field].trim().toLowerCase());
+        const addr = (c[field] || '').trim().toLowerCase();
+        const domain = extractDomain(addr);
+        if (!domain || !unknown.includes(domain) || !c.companyID) continue;
+        if (!companyIdsByDomain.has(domain)) companyIdsByDomain.set(domain, new Set());
+        companyIdsByDomain.get(domain).add(c.companyID);
       }
     }
-    db.setFromClientBatch(unknown.map((a) => ({ senderAddress: a, isFromClient: found.has(a) })));
-    for (const a of unknown) known[a] = found.has(a);
+    const allCompanyIds = [...new Set([...companyIdsByDomain.values()].flatMap((s) => [...s]))];
+    const companies = allCompanyIds.length > 0 ? await fetchByFieldIn(client.companies, 'id', allCompanyIds) : [];
+    const companyById = new Map(companies.map((c) => [c.id, c]));
+    const classifyCompany = (companyId) => {
+      const c = companyById.get(companyId);
+      if (!c) return null;
+      return c.companyType === VENDOR_COMPANY_TYPE || c.companyCategoryID === SUPPLIER_COMPANY_CATEGORY_ID ? 'vendor' : 'client';
+    };
+    const entries = [];
+    for (const d of unknown) {
+      const ids = companyIdsByDomain.get(d);
+      let classification = 'none';
+      if (ids && ids.size > 0) {
+        const classes = new Set([...ids].map(classifyCompany).filter(Boolean));
+        classification = classes.has('client') ? 'client' : classes.has('vendor') ? 'vendor' : 'none';
+      }
+      entries.push({ domain: d, classification });
+      known[d] = classification;
+    }
+    db.setDomainCategoryBatch(entries);
   }
-  return known; // { [lowercasedAddress]: boolean }
+  return known; // { [domain]: 'client' | 'vendor' | 'none' }
 }
 
 // "From Internal" tab (by request, Dec 2026: "things from
@@ -479,15 +513,16 @@ router.get('/messages', async (req, res) => {
   }
   try {
     const raw = await listInboxMessages();
-    // Only the addresses actually in THIS Inbox load are ever looked up
-    // (and only the ones not already cached -- see resolveFromClientFlags)
-    // -- never the whole Contacts table. Best-effort -- an Autotask
-    // hiccup shouldn't take the whole Inbox list down; isFromClient just
-    // comes back false for whoever couldn't be resolved this time.
+    // Only the domains/addresses actually in THIS Inbox load are ever
+    // looked up (and only the ones not already cached -- see
+    // resolveDomainCategoryFlags) -- never the whole Contacts table.
+    // Best-effort -- an Autotask hiccup shouldn't take the whole Inbox
+    // list down; isFromClient/isFromVendor just come back false for
+    // whoever couldn't be resolved this time.
     const senderAddresses = raw.map((m) => m.from?.emailAddress?.address);
-    const [fromClientMap, fromInternalMap] = await Promise.all([
-      resolveFromClientFlags(senderAddresses).catch((err) => {
-        console.error('Helpdesk Inbound: failed to resolve From Client status:', err.message);
+    const [domainCategoryMap, fromInternalMap] = await Promise.all([
+      resolveDomainCategoryFlags(senderAddresses).catch((err) => {
+        console.error('Helpdesk Inbound: failed to resolve From Client/From Vendor status:', err.message);
         return {};
       }),
       resolveFromInternalFlags(senderAddresses).catch((err) => {
@@ -559,12 +594,14 @@ router.get('/messages', async (req, res) => {
         // Inbox tabs (by request, Dec 2026) -- NOT mutually exclusive;
         // the client filters the same list by whichever of these is
         // true, a message can show under several tabs at once. From
-        // Internal takes precedence over From Client specifically,
-        // though (caught live, Dec 2026: an internal staff address can
-        // ALSO be registered as an Autotask Contact somewhere, which
-        // made the two tabs overlap) -- an internal sender should never
-        // also read as "a client", regardless of what Contacts says.
-        isFromClient: !!(fromAddress && fromClientMap[fromAddress.trim().toLowerCase()] && !fromInternalMap[fromAddress.trim().toLowerCase()]),
+        // Internal takes precedence over From Client/From Vendor
+        // specifically, though (caught live, Dec 2026: an internal staff
+        // address can ALSO be registered as an Autotask Contact
+        // somewhere, which made the two tabs overlap) -- an internal
+        // sender should never also read as "a client"/"a vendor",
+        // regardless of what Contacts says.
+        isFromClient: !!(fromAddress && domainCategoryMap[extractDomain(fromAddress)] === 'client' && !fromInternalMap[fromAddress.trim().toLowerCase()]),
+        isFromVendor: !!(fromAddress && domainCategoryMap[extractDomain(fromAddress)] === 'vendor' && !fromInternalMap[fromAddress.trim().toLowerCase()]),
         isFromInternal: !!(fromAddress && fromInternalMap[fromAddress.trim().toLowerCase()]),
         hasTicket: subjectHasTicketNumber(subject),
         isMonitoring: isMonitoringMessage(fromAddress, subject) || learnedMonitoringMap.has(m.id),
@@ -843,7 +880,13 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
   }
   try {
     const client = await getClient();
-    const actor = actorFrom(req);
+    // Automatic pass (by request, Dec 2026: "on a refresh ... can the WHO
+    // be Dashboard and the Action be Autofiled to Ticket") -- client.js's
+    // own autoFileValidFilingTickets() sends `auto: true`; the manual
+    // button never does, so a human click still records as that
+    // technician, same as always.
+    const isAuto = body.auto === true;
+    const actor = isAuto ? { email: '', name: 'Dashboard' } : actorFrom(req);
     const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: ticketNumber }]);
     if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
     const ticketId = matches[0].id;
@@ -927,9 +970,11 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
       internetMessageId: body.internetMessageId || null,
       subject: body.subject || null,
       fromAddress: body.fromAddress || null,
-      action: 'send-to-ticket',
+      action: isAuto ? 'auto-send-to-ticket' : 'send-to-ticket',
       ticketNumber,
-      detail: `Email filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab by ${actor.name} (${actor.email}). Trail size: ${trailCount}.`,
+      detail: isAuto
+        ? `Email auto-filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab on refresh. Trail size: ${trailCount}.`
+        : `Email filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab by ${actor.name} (${actor.email}). Trail size: ${trailCount}.`,
     });
 
     let moved = true;
@@ -1886,12 +1931,13 @@ router.get('/ticket-config', async (req, res) => {
   }
 });
 
-// One-off (not cached/bulk the way From Client's own tab-support lookup
-// is) resolution of a sender address to a real Contact + its Company --
-// this only ever runs at the moment of opening the Create Ticket form,
-// not on every Inbox load. Same 3-email-field check as From Client (see
-// resolveFromClientFlags above), confirmed: "Set contact on ticket if the
-// email address of the sender is found in Contacts for the client."
+// One-off (not cached/bulk the way From Client/From Vendor's own
+// tab-support lookup is) resolution of a sender address to a real
+// Contact + its Company -- this only ever runs at the moment of opening
+// the Create Ticket form, not on every Inbox load. Same 3-email-field
+// check as From Client/From Vendor (see resolveDomainCategoryFlags
+// above), confirmed: "Set contact on ticket if the email address of the
+// sender is found in Contacts for the client."
 async function resolveContactForAddress(address) {
   const normalized = (address || '').trim().toLowerCase();
   if (!normalized) return null;

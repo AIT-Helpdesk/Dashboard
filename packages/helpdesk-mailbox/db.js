@@ -164,60 +164,63 @@ function getTicketMap(internetMessageIds) {
   return map;
 }
 
-// "From Client" tab support (Dec 2026) -- keyed on the SENDER ADDRESS,
-// not the message, since "is this address a known Autotask contact" is a
-// property of the address, not any one email. Persisted (not just an
-// in-memory TTL cache) so a CONFIRMED contact is never re-queried again.
+// "From Client"/"From Vendor" tab support (Dec 2026) -- keyed on the
+// SENDER'S DOMAIN, not the message or even the exact address, since
+// "which kind of Autotask company owns this domain" is a property of the
+// domain (by request: "When checking email addresses / domains in
+// autotask ... when the domain is found on a client record"). Persisted
+// (not just an in-memory TTL cache) so a CONFIRMED domain is never
+// re-queried again. classification is 'client' | 'vendor' | 'none' --
+// see server.js's resolveDomainCategoryFlags() for how the three are
+// told apart and how an ambiguous domain (matches both a Vendor/Supplier
+// company AND a regular one) resolves to 'client' ("just in case").
 //
-// A "no" is NOT cached forever, though -- caught live (Dec 2026): a
-// permanent "no" means a brand new client's or a brand new employee's
-// very first-ever email gets permanently marked "not a client", even
-// after they're added as a real Autotask Contact five minutes later.
-// "Once assessed, don't reprocess" only holds for a confirmed YES; a "no"
-// is really "not a contact AS OF this check" and has to be allowed to go
-// stale and get re-checked, or new contacts could never self-correct.
-const FROM_CLIENT_NEGATIVE_RECHECK_MS = 4 * 60 * 60 * 1000; // 4 hours
+// A "none" is NOT cached forever, though -- same reasoning the previous
+// per-address From Client cache had: a permanent "none" would mean a
+// brand new client's or vendor's very first-ever email stays
+// unclassified forever, even after their domain is added to Autotask
+// five minutes later.
+const DOMAIN_CATEGORY_NEGATIVE_RECHECK_MS = 4 * 60 * 60 * 1000; // 4 hours
 db.exec(`
-  CREATE TABLE IF NOT EXISTS from_client_cache (
-    sender_address TEXT PRIMARY KEY,
-    is_from_client INTEGER NOT NULL,
+  CREATE TABLE IF NOT EXISTS domain_category_cache (
+    domain TEXT PRIMARY KEY,
+    classification TEXT NOT NULL,
     checked_at TEXT NOT NULL
   );
 `);
 
-function getFromClientMap(senderAddresses) {
-  if (!senderAddresses || senderAddresses.length === 0) return {};
-  const placeholders = senderAddresses.map((_, i) => `$a${i}`).join(', ');
+function getDomainCategoryMap(domains) {
+  if (!domains || domains.length === 0) return {};
+  const placeholders = domains.map((_, i) => `$d${i}`).join(', ');
   const params = {};
-  senderAddresses.forEach((a, i) => {
-    params[`$a${i}`] = a;
+  domains.forEach((d, i) => {
+    params[`$d${i}`] = d;
   });
   const rows = db
-    .prepare(`SELECT sender_address, is_from_client, checked_at FROM from_client_cache WHERE sender_address IN (${placeholders})`)
+    .prepare(`SELECT domain, classification, checked_at FROM domain_category_cache WHERE domain IN (${placeholders})`)
     .all(params);
   const map = {};
   const now = Date.now();
   for (const row of rows) {
-    const isFromClient = !!row.is_from_client;
-    // A stale "no" is treated as if it were never cached at all -- the
-    // caller (resolveFromClientFlags) re-queries Autotask for anything
-    // missing from this map, so leaving it out here is what triggers the
-    // re-check.
-    if (!isFromClient && now - new Date(row.checked_at).getTime() > FROM_CLIENT_NEGATIVE_RECHECK_MS) continue;
-    map[row.sender_address] = isFromClient;
+    // A stale "none" is treated as if it were never cached at all -- the
+    // caller (resolveDomainCategoryFlags) re-queries Autotask for
+    // anything missing from this map, so leaving it out here is what
+    // triggers the re-check.
+    if (row.classification === 'none' && now - new Date(row.checked_at).getTime() > DOMAIN_CATEGORY_NEGATIVE_RECHECK_MS) continue;
+    map[row.domain] = row.classification;
   }
   return map;
 }
 
-function setFromClientBatch(entries) {
+function setDomainCategoryBatch(entries) {
   const at = new Date().toISOString();
   const stmt = db.prepare(
-    `INSERT INTO from_client_cache (sender_address, is_from_client, checked_at)
-     VALUES ($addr, $isFromClient, $at)
-     ON CONFLICT(sender_address) DO UPDATE SET is_from_client = excluded.is_from_client, checked_at = excluded.checked_at`
+    `INSERT INTO domain_category_cache (domain, classification, checked_at)
+     VALUES ($domain, $classification, $at)
+     ON CONFLICT(domain) DO UPDATE SET classification = excluded.classification, checked_at = excluded.checked_at`
   );
-  for (const { senderAddress, isFromClient } of entries) {
-    stmt.run({ $addr: senderAddress, $isFromClient: isFromClient ? 1 : 0, $at: at });
+  for (const { domain, classification } of entries) {
+    stmt.run({ $domain: domain, $classification: classification, $at: at });
   }
 }
 
@@ -738,8 +741,8 @@ module.exports = {
   getWhoMap,
   setTicket,
   getTicketMap,
-  getFromClientMap,
-  setFromClientBatch,
+  getDomainCategoryMap,
+  setDomainCategoryBatch,
   getFromInternalMap,
   setFromInternalBatch,
   listRules,
