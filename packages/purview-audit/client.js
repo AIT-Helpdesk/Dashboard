@@ -1032,7 +1032,7 @@ function summaryCardsHtml(s) {
 // state survives that section's own re-renders (e.g. Events re-renders
 // on every Search/Clear click) -- this function only ever reads/writes
 // its one `collapsed` field, never replaces the object itself.
-function renderSectionShell(containerEl, { title, collapsedState, bodyHtml, onExport }) {
+function renderSectionShell(containerEl, { title, collapsedState, bodyHtml, onExport, exportFormat = 'CSV' }) {
   const collapsed = !!collapsedState?.collapsed;
   containerEl.innerHTML = `
     <div class="purview-audit-section-header">
@@ -1040,7 +1040,7 @@ function renderSectionShell(containerEl, { title, collapsedState, bodyHtml, onEx
         <h3>${title}</h3>
         <button type="button" class="wsp-icon-btn" data-section-action="toggle" title="${collapsed ? 'Maximize' : 'Minimize'}">${collapsed ? '+' : '−'}</button>
       </div>
-      ${onExport ? `<button type="button" class="wsp-icon-btn" data-section-action="export" title="Export to CSV">&#8681; Export</button>` : ''}
+      ${onExport ? `<button type="button" class="wsp-icon-btn" data-section-action="export" title="Export to ${escapeHtml(exportFormat)}">&#8681; Export</button>` : ''}
     </div>
     <div class="purview-audit-section-body"${collapsed ? ' hidden' : ''}>${bodyHtml}</div>
   `;
@@ -1105,20 +1105,36 @@ function exportFindingsCsv(investigation, findings) {
   }
   downloadCsv(csvFilename(investigation, 'activity-clusters'), rows);
 }
-function exportEventsCsv(investigation, events) {
-  const rows = [['Time (Local)', 'Account', 'Operation', 'Workload', 'File/Object', 'Link', 'IP']];
-  for (const e of events) {
-    rows.push([
-      e.creationDateLocal || e.creationDateUtc || '',
-      e.userId || '',
-      e.operation || '',
-      e.workload || '',
-      e.sourceFileName || e.objectId || '',
-      isLikelyUrl(e.objectId) ? e.objectId : '',
-      e.clientIp || '',
-    ]);
+// .xlsx instead of CSV (by request, Dec 2026, "can you make the links
+// clickable?") -- built server-side (routes/analysis.js's own
+// export-xlsx route) from the SAME filters currently applied, so the
+// Link column lands as a real clickable hyperlink cell, not just plain
+// URL text. Sends only the filters, not the events array itself -- a
+// large investigation's full event list blew straight through Express's
+// json() body-size limit (413) when it was sent back as the request body.
+async function exportEventsXlsx(investigation, filters) {
+  try {
+    const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/events/export-xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(filters || {}),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = csvFilename(investigation, 'events').replace(/\.csv$/, '.xlsx');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    alert(`Export failed: ${err.message}`);
   }
-  downloadCsv(csvFilename(investigation, 'events'), rows);
 }
 
 // Shared by the Analysis tab's own Search section and the Report tabs'
@@ -1283,7 +1299,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
   });
 
   const eventsCollapsedState = { collapsed: false };
-  renderEventsTable(eventsAreaEl, investigation, eventsData.events, eventsCollapsedState);
+  renderEventsTable(eventsAreaEl, investigation, eventsData.events, eventsCollapsedState, null);
 
   // Search & Extract (by request, Dec 2026) -- Date Range/UserId/
   // Operation. Run Analysis (below) always reads these fields live and
@@ -1384,7 +1400,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
           <p class="status">Matching events: ${formatDateTime(liveSummary.earliestEventUtc)} &ndash; ${formatDateTime(liveSummary.latestEventUtc)}</p>
         `;
       }
-      renderEventsTable(eventsAreaEl, investigation, events, eventsCollapsedState);
+      renderEventsTable(eventsAreaEl, investigation, events, eventsCollapsedState, empty ? null : filters);
       searchStatusEl.textContent = empty ? '' : `Showing ${events.length} matching event(s).`;
     } catch (err) {
       if (requestId !== liveSearchRequestId) return;
@@ -1559,7 +1575,7 @@ async function openFindingEvidenceModal(investigationId, findingId) {
   }
 }
 
-function renderEventsTable(eventsAreaEl, investigation, events, collapsedState) {
+function renderEventsTable(eventsAreaEl, investigation, events, collapsedState, filters) {
   const bodyEl = renderSectionShell(eventsAreaEl, {
     title: `Events (${events.length})`,
     collapsedState,
@@ -1587,7 +1603,8 @@ function renderEventsTable(eventsAreaEl, investigation, events, collapsedState) 
         </table>
       </div>
     `,
-    onExport: () => exportEventsCsv(investigation, events),
+    onExport: () => exportEventsXlsx(investigation, filters),
+    exportFormat: 'Excel',
   });
   bodyEl.querySelectorAll('[data-view-evidence]').forEach((btn) => {
     btn.addEventListener('click', () => openEvidenceModal(investigation.id, Number(btn.dataset.viewEvidence)));

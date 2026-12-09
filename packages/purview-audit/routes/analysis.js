@@ -1,8 +1,16 @@
 const express = require('express');
+const XLSX = require('xlsx');
 const db = require('../db');
 const { runDeterministicAnalysis } = require('../analysis/run-analysis');
 const { applyEventFilters } = require('../analysis/event-filters');
 const { DOWNLOAD_OPERATIONS, SHARING_OPERATIONS } = require('../analysis/operations');
+
+// Same rule client.js's own isLikelyUrl() uses for the Events table's Link
+// column -- ObjectId is a real SharePoint/OneDrive URL for download
+// operations, some other opaque id for everything else.
+function isLikelyUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
 
 const router = express.Router();
 router.use(express.json());
@@ -198,6 +206,53 @@ router.get('/investigations/:id/events', (req, res) => {
     res.json({ events: events.map(eventToJson), totalCount: events.length });
   } catch (err) {
     console.error('Microsoft 365 Audit Analysis: list events failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Events export, as .xlsx with a real clickable hyperlink on the Link
+// column (by request, Dec 2026 -- "can you make the links clickable?"),
+// instead of CSV. Takes just the filters (same small shape /analyze
+// already accepts) and re-derives the matching events server-side --
+// an investigation with tens of thousands of events sent back as the
+// request BODY instead blew straight through Express's json() body-size
+// limit (413). Same filtering logic as /events, so this always matches
+// exactly what's on screen.
+router.post('/investigations/:id/events/export-xlsx', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    const rawFilters = filtersFromBody(req.body);
+    const filters = filtersAreEmpty(rawFilters) ? null : rawFilters;
+    const events = applyEventFilters(db.getEventsForInvestigation(investigationId), filters).map(eventToJson);
+    const header = ['Time (Local)', 'Account', 'Operation', 'Workload', 'File/Object', 'Link', 'IP'];
+    const rows = events.map((e) => [
+      e.creationDateLocal || e.creationDateUtc || '',
+      e.userId || '',
+      e.operation || '',
+      e.workload || '',
+      e.sourceFileName || e.objectId || '',
+      isLikelyUrl(e.objectId) ? e.objectId : '',
+      e.clientIp || '',
+    ]);
+    const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
+    const LINK_COL = 5;
+    rows.forEach((row, i) => {
+      const url = row[LINK_COL];
+      if (!url) return;
+      const cellRef = XLSX.utils.encode_cell({ r: i + 1, c: LINK_COL });
+      ws[cellRef].l = { Target: url };
+    });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Events');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const slug = (investigation.client_name || 'investigation').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${slug}-events.xlsx"`);
+    res.send(buffer);
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: export events xlsx failed:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
