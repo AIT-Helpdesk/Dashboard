@@ -9711,6 +9711,22 @@ tbody tr[draggable="true"] {
   color: #fff;
   margin-left: 1.5rem;
 }
+/* My Mail (Dec 2026) -- the signed-in technician's own mailbox, a third
+   genuinely separate data source (after the main Inbox and Filing) -- a
+   colour none of the others use. Sits directly beside Filing (no extra
+   left margin), reading as a natural pair of "other mailboxes" tabs. */
+.rmmf-tab.hdm-tab--mymail,
+.rmmf-tab.hdm-tab--mymail:hover {
+  background: #0e7490;
+  border-color: #0e7490;
+  color: #fff;
+}
+/* My Mail's own unread row -- bold, same "what's new" convention an
+   inbox's unread styling always uses, since this tab has no categories/
+   flag columns of its own to carry that signal instead. */
+.hdm-mymail-unread {
+  font-weight: 700;
+}
 .pgr-form-body {
   padding: 0.75rem 1rem 1rem;
   display: flex;

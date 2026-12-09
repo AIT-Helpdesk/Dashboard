@@ -17,6 +17,17 @@ let lastFilingMessages = null;
 let lastFilingMailbox = null;
 let lastFilingError = null;
 
+// My Mail tab (Dec 2026) -- the signed-in technician's own mailbox, a
+// third genuinely separate data source, same module-scope "survives
+// navigate away and back" convention as lastMessages/lastFilingMessages
+// above.
+let lastMyMailMessages = null;
+let lastMyMailError = null;
+// Diagnostics (Dec 2026) -- what Graph itself reports for the matched
+// folder, so "it says (0) but I can see mail in there" is debuggable from
+// the empty-state message alone, without a server-console round trip.
+let lastMyMailFolderInfo = null;
+
 // Inbox tabs (by request, Dec 2026) -- NOT mutually exclusive, a message
 // can match several of these at once (server.js computes each flag
 // independently). "Other" is derived purely client-side (none of the
@@ -33,6 +44,11 @@ let showAllTabsChecked = false;
 // loadMessages() below; empty until that first resolves, so the very
 // first paint can briefly show a tab this is meant to hide.
 let hiddenTabLabels = [];
+// Tabs that stay visible even at a count of (0) (server.js's own
+// HELPDESK_TABS_NEVER_HIDE env var, exact tab labels) -- same "populated
+// best-effort by loadMessages(), empty until that first resolves"
+// convention as hiddenTabLabels above.
+let neverHideTabLabels = [];
 
 // Sort/filter (by request, Dec 2026) -- module-scope, same "survives
 // navigate away and back" convention as activeTab above. Sort is a
@@ -695,14 +711,16 @@ export function mount(container) {
     const tabsHtml = HDM_TABS.map((t) => {
       const count = messages.filter((m) => messageMatchesTab(m, t.key)).length;
       const isActive = t.key === activeTab;
-      // Hidden when empty, EXCEPT "All" (the one always-meaningful anchor
-      // tab), whichever tab is currently active -- never hide the tab the
-      // technician is actually looking at out from under them just because
-      // its own count dropped to 0 on a refresh -- or when the "Show all
-      // tabs" checkbox is ticked. Shown tabs always render in their full
-      // colour now (by request, Dec 2026 -- removed the earlier grey-out-
-      // when-empty treatment).
-      if (count === 0 && t.key !== 'all' && !isActive && !showAllTabsChecked) return '';
+      // Hidden when empty, EXCEPT a tab listed in HELPDESK_TABS_NEVER_HIDE
+      // (server.js env var, Dec 2026 -- generalises what used to be a
+      // hardcoded "All never hides" exception), whichever tab is
+      // currently active -- never hide the tab the technician is actually
+      // looking at out from under them just because its own count dropped
+      // to 0 on a refresh -- or when the "Show all tabs" checkbox is
+      // ticked. Shown tabs always render in their full colour now (by
+      // request, Dec 2026 -- removed the earlier grey-out-when-empty
+      // treatment).
+      if (count === 0 && !neverHideTabLabels.includes(t.label) && !isActive && !showAllTabsChecked) return '';
       // HELPDESK_TABS_HIDER (server.js env var, Dec 2026) -- same active-
       // tab/"Show all tabs" exceptions as the empty-tab rule above, so a
       // hidden tab still reappears the moment it's switched to or "Show
@@ -721,16 +739,32 @@ export function mount(container) {
     const filingCount = lastFilingMessages ? lastFilingMessages.length : 0;
     const filingActiveClass = activeTab === 'filing' ? ' rmmf-tab--active' : '';
     const filingHiddenByConfig = hiddenTabLabels.includes('Filing');
+    const filingNeverHide = neverHideTabLabels.includes('Filing');
     const filingTabHtml =
-      (filingCount === 0 || filingHiddenByConfig) && activeTab !== 'filing' && !showAllTabsChecked
+      ((filingCount === 0 && !filingNeverHide) || filingHiddenByConfig) && activeTab !== 'filing' && !showAllTabsChecked
         ? ''
         : `<button type="button" class="rmmf-tab${filingActiveClass} hdm-tab--filing" data-tab-key="filing">Filing (${filingCount})</button>`;
-    tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>${filingTabHtml}`;
+    // My Mail (Dec 2026) -- rendered right after Filing, by request. Same
+    // hide-when-empty rule as every other tab (HELPDESK_TABS_NEVER_HIDE
+    // included) -- "My Mail" just stays always-visible once added there.
+    // An error (lastMyMailMessages === null) is NEVER treated as "empty"
+    // here -- it shows "(!)" and is never auto-hidden, so a broken folder
+    // lookup stays visibly wrong instead of silently reading as "(0)".
+    const myMailErrored = lastMyMailMessages === null;
+    const myMailCount = lastMyMailMessages ? lastMyMailMessages.length : 0;
+    const myMailActiveClass = activeTab === 'myMail' ? ' rmmf-tab--active' : '';
+    const myMailHiddenByConfig = hiddenTabLabels.includes('My Mail');
+    const myMailNeverHide = neverHideTabLabels.includes('My Mail');
+    const myMailTabHtml =
+      !myMailErrored && (myMailCount === 0 && !myMailNeverHide || myMailHiddenByConfig) && activeTab !== 'myMail' && !showAllTabsChecked
+        ? ''
+        : `<button type="button" class="rmmf-tab${myMailActiveClass} hdm-tab--mymail" data-tab-key="myMail">My Mail (${myMailErrored ? '!' : myMailCount})</button>`;
+    tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>${filingTabHtml}${myMailTabHtml}`;
     tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tabKey;
         renderResults(lastMessages, lastMailbox);
-        if (activeTab === 'filing') return;
+        if (activeTab === 'filing' || activeTab === 'myMail') return;
         // Also pull fresh Who/Categories/Flag/Ticket for the tab just
         // switched to, rather than waiting for the next scheduled quick-
         // refresh tick (by request, Dec 2026 -- "or on a tab that a user
@@ -757,6 +791,22 @@ export function mount(container) {
     lastFilingMessages = data.messages;
     lastFilingMailbox = data.mailbox;
     lastFilingError = null;
+  }
+
+  // My Mail tab's own data source (the signed-in technician's own
+  // mailbox) -- same "separate fetch, throws on failure, caller decides"
+  // shape as loadFilingMessages() above.
+  async function loadMyMailMessages() {
+    const res = await fetch('/api/helpdesk-mailbox/my-mail-messages');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    lastMyMailMessages = data.messages;
+    lastMyMailError = null;
+    lastMyMailFolderInfo = {
+      folderName: data.folderName,
+      folderTotalItemCount: data.folderTotalItemCount,
+      folderUnreadItemCount: data.folderUnreadItemCount,
+    };
   }
 
   async function loadMessages() {
@@ -805,11 +855,20 @@ export function mount(container) {
           lastFilingMessages = null;
           lastFilingError = err.message;
         }),
-        // HELPDESK_TABS_HIDER (server.js) -- also best-effort: a tab just
-        // stays visible (never wrongly hidden) if this fails.
+        // My Mail tab (Dec 2026) -- same "load alongside the main Inbox,
+        // best-effort" reasoning as Filing above.
+        loadMyMailMessages().catch((err) => {
+          console.error('Helpdesk Inbound: failed to load My Mail messages:', err);
+          lastMyMailMessages = null;
+          lastMyMailError = err.message;
+        }),
+        // HELPDESK_TABS_HIDER/HELPDESK_TABS_NEVER_HIDE (server.js) -- also
+        // best-effort: a tab just keeps its default hide-when-empty
+        // behaviour if this fails.
         ensureMailboxConfig()
           .then((cfg) => {
             hiddenTabLabels = Array.isArray(cfg?.hiddenTabLabels) ? cfg.hiddenTabLabels : [];
+            neverHideTabLabels = Array.isArray(cfg?.neverHideTabLabels) ? cfg.neverHideTabLabels : [];
           })
           .catch((err) => {
             console.error('Helpdesk Inbound: failed to load mailbox config:', err);
@@ -858,6 +917,12 @@ export function mount(container) {
     // those all operate on the main Inbox's own `messages`.
     if (activeTab === 'filing') {
       renderFilingResults();
+      return;
+    }
+    // My Mail -- same "separate dataset entirely" reasoning as Filing
+    // above.
+    if (activeTab === 'myMail') {
+      renderMyMailResults();
       return;
     }
     if (messages.length === 0) {
@@ -950,6 +1015,191 @@ export function mount(container) {
       </table>
     `;
     return group;
+  }
+
+  // My Mail tab (Dec 2026) -- the signed-in technician's own Inbox. No
+  // Who/Categories/Flag/manual-Move concepts (none of those apply to
+  // someone's own personal mail here), but Ticket/Create+Append/Ticket
+  // Link/Files ARE supported (by request, Dec 2026 -- "Add columns for
+  // TO, Ticket, Ticket Create and Append, Ticket Link, Files"), reusing
+  // the exact same Create/Append Ticket modal, Ticket column persistence
+  // (keyed on internetMessageId, mailbox-agnostic) and Open Ticket button
+  // the main Inbox table already has -- just pointed at this message's
+  // own /me mailbox via My Mail's own routes (see openCreateTicketModal's
+  // own `opts` and getMyMailBodyPreviewText above). Create/Append Ticket
+  // ALSO auto-moves the email afterward here, same as the main Inbox (by
+  // explicit request, Dec 2026 -- "to the same destinations as they do on
+  // the Helpdesk email tabs": the same HELPDESK_MOVE_AFTER_TICKET folder
+  // NAME, resolved under this technician's OWN Inbox server-side). Only
+  // real simplification vs. the main Inbox: no category tagging after a
+  // ticket action (there's no Categories column here to reflect it).
+  // Subject is ALSO a direct link to the real message in Outlook on the
+  // web (webLink, from Graph).
+  function renderMyMailResults() {
+    if (lastMyMailMessages === null) {
+      resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(lastMyMailError || 'Failed to load your mailbox.')}</p>`;
+      return;
+    }
+    if (lastMyMailMessages.length === 0) {
+      const info = lastMyMailFolderInfo;
+      // Graph itself says the matched folder has items, yet the message
+      // list came back empty -- a real mismatch worth surfacing plainly
+      // (e.g. the matched "Dashboard" isn't the one actually holding mail),
+      // rather than reading as a plain "nothing here".
+      if (info && info.folderTotalItemCount > 0) {
+        resultsEl.innerHTML = `<p class="status error">Mismatch: Graph reports ${info.folderTotalItemCount} item(s) (${info.folderUnreadItemCount} unread) in the "${escapeHtml(info.folderName)}" folder it matched, but the message list itself came back empty. This folder may not be the one you're looking at in Outlook -- check for more than one folder with this name, or that it's a direct child of Inbox.</p>`;
+        return;
+      }
+      resultsEl.innerHTML = `<p class="status">Your inbox is empty${info?.folderName ? ` (folder: "${escapeHtml(info.folderName)}")` : ''}.</p>`;
+      return;
+    }
+    const group = document.createElement('div');
+    group.className = 'resource-group hdm-table-wrap';
+    const rowsHtml = lastMyMailMessages.map(myMailMessageRowHtml).join('');
+    group.innerHTML = `
+      <table class="hdm-table">
+        <thead>
+          <tr class="shaded-row">
+            <th>Received</th>
+            <th>From</th>
+            <th>To</th>
+            <th>Ticket</th>
+            <th>Subject</th>
+            <th class="hdm-col-center">Files</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    `;
+    resultsEl.appendChild(group);
+    wireMyMailRowActions(group);
+  }
+
+  function myMailMessageRowHtml(m) {
+    const subjectText = escapeHtml(m.subject) || '(no subject)';
+    const subjectHtml = m.webLink
+      ? `<a href="${escapeHtml(m.webLink)}" target="_blank" rel="noopener noreferrer">${subjectText}</a>`
+      : subjectText;
+    return `
+      <tr${m.isRead ? '' : ' class="hdm-mymail-unread"'}>
+        <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
+        <td>${escapeHtml(m.fromName || m.fromAddress) || '—'}</td>
+        <td>${toHtml(m)}</td>
+        <td class="hdm-ticket-cell">
+          <input type="text" class="hdm-ticket-input hdm-mymail-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-mymail-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create/Add to Ticket">+</button>
+          <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
+        </td>
+        <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${subjectHtml}${m.hasAttachments ? ' &#128206;' : ''}</td>
+        <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
+      </tr>`;
+  }
+
+  // My Mail's own Ticket column/Create+Append/Open Ticket wiring --
+  // mirrors wireSelectionAndMoves()'s own ticket-input/open-ticket-button
+  // handling (same save-on-blur-or-Enter, same live validity toggle for
+  // the Open button), kept separate since it looks messages up in
+  // lastMyMailMessages, not the main Inbox's own `messages` array, and
+  // opens the Create/Append modal pointed at My Mail's own routes.
+  function wireMyMailRowActions(group) {
+    group.querySelectorAll('.hdm-mymail-ticket-input').forEach((input) => {
+      const row = input.closest('tr');
+      const openBtn = row?.querySelector('.hdm-open-ticket-btn');
+      input.addEventListener('input', () => {
+        if (openBtn) openBtn.hidden = !isValidTicketNumber(input.value);
+      });
+      const saveTicket = async () => {
+        const m = lastMyMailMessages.find((x) => x.id === input.dataset.id);
+        if (!m) return;
+        const value = input.value.trim();
+        if (value === (m.ticket || '')) return;
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/ticket`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ticket: value, internetMessageId: m.internetMessageId || null }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          m.ticket = data.ticket;
+          input.value = data.ticket;
+          if (openBtn) openBtn.hidden = !isValidTicketNumber(data.ticket);
+        } catch (err) {
+          alert(`Error saving ticket: ${err.message}`);
+          input.value = m.ticket || '';
+          if (openBtn) openBtn.hidden = !isValidTicketNumber(m.ticket);
+        }
+      };
+      input.addEventListener('blur', saveTicket);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') input.blur();
+      });
+    });
+
+    group.querySelectorAll('.hdm-open-ticket-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const row = btn.closest('tr');
+        const input = row?.querySelector('.hdm-mymail-ticket-input');
+        const number = input?.value.trim();
+        if (!isValidTicketNumber(number)) return;
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/helpdesk-mailbox/ticket-url?number=${encodeURIComponent(number)}`);
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          window.open(data.url, '_blank', 'noopener,width=1200,height=900');
+        } catch (err) {
+          alert(`Error opening ticket: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    group.querySelectorAll('.hdm-mymail-create-ticket-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = lastMyMailMessages.find((x) => x.id === btn.dataset.id);
+        if (m) {
+          openCreateTicketModal(m, {
+            routePrefix: '/api/helpdesk-mailbox/my-mail-messages',
+            getBodyPreview: getMyMailBodyPreviewText,
+          });
+        }
+      });
+    });
+
+    // Subject hover -- same behaviour as the main Inbox/Filing tabs' own
+    // .hdm-subject-cell wiring, just via getMyMailBodyPreviewText() since
+    // My Mail messages live in the signed-in technician's own /me mailbox.
+    group.querySelectorAll('.hdm-subject-cell').forEach((cell) => {
+      let hoverTimer = null;
+      let isHovering = false;
+      cell.addEventListener('mouseenter', () => {
+        isHovering = true;
+        hoverTimer = setTimeout(async () => {
+          if (!isHovering) return;
+          const m = lastMyMailMessages.find((x) => x.id === cell.dataset.id);
+          if (!m) return;
+          if (bodyPreviewCache.has(m.id)) {
+            showBodyPreviewPopup(cell, bodyPreviewCache.get(m.id));
+            return;
+          }
+          showBodyPreviewPopup(cell, 'Loading email...');
+          try {
+            const fullText = await getMyMailBodyPreviewText(m);
+            if (isHovering) showBodyPreviewPopup(cell, fullText);
+          } catch (err) {
+            if (isHovering) showBodyPreviewPopup(cell, `Error loading email: ${err.message}`);
+          }
+        }, 350);
+      });
+      cell.addEventListener('mouseleave', () => {
+        isHovering = false;
+        if (hoverTimer) clearTimeout(hoverTimer);
+      });
+    });
   }
 
   // Mirrors wireSelectionAndMoves()'s own checkbox/Who/Ticket wiring
@@ -2823,7 +3073,15 @@ export function mount(container) {
   // (falling back to HELPDESK_TICKET_FALLBACK_COMPANY_ID if skipped --
   // server.js's own job, not this function's). Same .history-modal-*
   // shell as openSetCategoriesModal above.
-  async function openCreateTicketModal(m) {
+  // `opts` (Dec 2026, added for My Mail's own Create/Append Ticket) --
+  // `routePrefix` picks which mailbox's create-ticket/add-to-ticket
+  // routes this submits to, `getBodyPreview` picks which mailbox's body-
+  // fetch supplies the description text. Both default to the original
+  // shared-mailbox versions, so every existing call site (the main Inbox
+  // table) needs no changes.
+  async function openCreateTicketModal(m, opts = {}) {
+    const routePrefix = opts.routePrefix || '/api/helpdesk-mailbox/messages';
+    const getBodyPreview = opts.getBodyPreview || getBodyPreviewText;
     // Computed up front (not down with the rest of state) so the window's
     // own header can reflect it immediately, by request ("Create/Append
     // to Ticket..." rather than always just "Create Ticket" when a
@@ -2950,7 +3208,7 @@ export function mount(container) {
         ensureTicketFieldOptions(),
         ensureAssignableResources(),
         fetch(`/api/helpdesk-mailbox/resolve-contact?address=${encodeURIComponent(m.fromAddress || '')}`).then((r) => r.json()),
-        getBodyPreviewText(m).catch((err) => `(Could not load email body: ${err.message})`),
+        getBodyPreview(m).catch((err) => `(Could not load email body: ${err.message})`),
         hasExistingTicket
           ? fetch(`/api/helpdesk-mailbox/ticket-status?number=${encodeURIComponent(m.ticket)}`)
               .then((r) => r.json())
@@ -3537,8 +3795,8 @@ export function mount(container) {
       createBtn.textContent = isAddToExisting ? 'Adding...' : 'Creating...';
       try {
         const endpoint = isAddToExisting
-          ? `/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/add-to-ticket`
-          : `/api/helpdesk-mailbox/messages/${encodeURIComponent(m.id)}/create-ticket`;
+          ? `${routePrefix}/${encodeURIComponent(m.id)}/add-to-ticket`
+          : `${routePrefix}/${encodeURIComponent(m.id)}/create-ticket`;
         const requestBody = isAddToExisting
           ? {
               ticketNumber: m.ticket,
@@ -3948,6 +4206,18 @@ async function getBodyPreviewText(m) {
 async function getFilingBodyPreviewText(m) {
   if (bodyPreviewCache.has(m.id)) return bodyPreviewCache.get(m.id);
   const res = await fetch(`/api/helpdesk-mailbox/filing-messages/${encodeURIComponent(m.id)}/body`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  const fullText = `${buildCurrentEmailHeader(m, data.toRecipients, data.ccRecipients)}\n\n${data.body}`;
+  bodyPreviewCache.set(m.id, fullText);
+  return fullText;
+}
+
+// Same as getFilingBodyPreviewText() above, just against My Mail's own
+// /me route (Dec 2026, for its own Create/Append Ticket feature).
+async function getMyMailBodyPreviewText(m) {
+  if (bodyPreviewCache.has(m.id)) return bodyPreviewCache.get(m.id);
+  const res = await fetch(`/api/helpdesk-mailbox/my-mail-messages/${encodeURIComponent(m.id)}/body`);
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   const fullText = `${buildCurrentEmailHeader(m, data.toRecipients, data.ccRecipients)}\n\n${data.body}`;

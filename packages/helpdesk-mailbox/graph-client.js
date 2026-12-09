@@ -129,22 +129,6 @@ async function listInboxMessages() {
   return all;
 }
 
-// The mailbox's REAL master category list -- {id, displayName, color}
-// per category, `color` one of Graph's 25 fixed "presetN" slots (or
-// "none"). Needs MailboxSettings.Read (application) on top of
-// Mail.ReadWrite -- NOT yet granted on this app registration as of Dec
-// 2026 (added later, same app, same Exchange Application Access Policy,
-// no new admin consent round-trip beyond the one extra permission).
-// server.js's own getCategoryColours() calls this and falls back to the
-// HELPDESK_CATEGORY_COLOURS env var (the earlier screenshot-transcribed
-// guess) whenever this 403s or errors, so nothing breaks before that
-// permission is added.
-async function getMasterCategories() {
-  const token = await getToken();
-  const res = await axios.get(`${baseUrl()}/outlook/masterCategories`, { headers: { Authorization: `Bearer ${token}` } });
-  return res.data.value; // [{ id, displayName, color }]
-}
-
 // Hex approximation per Graph preset slot -- Microsoft documents the NAME
 // each preset maps to (Office.js's CategoryColor enum: preset0=Red,
 // preset1=Orange, ... preset24=DarkCranberry -- confirmed live, Dec 2026,
@@ -647,6 +631,151 @@ async function moveAutoAttachMessageToSentFolder(messageId, delegatedToken) {
   return res.data;
 }
 
+// ---- My Mail tab (Dec 2026) --------------------------------------------
+// The SIGNED-IN technician's own mailbox, delegated token only -- there's
+// no app-only equivalent here since /me is, by definition, whoever's
+// actually signed in. A quick read-only convenience view (by request:
+// "Just their own Inbox/Dashboard"), not a second full Inbox tab -- no
+// move/categories/flag, and no AUTO_ATTACH-style unbounded $top
+// pagination either: this is meant to be a glance at what's new, not a
+// full audit of years of personal mail, so it's capped to the newest 50
+// messages, same $top Graph page size every other list here uses.
+//
+// "Inbox/Dashboard" (clarified Dec 2026 -- the original "Just their own
+// Inbox/Dashboard" wording meant a specific child folder, not plain
+// Inbox) -- HELPDESK_MY_MAIL_FOLDER, defaulting to "Dashboard", resolved
+// fresh on every call rather than cached like
+// resolveAutoAttachMoveAfterSendFolderId() above: that cache is safe
+// because AUTO_ATTACH_MAILBOX is always the same one mailbox, but this is
+// /me -- a module-scope cache keyed on nothing would silently hand one
+// technician's folder id to whichever OTHER technician's request hits
+// this function next.
+async function resolveMyMailFolder(delegatedToken) {
+  const folderName = (process.env.HELPDESK_MY_MAIL_FOLDER || 'Dashboard').trim();
+  // Lists all child folders and matches case-insensitively/trimmed in JS,
+  // rather than Graph's own $filter=displayName eq '...' (case-sensitive,
+  // and an exact-casing mismatch -- e.g. a folder really named "dashboard"
+  // -- would silently return zero matches, not an error, so the real
+  // cause would never surface).
+  const res = await axios.get(
+    'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/childFolders?$top=100&$select=id,displayName,totalItemCount,unreadItemCount',
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  const target = folderName.toLowerCase();
+  const matches = (res.data.value || []).filter((f) => (f.displayName || '').trim().toLowerCase() === target);
+  if (matches.length === 0) {
+    const seen = (res.data.value || []).map((f) => f.displayName).filter(Boolean);
+    const seenText = seen.length ? ` Folders actually found directly under your Inbox: ${seen.join(', ')}.` : ' No subfolders were found directly under your Inbox at all -- if "Dashboard" is nested deeper (e.g. inside another folder), it needs to be moved directly under Inbox.';
+    throw new Error(`Folder "${folderName}" was not found under your Inbox.${seenText} Set HELPDESK_MY_MAIL_FOLDER to match whatever it's actually named, or rename/move it to be a direct child of Inbox named "${folderName}".`);
+  }
+  // Picks the one Graph itself reports a nonzero item count for, if more
+  // than one folder shares this name directly under Inbox (e.g. a
+  // leftover empty duplicate) -- otherwise just the first/only match.
+  return matches.find((f) => f.totalItemCount > 0) || matches[0];
+}
+async function listMyMailInboxMessages(delegatedToken) {
+  const folder = await resolveMyMailFolder(delegatedToken);
+  const res = await axios.get(
+    `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.id)}/messages` +
+      `?$top=50&$orderby=receivedDateTime desc` +
+      `&$select=id,internetMessageId,receivedDateTime,from,toRecipients,subject,isRead,hasAttachments,webLink` +
+      `&$expand=attachments($select=id,name,size,isInline,contentType)`,
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  return {
+    messages: res.data.value,
+    folderName: folder.displayName,
+    folderTotalItemCount: folder.totalItemCount,
+    folderUnreadItemCount: folder.unreadItemCount,
+  };
+}
+
+// Move-after-ticket for My Mail (Dec 2026, "Do not skip [the move] ...
+// You can move the email to the same destinations as they do on the
+// Helpdesk email tabs") -- same HELPDESK_MOVE_AFTER_TICKET env var/folder
+// NAME as the shared mailbox's own resolveMoveAfterTicketFolderId()
+// above, resolved against the signed-in technician's own Inbox instead.
+// Matches case-insensitively/trimmed (same reasoning as
+// resolveMyMailFolder() above), and NOT cached module-scope -- a cache
+// keyed on nothing would hand one technician's folder id to whichever
+// OTHER technician's request hits this next.
+async function resolveMyMailMoveAfterTicketFolderId(delegatedToken) {
+  const label = (process.env.HELPDESK_MOVE_AFTER_TICKET || '').trim();
+  if (!label) throw new Error('HELPDESK_MOVE_AFTER_TICKET is not set in .env.');
+  const res = await axios.get(
+    'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/childFolders?$top=100&$select=id,displayName',
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  const target = label.toLowerCase();
+  const match = (res.data.value || []).find((f) => (f.displayName || '').trim().toLowerCase() === target);
+  if (!match) {
+    throw new Error(`Folder "${label}" (under your own Inbox) was not found. Create a subfolder named exactly "${label}" directly under your Inbox, matching HELPDESK_MOVE_AFTER_TICKET.`);
+  }
+  return match.id;
+}
+async function moveMyMailMessageToTicketFolder(messageId, delegatedToken) {
+  const folderId = await resolveMyMailMoveAfterTicketFolderId(delegatedToken);
+  const res = await axios.post(
+    `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: folderId },
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  return res.data;
+}
+
+// Same shape as getMessageBody()/getAutoAttachMessageBodyWithRecipients()
+// above, just against /me via the delegated token -- for Create/Append
+// Ticket's own body-preview + To/Cc header, reused unchanged from this
+// package's main Create Ticket feature (client.js's buildCurrentEmailHeader()).
+async function getMyMailMessageBodyWithRecipients(messageId, delegatedToken) {
+  const res = await axios.get(
+    `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(messageId)}?$select=body,toRecipients,ccRecipients`,
+    { headers: { Authorization: `Bearer ${delegatedToken}`, Prefer: 'outlook.body-content-type="text"' } }
+  );
+  const toRecipient = (r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null });
+  return {
+    body: res.data.body?.content || '',
+    toRecipients: (res.data.toRecipients || []).map(toRecipient),
+    ccRecipients: (res.data.ccRecipients || []).map(toRecipient),
+  };
+}
+// Same shape as getMessageBodyHtml()/getAutoAttachMessageBodyHtml() above
+// -- server.js's own stripInkyBanner()/cleanPlainTextBody() need the raw
+// HTML to find the real signature-block cut point, same reasoning as
+// those functions' own comments.
+async function getMyMailMessageBodyHtml(messageId, delegatedToken) {
+  const res = await axios.get(`https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(messageId)}?$select=body`, {
+    headers: { Authorization: `Bearer ${delegatedToken}` },
+  });
+  return res.data.body?.content || '';
+}
+// Same shape as getMessageRawMime()/getAutoAttachMessageRawMime() above --
+// Create/Append Ticket's "attach the whole email" requirement, against
+// /me instead of the shared Helpdesk mailbox or AUTO_ATTACH_MAILBOX.
+async function getMyMailMessageRawMime(messageId, delegatedToken) {
+  const res = await axios.get(`https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(messageId)}/$value`, {
+    headers: { Authorization: `Bearer ${delegatedToken}` },
+    responseType: 'arraybuffer',
+  });
+  return Buffer.from(res.data).toString('base64');
+}
+// Same shape as getMessageAttachments() above, against /me.
+async function getMyMailMessageAttachments(messageId, delegatedToken) {
+  const res = await axios.get(
+    `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,size,isInline,contentType`,
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  return res.data.value || [];
+}
+// Same shape as getMessageAttachmentContent() above, against /me.
+async function getMyMailMessageAttachmentContent(messageId, attachmentId, delegatedToken) {
+  const res = await axios.get(
+    `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  return res.data.contentBytes || null;
+}
+
 module.exports = {
   helpdeskMailboxConfigured,
   listInboxMessages,
@@ -660,7 +789,6 @@ module.exports = {
   getMessageAttachments,
   getMessageAttachmentContent,
   moveMessageToTicketFolder,
-  getMasterCategories,
   PRESET_COLOR_HEX,
   ALLOWED_DESTINATIONS,
   MAILBOX,
@@ -677,4 +805,11 @@ module.exports = {
   getAutoAttachMessageAttachmentContent,
   moveAutoAttachMessageToSentFolder,
   AUTO_ATTACH_MAILBOX,
+  listMyMailInboxMessages,
+  getMyMailMessageBodyWithRecipients,
+  getMyMailMessageBodyHtml,
+  getMyMailMessageRawMime,
+  getMyMailMessageAttachments,
+  getMyMailMessageAttachmentContent,
+  moveMyMailMessageToTicketFolder,
 };

@@ -4,7 +4,7 @@ A dashboard page over one shared mailbox's Inbox -- started as a read-only list 
 
 ## Files
 
-- `graph-client.js` -- app-only Microsoft Graph access to the mailbox: `listInboxMessages()`, `getMasterCategories()`, `setMessageCategories()`, and the move-to-folder pieces (`ALLOWED_DESTINATIONS`, `resolveDestinationFolderId()`, `moveMessageToFolder()`). Full reasoning for why this is app-only rather than the dashboard's own sign-in app's delegated Graph token is in this file's own header comment.
+- `graph-client.js` -- app-only Microsoft Graph access to the mailbox: `listInboxMessages()`, `setMessageCategories()`, and the move-to-folder pieces (`ALLOWED_DESTINATIONS`, `resolveDestinationFolderId()`, `moveMessageToFolder()`). Full reasoning for why this is app-only rather than the dashboard's own sign-in app's delegated Graph token is in this file's own header comment.
 - `db.js` -- this package's own SQLite database (`data.db`, gitignored): an append-only `move_log` table (the audit trail of every move -- who, what, where, when; not surfaced in the UI yet, `listRecentMoves()` is there for a future "recent moves" view) and a `message_who` table (editable state, not an audit trail -- see "Who" below).
 - `server.js` -- `GET /messages`, `GET /destinations` (the fixed move-destination catalog), `GET /category-colours`, `GET /categories` (the full checklist), `POST /messages/:id/move`, `POST /messages/:id/categories`, `POST /messages/:id/who`.
 - `client.js` -- the page itself: a refresh button, the table (per-category colouring, Move as a row of coloured buttons with a click-anchored confirm popup, a "Set Categories" popup, a "Who" button).
