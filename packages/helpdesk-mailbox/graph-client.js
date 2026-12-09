@@ -664,9 +664,17 @@ async function resolveMyMailFolder(delegatedToken) {
   const target = folderName.toLowerCase();
   const matches = (res.data.value || []).filter((f) => (f.displayName || '').trim().toLowerCase() === target);
   if (matches.length === 0) {
-    const seen = (res.data.value || []).map((f) => f.displayName).filter(Boolean);
-    const seenText = seen.length ? ` Folders actually found directly under your Inbox: ${seen.join(', ')}.` : ' No subfolders were found directly under your Inbox at all -- if "Dashboard" is nested deeper (e.g. inside another folder), it needs to be moved directly under Inbox.';
-    throw new Error(`Folder "${folderName}" was not found under your Inbox.${seenText} Set HELPDESK_MY_MAIL_FOLDER to match whatever it's actually named, or rename/move it to be a direct child of Inbox named "${folderName}".`);
+    // Auto-created (Dec 2026, "Autocreate both required folders" --
+    // same reasoning/mechanism already proven for the "-Filed"
+    // destination folder below) rather than thrown as an error -- a
+    // technician using My Mail for the first time gets a real, empty
+    // folder instead of a setup error.
+    const created = await axios.post(
+      'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/childFolders',
+      { displayName: folderName },
+      { headers: { Authorization: `Bearer ${delegatedToken}` } }
+    );
+    return { id: created.data.id, displayName: folderName, totalItemCount: 0, unreadItemCount: 0 };
   }
   // Picks the one Graph itself reports a nonzero item count for, if more
   // than one folder shares this name directly under Inbox (e.g. a
@@ -674,7 +682,13 @@ async function resolveMyMailFolder(delegatedToken) {
   return matches.find((f) => f.totalItemCount > 0) || matches[0];
 }
 async function listMyMailInboxMessages(delegatedToken) {
-  const folder = await resolveMyMailFolder(delegatedToken);
+  // Ensures BOTH required folders exist before listing (Dec 2026,
+  // "Autocreate both required folders") -- the source folder above, and
+  // the "-Filed" destination Create/Append Ticket moves into
+  // (resolveMyMailMoveAfterTicketFolderId below already auto-creates it;
+  // run here too, in parallel, so it's ready on first use rather than
+  // only appearing the first time a ticket's actually created).
+  const [folder] = await Promise.all([resolveMyMailFolder(delegatedToken), resolveMyMailMoveAfterTicketFolderId(delegatedToken)]);
   const res = await axios.get(
     `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.id)}/messages` +
       `?$top=50&$orderby=receivedDateTime desc` +
@@ -690,28 +704,56 @@ async function listMyMailInboxMessages(delegatedToken) {
   };
 }
 
-// Move-after-ticket for My Mail (Dec 2026, "Do not skip [the move] ...
-// You can move the email to the same destinations as they do on the
-// Helpdesk email tabs") -- same HELPDESK_MOVE_AFTER_TICKET env var/folder
-// NAME as the shared mailbox's own resolveMoveAfterTicketFolderId()
-// above, resolved against the signed-in technician's own Inbox instead.
-// Matches case-insensitively/trimmed (same reasoning as
-// resolveMyMailFolder() above), and NOT cached module-scope -- a cache
-// keyed on nothing would hand one technician's folder id to whichever
-// OTHER technician's request hits this next.
+// Move-after-ticket for My Mail (Dec 2026, settled after the cross-
+// mailbox copy+delete attempt above turned out to be a dead end --
+// Microsoft Graph's "create message from MIME content" ALWAYS creates
+// the new message as a Draft, with no supported/reliable way to clear
+// that flag afterward without corrupting it, confirmed via Microsoft's
+// own forums. So this is a same-mailbox move within the signed-in
+// technician's own /me mailbox instead -- Source: Inbox/<
+// HELPDESK_MY_MAIL_FOLDER> (e.g. "Dashboard-In"), Destination: that SAME
+// name with "-Filed" appended (e.g. "Dashboard-In-Filed") -- no separate
+// env var, by request, Dec 2026 ("We don't need this
+// HELPDESK_MY_MAIL_MOVE_AFTER_TICKET ... just append -Filed to the end
+// of the Source folder"). The one Graph operation already proven
+// reliable everywhere else in this app. Matches case-insensitively/
+// trimmed (same reasoning as resolveMyMailFolder() above), and NOT
+// cached module-scope -- a cache keyed on nothing would hand one
+// technician's folder id to whichever OTHER technician's request hits
+// this next. Auto-creates the destination folder under Inbox the first
+// time a given technician needs it (plain folder creation, unrelated to
+// the MIME-import dead end above -- Graph's own mailFolders/childFolders
+// POST is a normal, reliable operation), so nobody has to set this up by
+// hand in Outlook first.
 async function resolveMyMailMoveAfterTicketFolderId(delegatedToken) {
-  const label = (process.env.HELPDESK_MOVE_AFTER_TICKET || '').trim();
-  if (!label) throw new Error('HELPDESK_MOVE_AFTER_TICKET is not set in .env.');
+  const label = `${(process.env.HELPDESK_MY_MAIL_FOLDER || 'Dashboard').trim()}-Filed`;
   const res = await axios.get(
     'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/childFolders?$top=100&$select=id,displayName',
     { headers: { Authorization: `Bearer ${delegatedToken}` } }
   );
   const target = label.toLowerCase();
   const match = (res.data.value || []).find((f) => (f.displayName || '').trim().toLowerCase() === target);
-  if (!match) {
-    throw new Error(`Folder "${label}" (under your own Inbox) was not found. Create a subfolder named exactly "${label}" directly under your Inbox, matching HELPDESK_MOVE_AFTER_TICKET.`);
-  }
-  return match.id;
+  if (match) return match.id;
+  const created = await axios.post(
+    'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/childFolders',
+    { displayName: label },
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  return created.data.id;
+}
+// TEMPORARY TEST ONLY (Dec 2026, "test this by adding a folder in My
+// inbox called 'Claude Made This'") -- proves the plain Graph
+// mailFolders/childFolders POST works against a real technician's own
+// Inbox, standalone from the Create/Append Ticket feature above. Remove
+// this function, its server.js route, and its client.js test button
+// once confirmed.
+async function createTestMyMailFolder(delegatedToken, name) {
+  const res = await axios.post(
+    'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/childFolders',
+    { displayName: name },
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  return res.data;
 }
 async function moveMyMailMessageToTicketFolder(messageId, delegatedToken) {
   const folderId = await resolveMyMailMoveAfterTicketFolderId(delegatedToken);
@@ -812,4 +854,5 @@ module.exports = {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
+  createTestMyMailFolder,
 };

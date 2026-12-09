@@ -60,6 +60,7 @@ const {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
+  createTestMyMailFolder,
 } = require('./graph-client.js');
 
 // Sentinel destinationKey for the Activity Log's Restore button on a
@@ -793,6 +794,24 @@ router.get('/my-mail-messages/:id/body', async (req, res) => {
   } catch (err) {
     console.error('Helpdesk Inbound: failed to load My Mail message body:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to load the email body.' });
+  }
+});
+
+// TEMPORARY TEST ONLY (Dec 2026, "Can you add a folder in a user's
+// inbox? ... test this by adding a folder in My inbox called 'Claude
+// Made This'") -- remove this route (and its client.js test button)
+// once confirmed.
+router.post('/my-mail-test-create-folder', express.json(), async (req, res) => {
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired. Please sign out and back in, then try again.' });
+  }
+  try {
+    const folder = await createTestMyMailFolder(delegatedToken, 'Claude Made This');
+    res.json({ ok: true, folder });
+  } catch (err) {
+    console.error('Helpdesk Inbound: test folder creation failed:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create the test folder.' });
   }
 });
 
@@ -2312,12 +2331,13 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
 // delegated token, not the shared Helpdesk mailbox via app-only access --
 // so it needs its own getMyMailMessage* Graph fetchers (passed into
 // uploadEmailAttachmentsToTicket's pluggable `source`), and its own
-// Graph-auth check up front. Also moves the email afterward, same as the
-// shared-mailbox route -- to the SAME HELPDESK_MOVE_AFTER_TICKET folder
-// NAME, but resolved under the signed-in technician's OWN Inbox (via
-// moveMyMailMessageToTicketFolder()/resolveMyMailMoveAfterTicketFolderId()
-// in graph-client.js), since each technician's own /me mailbox needs its
-// own copy of that folder, not the shared mailbox's one. Deliberately
+// Graph-auth check up front. Also moves the email afterward, within the
+// technician's own mailbox (settled Dec 2026, after a cross-mailbox
+// copy+delete attempt proved unworkable -- Graph's MIME-import always
+// creates a Draft, with no reliable way to clear that flag): Source
+// Inbox/<HELPDESK_MY_MAIL_FOLDER>, Destination Inbox/<that name>-Filed
+// (auto-created, no separate env var), via
+// moveMyMailMessageToTicketFolder() in graph-client.js. Deliberately
 // simpler than the shared-mailbox route in one way only: no category
 // tagging after creation (My Mail has no Categories column/concept to
 // reflect it).
@@ -2495,7 +2515,7 @@ router.post('/my-mail-messages/:id/create-ticket', express.json({ limit: '15mb' 
         await moveMyMailMessageToTicketFolder(messageId, delegatedToken);
       } catch (err) {
         moved = false;
-        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created (My Mail) but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created (My Mail) but failed to move the email to the -Filed folder:`, err.message);
       }
     }
 
@@ -2905,7 +2925,7 @@ router.post('/my-mail-messages/:id/add-to-ticket', express.json({ limit: '15mb' 
         await moveMyMailMessageToTicketFolder(messageId, delegatedToken);
       } catch (err) {
         moved = false;
-        console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} (My Mail) but failed to move the email to HELPDESK_MOVE_AFTER_TICKET:`, err.message);
+        console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} (My Mail) but failed to move the email to the -Filed folder:`, err.message);
       }
     }
 

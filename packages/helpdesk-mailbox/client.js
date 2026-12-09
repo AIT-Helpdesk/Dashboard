@@ -1027,17 +1027,25 @@ export function mount(container) {
   // the main Inbox table already has -- just pointed at this message's
   // own /me mailbox via My Mail's own routes (see openCreateTicketModal's
   // own `opts` and getMyMailBodyPreviewText above). Create/Append Ticket
-  // ALSO auto-moves the email afterward here, same as the main Inbox (by
-  // explicit request, Dec 2026 -- "to the same destinations as they do on
-  // the Helpdesk email tabs": the same HELPDESK_MOVE_AFTER_TICKET folder
-  // NAME, resolved under this technician's OWN Inbox server-side). Only
-  // real simplification vs. the main Inbox: no category tagging after a
+  // ALSO moves the email afterward, within the technician's own mailbox
+  // (settled Dec 2026, after a cross-mailbox copy+delete attempt into the
+  // shared Helpdesk mailbox proved unworkable -- Graph's MIME-import
+  // always creates a Draft, with no reliable way to clear that flag):
+  // Source Inbox/<HELPDESK_MY_MAIL_FOLDER>, Destination that same name
+  // plus "-Filed" (auto-created, no separate env var). Only real
+  // simplification vs. the main Inbox: no category tagging after a
   // ticket action (there's no Categories column here to reflect it).
   // Subject is ALSO a direct link to the real message in Outlook on the
   // web (webLink, from Graph).
   function renderMyMailResults() {
+    // TEMPORARY TEST ONLY (Dec 2026, "test this by adding a folder in My
+    // inbox called 'Claude Made This'") -- remove this block, its
+    // wireTestCreateFolderButton() function, and the server.js/
+    // graph-client.js test route/function once confirmed.
+    resultsEl.innerHTML = `<p class="hdm-mymail-test-row"><button type="button" class="button-link button-link--small" id="hdmTestCreateFolderBtn">Test: Create "Claude Made This" folder</button> <span id="hdmTestCreateFolderResult"></span></p>`;
+    wireTestCreateFolderButton();
     if (lastMyMailMessages === null) {
-      resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(lastMyMailError || 'Failed to load your mailbox.')}</p>`;
+      resultsEl.innerHTML += `<p class="status error">Error: ${escapeHtml(lastMyMailError || 'Failed to load your mailbox.')}</p>`;
       return;
     }
     if (lastMyMailMessages.length === 0) {
@@ -1047,10 +1055,10 @@ export function mount(container) {
       // (e.g. the matched "Dashboard" isn't the one actually holding mail),
       // rather than reading as a plain "nothing here".
       if (info && info.folderTotalItemCount > 0) {
-        resultsEl.innerHTML = `<p class="status error">Mismatch: Graph reports ${info.folderTotalItemCount} item(s) (${info.folderUnreadItemCount} unread) in the "${escapeHtml(info.folderName)}" folder it matched, but the message list itself came back empty. This folder may not be the one you're looking at in Outlook -- check for more than one folder with this name, or that it's a direct child of Inbox.</p>`;
+        resultsEl.innerHTML += `<p class="status error">Mismatch: Graph reports ${info.folderTotalItemCount} item(s) (${info.folderUnreadItemCount} unread) in the "${escapeHtml(info.folderName)}" folder it matched, but the message list itself came back empty. This folder may not be the one you're looking at in Outlook -- check for more than one folder with this name, or that it's a direct child of Inbox.</p>`;
         return;
       }
-      resultsEl.innerHTML = `<p class="status">Your inbox is empty${info?.folderName ? ` (folder: "${escapeHtml(info.folderName)}")` : ''}.</p>`;
+      resultsEl.innerHTML += `<p class="status">Your inbox is empty${info?.folderName ? ` (folder: "${escapeHtml(info.folderName)}")` : ''}.</p>`;
       return;
     }
     const group = document.createElement('div');
@@ -1075,6 +1083,27 @@ export function mount(container) {
     `;
     resultsEl.appendChild(group);
     wireMyMailRowActions(group);
+  }
+
+  // TEMPORARY TEST ONLY -- see renderMyMailResults() above.
+  function wireTestCreateFolderButton() {
+    const btn = document.getElementById('hdmTestCreateFolderBtn');
+    const result = document.getElementById('hdmTestCreateFolderResult');
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      result.textContent = 'Creating...';
+      try {
+        const res = await fetch('/api/helpdesk-mailbox/my-mail-test-create-folder', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed.');
+        result.textContent = `Created (id: ${data.folder.id})`;
+      } catch (err) {
+        result.textContent = `Error: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
 
   function myMailMessageRowHtml(m) {
