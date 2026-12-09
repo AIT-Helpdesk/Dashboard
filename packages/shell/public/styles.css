@@ -14554,6 +14554,14 @@ tr.accrued-time-yellow-row th {
   padding: 0.3rem 0.6rem;
   font-size: 0.8rem;
 }
+/* Events table's Link column (by request, Dec 2026) -- the file's real
+   SharePoint/OneDrive URL (ObjectId), download operations only. Opens
+   the file in a new tab on click; right-click still offers the browser's
+   own "Copy Link" for manual copying without needing a JS button. */
+.purview-audit-link-icon {
+  text-decoration: none;
+  font-size: 1rem;
+}
 /* Collapsible section header (Summary/Activity Clusters/Events, by
    request, Dec 2026 -- "allow minimising the section ... Export function
    per section") -- title and Minimize/Maximize sit together as one group

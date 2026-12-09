@@ -29,6 +29,14 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+// ObjectId is a real SharePoint/OneDrive URL for file operations (e.g.
+// FileDownloaded) -- for other record types (Exchange, Teams, sign-in)
+// it's some other opaque id, so only show/export the Link column when
+// it genuinely looks like a URL, by request Dec 2026.
+function isLikelyUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
 function formatDateTime(iso) {
   if (!iso) return '--';
   const d = new Date(iso);
@@ -1098,9 +1106,17 @@ function exportFindingsCsv(investigation, findings) {
   downloadCsv(csvFilename(investigation, 'activity-clusters'), rows);
 }
 function exportEventsCsv(investigation, events) {
-  const rows = [['Time (Local)', 'Account', 'Operation', 'Workload', 'File/Object', 'IP']];
+  const rows = [['Time (Local)', 'Account', 'Operation', 'Workload', 'File/Object', 'Link', 'IP']];
   for (const e of events) {
-    rows.push([e.creationDateLocal || e.creationDateUtc || '', e.userId || '', e.operation || '', e.workload || '', e.sourceFileName || e.objectId || '', e.clientIp || '']);
+    rows.push([
+      e.creationDateLocal || e.creationDateUtc || '',
+      e.userId || '',
+      e.operation || '',
+      e.workload || '',
+      e.sourceFileName || e.objectId || '',
+      isLikelyUrl(e.objectId) ? e.objectId : '',
+      e.clientIp || '',
+    ]);
   }
   downloadCsv(csvFilename(investigation, 'events'), rows);
 }
@@ -1550,7 +1566,7 @@ function renderEventsTable(eventsAreaEl, investigation, events, collapsedState) 
     bodyHtml: `
       <div class="results">
         <table class="purview-audit-events-table">
-          <thead><tr><th>Time (local)</th><th>Account</th><th>Operation</th><th>Workload</th><th>File/Object</th><th>IP</th><th></th></tr></thead>
+          <thead><tr><th>Time (local)</th><th>Account</th><th>Operation</th><th>Workload</th><th>File/Object</th><th>Link</th><th>IP</th><th></th></tr></thead>
           <tbody>
             ${events
               .map(
@@ -1561,6 +1577,7 @@ function renderEventsTable(eventsAreaEl, investigation, events, collapsedState) 
                 <td>${escapeHtml(e.operation)}</td>
                 <td>${escapeHtml(e.workload)}</td>
                 <td>${escapeHtml(e.sourceFileName || e.objectId || '--')}</td>
+                <td>${isLikelyUrl(e.objectId) ? `<a href="${escapeHtml(e.objectId)}" target="_blank" rel="noopener noreferrer" class="purview-audit-link-icon" title="${escapeHtml(e.objectId)}">&#128279;</a>` : ''}</td>
                 <td>${escapeHtml(e.clientIp)}</td>
                 <td><button type="button" class="button-link button-link--small" data-view-evidence="${e.id}">View</button></td>
               </tr>`
