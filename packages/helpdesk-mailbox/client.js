@@ -248,6 +248,12 @@ let destinationsCache = null;
 // colour to) just renders with the existing neutral pill style, never a
 // wrong colour.
 let categoryColoursCache = null;
+// Lowercase-keyed shadow of categoryColoursCache above, for case-
+// insensitive lookups (see lookupCategoryColour()) -- a real message's
+// own category string from Graph is matched against OUR config, which
+// Amber types by hand, so a casing slip shouldn't silently lose the
+// colour.
+let categoryColoursCacheLower = null;
 
 // The full known category list (server.js's own /categories, same live-
 // else-env source as categoryColoursCache above) -- fetched once and
@@ -259,6 +265,9 @@ let allCategoriesCache = null;
 // on the main table's category pills, by request (Dec 2026). A plain
 // Set of real category names, fetched once and cached module-scope.
 let actionCategoriesCache = null;
+// Lowercase shadow of actionCategoriesCache above, same case-insensitive
+// reasoning as categoryColoursCacheLower (see isActionCategory()).
+let actionCategoriesCacheLower = null;
 
 // Icon-only, not text labels -- by request. High/Low mirror Outlook's own
 // importance icons in spirit (a red "!" for High); Low uses an inverted
@@ -1038,14 +1047,8 @@ export function mount(container) {
   // Subject is ALSO a direct link to the real message in Outlook on the
   // web (webLink, from Graph).
   function renderMyMailResults() {
-    // TEMPORARY TEST ONLY (Dec 2026, "test this by adding a folder in My
-    // inbox called 'Claude Made This'") -- remove this block, its
-    // wireTestCreateFolderButton() function, and the server.js/
-    // graph-client.js test route/function once confirmed.
-    resultsEl.innerHTML = `<p class="hdm-mymail-test-row"><button type="button" class="button-link button-link--small" id="hdmTestCreateFolderBtn">Test: Create "Claude Made This" folder</button> <span id="hdmTestCreateFolderResult"></span></p>`;
-    wireTestCreateFolderButton();
     if (lastMyMailMessages === null) {
-      resultsEl.innerHTML += `<p class="status error">Error: ${escapeHtml(lastMyMailError || 'Failed to load your mailbox.')}</p>`;
+      resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(lastMyMailError || 'Failed to load your mailbox.')}</p>`;
       return;
     }
     if (lastMyMailMessages.length === 0) {
@@ -1055,10 +1058,10 @@ export function mount(container) {
       // (e.g. the matched "Dashboard" isn't the one actually holding mail),
       // rather than reading as a plain "nothing here".
       if (info && info.folderTotalItemCount > 0) {
-        resultsEl.innerHTML += `<p class="status error">Mismatch: Graph reports ${info.folderTotalItemCount} item(s) (${info.folderUnreadItemCount} unread) in the "${escapeHtml(info.folderName)}" folder it matched, but the message list itself came back empty. This folder may not be the one you're looking at in Outlook -- check for more than one folder with this name, or that it's a direct child of Inbox.</p>`;
+        resultsEl.innerHTML = `<p class="status error">Mismatch: Graph reports ${info.folderTotalItemCount} item(s) (${info.folderUnreadItemCount} unread) in the "${escapeHtml(info.folderName)}" folder it matched, but the message list itself came back empty. This folder may not be the one you're looking at in Outlook -- check for more than one folder with this name, or that it's a direct child of Inbox.</p>`;
         return;
       }
-      resultsEl.innerHTML += `<p class="status">Your inbox is empty${info?.folderName ? ` (folder: "${escapeHtml(info.folderName)}")` : ''}.</p>`;
+      resultsEl.innerHTML = `<p class="status">Your inbox is empty${info?.folderName ? ` (folder: "${escapeHtml(info.folderName)}")` : ''}.</p>`;
       return;
     }
     const group = document.createElement('div');
@@ -1083,27 +1086,6 @@ export function mount(container) {
     `;
     resultsEl.appendChild(group);
     wireMyMailRowActions(group);
-  }
-
-  // TEMPORARY TEST ONLY -- see renderMyMailResults() above.
-  function wireTestCreateFolderButton() {
-    const btn = document.getElementById('hdmTestCreateFolderBtn');
-    const result = document.getElementById('hdmTestCreateFolderResult');
-    if (!btn) return;
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      result.textContent = 'Creating...';
-      try {
-        const res = await fetch('/api/helpdesk-mailbox/my-mail-test-create-folder', { method: 'POST' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed.');
-        result.textContent = `Created (id: ${data.folder.id})`;
-      } catch (err) {
-        result.textContent = `Error: ${err.message}`;
-      } finally {
-        btn.disabled = false;
-      }
-    });
   }
 
   function myMailMessageRowHtml(m) {
@@ -2175,7 +2157,21 @@ export function mount(container) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     categoryColoursCache = data.colours || {};
+    // Case-insensitive shadow map (Dec 2026, "can we ignore case in
+    // category names?") -- a real message's own category string (from
+    // Graph) is matched against this, lowercased, rather than
+    // categoryColoursCache directly, so a casing difference between
+    // HELPDESK_CATEGORY_COLOURS and the mailbox's real category name
+    // still finds its colour.
+    categoryColoursCacheLower = {};
+    for (const [name, colour] of Object.entries(categoryColoursCache)) {
+      categoryColoursCacheLower[name.toLowerCase()] = colour;
+    }
     return categoryColoursCache;
+  }
+
+  function lookupCategoryColour(name) {
+    return categoryColoursCache?.[name] || categoryColoursCacheLower?.[(name || '').toLowerCase()] || null;
   }
 
   async function ensureAllCategories() {
@@ -2193,7 +2189,13 @@ export function mount(container) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     actionCategoriesCache = new Set(data.categories || []);
+    // Same case-insensitive reasoning as categoryColoursCacheLower above.
+    actionCategoriesCacheLower = new Set([...actionCategoriesCache].map((s) => s.toLowerCase()));
     return actionCategoriesCache;
+  }
+
+  function isActionCategory(name) {
+    return !!(actionCategoriesCache?.has(name) || actionCategoriesCacheLower?.has((name || '').toLowerCase()));
   }
 
   // Shared rule create/edit form (by request, Dec 2026) -- used both by
@@ -4005,10 +4007,15 @@ export function mount(container) {
         // Colour lookup matches the REAL category name (HELPDESK_CATEGORY_COLOURS'
         // own keys) -- only the displayed text drops the leading "N. "
         // ordering prefix, by request ("they were only for forcing order").
-        const colour = categoryColoursCache?.[c];
+        // Case-insensitive (Dec 2026, "can we ignore case in category
+        // names?") -- `c` is the real category string straight from
+        // Graph, so this is exactly where a casing slip in our own env
+        // config vs. the mailbox's real spelling would otherwise lose the
+        // colour/action-styling silently.
+        const colour = lookupCategoryColour(c);
         let style = '';
         if (colour) {
-          style = actionCategoriesCache?.has(c)
+          style = isActionCategory(c)
             ? `background:${colour};color:${categoryTextColourFor(colour)}`
             : `background:color-mix(in srgb, ${colour} 22%, var(--bg));color:${colour}`;
         }

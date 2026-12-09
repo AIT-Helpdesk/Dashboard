@@ -60,7 +60,6 @@ const {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
-  createTestMyMailFolder,
 } = require('./graph-client.js');
 
 // Sentinel destinationKey for the Activity Log's Restore button on a
@@ -797,24 +796,6 @@ router.get('/my-mail-messages/:id/body', async (req, res) => {
   }
 });
 
-// TEMPORARY TEST ONLY (Dec 2026, "Can you add a folder in a user's
-// inbox? ... test this by adding a folder in My inbox called 'Claude
-// Made This'") -- remove this route (and its client.js test button)
-// once confirmed.
-router.post('/my-mail-test-create-folder', express.json(), async (req, res) => {
-  const delegatedToken = await getGraphTokenForSession(req);
-  if (!delegatedToken) {
-    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired. Please sign out and back in, then try again.' });
-  }
-  try {
-    const folder = await createTestMyMailFolder(delegatedToken, 'Claude Made This');
-    res.json({ ok: true, folder });
-  } catch (err) {
-    console.error('Helpdesk Inbound: test folder creation failed:', err.response?.data || err.message);
-    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create the test folder.' });
-  }
-});
-
 // Send to Ticket (by request, Dec 2026): adds a note to the ticket
 // containing ONLY the latest email (not the whole trail) plus a comment
 // naming the trail size, attaches the whole original email (.eml) and
@@ -994,14 +975,18 @@ router.post('/messages/refresh-fields', express.json(), async (req, res) => {
   }
 });
 
-// Category data -- HELPDESK_CATEGORIES, a hand-maintained env var
-// (semicolon-separated real category names, transcribed from a
-// screenshot of the mailbox's actual category list, Dec 2026) -- the
-// full known set (13 as of this writing), including the ones with no
-// assigned colour. (No live Graph lookup here any more, by request, Dec
-// 2026 -- it needed MailboxSettings.Read, which this app registration
-// doesn't have, so it only ever produced an ErrorAccessDenied log line
-// before falling back to this same env var anyway.)
+// Category data -- a hand-maintained env var (semicolon-separated real
+// category names, transcribed from a screenshot of the mailbox's actual
+// category list, Dec 2026) -- the full known set, including the ones
+// with no assigned colour. (No live Graph lookup here any more, by
+// request, Dec 2026 -- it needed MailboxSettings.Read, which this app
+// registration doesn't have, so it only ever produced an
+// ErrorAccessDenied log line before falling back to env vars anyway.)
+// Originally two separate env vars (HELPDESK_CATEGORIES for the name
+// list, HELPDESK_CATEGORY_COLOURS for colours); consolidated into just
+// HELPDESK_CATEGORY_COLOURS (by request, Dec 2026 -- "we only have one
+// spot to change it") -- see CATEGORY_COLOURS_ENV_OVERRIDE below, whose
+// KEYS are now the only source of the category list too.
 function parseSemicolonList(raw) {
   return (raw || '')
     .split(';')
@@ -1026,20 +1011,20 @@ function parseCategoryColoursEnv(raw) {
   return map;
 }
 // Semicolon-separated "Name=colour" pairs, e.g. "Escalation=#dc2626" --
-// a manual override applied on top of whichever source produced the raw
-// category list, for any category Graph reports with no colour ("none")
-// that should still show one. A category absent from every source just
-// renders with the existing neutral pill style -- never an invented
-// colour.
+// THE single source for both the full category list AND each one's
+// colour (consolidated, Dec 2026 -- "Instead of using both
+// HELPDESK_CATEGORIES= and HELPDESK_CATEGORY_COLOURS= ... we only have
+// one spot to change it"; a category that should show no colour at all
+// just renders with the existing neutral pill style -- never an invented
+// colour, so leaving one out of this isn't a way to omit it from the
+// list, only to make it colourless).
 const CATEGORY_COLOURS_ENV_OVERRIDE = parseCategoryColoursEnv(process.env.HELPDESK_CATEGORY_COLOURS);
-const CATEGORY_NAMES_ENV_FALLBACK = parseSemicolonList(process.env.HELPDESK_CATEGORIES);
 
 const CATEGORY_CACHE_TTL_MS = 10 * 60 * 1000;
 let rawCategoriesCache = null; // { data: [{displayName, colorPreset}], expiresAt }
 async function getRawCategories() {
   if (rawCategoriesCache && Date.now() < rawCategoriesCache.expiresAt) return rawCategoriesCache.data;
-  const names = new Set([...CATEGORY_NAMES_ENV_FALLBACK, ...Object.keys(CATEGORY_COLOURS_ENV_OVERRIDE)]);
-  const data = [...names].map((displayName) => ({ displayName, colorPreset: null }));
+  const data = Object.keys(CATEGORY_COLOURS_ENV_OVERRIDE).map((displayName) => ({ displayName, colorPreset: null }));
   rawCategoriesCache = { data, expiresAt: Date.now() + CATEGORY_CACHE_TTL_MS };
   return data;
 }
@@ -1054,18 +1039,35 @@ async function getCategoryColours() {
   return { ...map, ...CATEGORY_COLOURS_ENV_OVERRIDE };
 }
 
+// Categories that still exist for real, still get a colour, and still
+// get applied automatically by the app ('Sent to NEW'/'Sent to
+// EXISTING'/RESTORE_CATEGORIES below) -- just excluded from the manual
+// "Set Categories" popup checklist (by request, Dec 2026: "Sent to NEW,
+// Sent to Existing, and Restored will still be categories. They will not
+// be available for selection."). Only filters getAllCategoryNames()
+// below, never getCategoryColours() above -- a hidden category's pill
+// still needs its real colour wherever it's already applied to a
+// message. Matched case-insensitively (by request, Dec 2026, "can we
+// ignore case in category names?") -- this only covers matching BETWEEN
+// our own env vars (e.g. this list's casing vs HELPDESK_CATEGORY_
+// COLOURS' own key casing); it can't make Microsoft Graph itself
+// case-insensitive, so the literal strings actually SENT to Graph
+// (RESTORE_CATEGORIES, 'Sent to NEW'/'Sent to EXISTING' below) still
+// have to match the real mailbox category's exact spelling, or Graph
+// creates a separate stray category instead of using the real one.
+const HIDDEN_CATEGORIES = new Set(parseSemicolonList(process.env.HELPDESK_HIDDEN_CATEGORIES).map((s) => s.toLowerCase()));
+
 async function getAllCategoryNames() {
   const raw = await getRawCategories();
-  return raw.map((c) => c.displayName);
+  return raw.map((c) => c.displayName).filter((name) => !HIDDEN_CATEGORIES.has(name.toLowerCase()));
 }
 
 router.get('/category-colours', async (req, res) => {
   res.json({ colours: await getCategoryColours() });
 });
 
-// The full known category list -- the checklist a "Set Categories"
-// popup offers (by request, Dec 2026). Same live-else-env-fallback
-// source as the colours above.
+// The full known category list, minus HIDDEN_CATEGORIES above -- the
+// checklist a "Set Categories" popup offers (by request, Dec 2026).
 router.get('/categories', async (req, res) => {
   res.json({ categories: await getAllCategoryNames() });
 });
@@ -1076,28 +1078,31 @@ router.get('/categories', async (req, res) => {
 // category pills, unlike every other category (outline only). A
 // separate, hand-maintained env var rather than inferred from the "N. "
 // ordering prefix -- the prefix doesn't line up cleanly with this set
-// (both "4. {PERSON}" (in) and "4. Filing" (not in) share the same
-// number), so this is an explicit list, not a derived one.
+// (e.g. "4. Filing" shares its number with other, unrelated categories),
+// so this is an explicit list, not a derived one.
 const ACTION_REQUIRED_CATEGORIES = new Set(parseSemicolonList(process.env.HELPDESK_ACTION_CATEGORIES));
 router.get('/action-categories', (req, res) => {
   res.json({ categories: [...ACTION_REQUIRED_CATEGORIES] });
 });
 
-// Restore to Inbox's own two categories (by request, Dec 2026: "set the
-// category on the restored email to {PERSON} ... I will add a new
-// Category called 'Restored'. Add this one to the email as well") --
-// real, literal category names, same hardcoded-literal convention as
+// Restore to Inbox's own category (by request, Dec 2026: "I will add a
+// new Category called 'Restored'. Add this one to the email as well") --
+// a real, literal category name, same hardcoded-literal convention as
 // tagMessageWithTicketAction's own 'Sent to NEW'/'Sent to EXISTING'
-// below. "4. {PERSON}" is NOT a template to substitute the restorer's
-// own name into -- it is this mailbox's own real category name, confirmed
-// above (ACTION_REQUIRED_CATEGORIES' own comment: "both '4. {PERSON}'
-// (in) and '4. Filing' (not in) share the same number"). "Restored" is a
-// brand new category Amber is adding to the mailbox herself -- if it
-// doesn't exist yet when this runs, Graph just creates it on the
-// mailbox's own master list (same "harmless, not validated" behaviour as
-// every other category this dashboard ever sends, see POST
-// .../messages/:id/categories' own comment).
-const RESTORE_CATEGORIES = ['4. {PERSON}', 'Restored'];
+// below. Originally also set a second category, "4. {PERSON}", removed
+// (by request, Dec 2026 -- "Get rid of the {PERSON} category") once that
+// category itself was retired from the mailbox. Spelled "RESTORED" (all
+// caps, Dec 2026 -- matches the real category name exactly, confirmed
+// via HELPDESK_HIDDEN_CATEGORIES/HELPDESK_CATEGORY_COLOURS both using
+// this same casing) -- category names are matched exactly by Graph, so a
+// casing mismatch here would silently create a SEPARATE stray category
+// instead of applying to the real one. "RESTORED" is a brand new
+// category Amber added to the mailbox herself -- if it doesn't exist yet
+// when this runs, Graph just creates it on the mailbox's own master list
+// (same "harmless, not validated" behaviour as every other category this
+// dashboard ever sends, see POST .../messages/:id/categories' own
+// comment).
+const RESTORE_CATEGORIES = ['RESTORED'];
 
 // subject/fromAddress are supplied by the client straight off the row it
 // already has in memory, for the audit log ONLY (what a technician saw

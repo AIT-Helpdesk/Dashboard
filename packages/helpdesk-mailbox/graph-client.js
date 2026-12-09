@@ -741,20 +741,6 @@ async function resolveMyMailMoveAfterTicketFolderId(delegatedToken) {
   );
   return created.data.id;
 }
-// TEMPORARY TEST ONLY (Dec 2026, "test this by adding a folder in My
-// inbox called 'Claude Made This'") -- proves the plain Graph
-// mailFolders/childFolders POST works against a real technician's own
-// Inbox, standalone from the Create/Append Ticket feature above. Remove
-// this function, its server.js route, and its client.js test button
-// once confirmed.
-async function createTestMyMailFolder(delegatedToken, name) {
-  const res = await axios.post(
-    'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/childFolders',
-    { displayName: name },
-    { headers: { Authorization: `Bearer ${delegatedToken}` } }
-  );
-  return res.data;
-}
 async function moveMyMailMessageToTicketFolder(messageId, delegatedToken) {
   const folderId = await resolveMyMailMoveAfterTicketFolderId(delegatedToken);
   const res = await axios.post(
@@ -854,5 +840,4 @@ module.exports = {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
-  createTestMyMailFolder,
 };
