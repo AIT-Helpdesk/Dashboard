@@ -3438,16 +3438,27 @@ export function mount(container) {
     // (e.g. a reply that should actually start a fresh ticket instead).
     function modeSwitcherHtml() {
       if (!hasExistingTicket) return '';
-      // Shown to the right of the two buttons, by request -- bold, RED
-      // for a status in HELPDESK_TICKET_WARNING_STATUS_IDS (Complete,
-      // Billing - Contract), the plain text colour otherwise.
+      // Shown to the right of the two buttons, by request -- green for
+      // Complete, blue for Billing - Contract, orange for any other
+      // status, matched against the real status LABEL text
+      // (case-insensitively) -- every status gets a colour now, not just
+      // HELPDESK_TICKET_WARNING_STATUS_IDS' own two.
+      const statusColourClass = (() => {
+        const s = (state.currentStatus?.status || '').trim().toLowerCase();
+        if (s === 'complete') return 'hdm-ticket-current-status--complete';
+        if (s === 'billing - contract') return 'hdm-ticket-current-status--billing';
+        return 'hdm-ticket-current-status--other';
+      })();
       const statusHtml = state.currentStatus
-        ? `<span class="hdm-ticket-current-status${state.currentStatus.isWarning ? ' hdm-ticket-current-status--warning' : ''}">Ticket Current Status = <strong>${escapeHtml(state.currentStatus.status)}</strong></span>`
+        ? `<span class="hdm-ticket-current-status ${statusColourClass}">Ticket Current Status = <strong>${escapeHtml(state.currentStatus.status)}</strong></span>`
         : '';
       return `
         <div class="hdm-ticket-mode-switcher">
-          <button type="button" class="button-link button-link--small hdm-ticket-mode-btn${state.mode === 'addToExisting' ? ' hdm-ticket-mode-btn--active' : ''}" data-mode="addToExisting">Add to Ticket #${escapeHtml(m.ticket)}</button>
-          <button type="button" class="button-link button-link--small hdm-ticket-mode-btn${state.mode === 'createNew' ? ' hdm-ticket-mode-btn--active' : ''}" data-mode="createNew">Create New Ticket</button>
+          <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-ticket="${escapeHtml(m.ticket)}" title="Open Ticket in Autotask">&#8599;</button>
+          <div class="hdm-ticket-mode-toggle">
+            <button type="button" class="hdm-ticket-mode-btn${state.mode === 'addToExisting' ? ' hdm-ticket-mode-btn--active' : ''}" data-mode="addToExisting">Add to Ticket #${escapeHtml(m.ticket)}</button>
+            <button type="button" class="hdm-ticket-mode-btn${state.mode === 'createNew' ? ' hdm-ticket-mode-btn--active' : ''}" data-mode="createNew">Create New Ticket</button>
+          </div>
           ${statusHtml}
         </div>
       `;
@@ -3460,6 +3471,30 @@ export function mount(container) {
           renderForm();
         });
       });
+      // Open Ticket (by request, Dec 2026 -- same icon/button as the main
+      // Inbox table's own .hdm-open-ticket-btn; couldn't sit visually
+      // BETWEEN the two mode buttons without breaking their joined
+      // segmented-control look, so it sits right before them instead,
+      // per request) -- same /ticket-url resolve-by-number + real-window-
+      // features pattern every other Open Ticket control on this page
+      // uses.
+      const openBtn = body.querySelector('.hdm-ticket-mode-switcher .hdm-open-ticket-btn');
+      if (openBtn) {
+        openBtn.addEventListener('click', async () => {
+          const number = openBtn.dataset.ticket;
+          openBtn.disabled = true;
+          try {
+            const res = await fetch(`/api/helpdesk-mailbox/ticket-url?number=${encodeURIComponent(number)}`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+            window.open(data.url, '_blank', 'noopener,width=1200,height=900');
+          } catch (err) {
+            alert(`Error opening ticket: ${err.message}`);
+          } finally {
+            openBtn.disabled = false;
+          }
+        });
+      }
     }
 
     function renderForm() {

@@ -8794,16 +8794,46 @@ tbody tr[draggable="true"] {
   padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--border);
 }
-/* "Ticket Current Status = ..." (Dec 2026) -- same #dc2626 red as
-   .text-highlight-red elsewhere on this dashboard for the warning case
-   (Complete/Billing - Contract), not a fresh one-off shade. */
+/* "Ticket Current Status = ..." (Dec 2026) -- green for Complete, blue
+   for Billing - Contract, orange for anything else (by request). */
 .hdm-ticket-current-status {
   font-size: 0.82rem;
   color: var(--muted);
 }
-.hdm-ticket-current-status--warning {
-  color: #dc2626;
+.hdm-ticket-current-status--complete {
+  color: #15803d;
   font-weight: 700;
+}
+.hdm-ticket-current-status--billing {
+  color: #1d4ed8;
+  font-weight: 700;
+}
+.hdm-ticket-current-status--other {
+  color: #c2410c;
+  font-weight: 700;
+}
+/* Styled as one segmented control with two settings, not two separate
+   action buttons sitting side by side (by request, Dec 2026: "make them
+   look more like 2 choices rather than buttons that action something")
+   -- joined with a shared border and no gap between them, rounded only
+   on the two outer corners. */
+.hdm-ticket-mode-toggle {
+  display: flex;
+}
+.hdm-ticket-mode-btn {
+  padding: 0.3rem 0.75rem;
+  font-size: 0.82rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  cursor: pointer;
+}
+.hdm-ticket-mode-toggle .hdm-ticket-mode-btn:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.hdm-ticket-mode-toggle .hdm-ticket-mode-btn:last-child {
+  border-radius: 0 6px 6px 0;
+  border-left: none;
 }
 .hdm-ticket-mode-btn--active {
   background: var(--accent);
