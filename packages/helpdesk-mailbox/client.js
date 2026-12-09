@@ -143,12 +143,23 @@ const HDM_TABS = [
   { key: 'hasTicket', label: 'Has a Ticket', colorClass: 'hdm-tab--blue-dark' },
   { key: 'monitoring', label: 'Monitoring', colorClass: 'hdm-tab--teal' },
   { key: 'critical', label: 'Critical/Urgent', colorClass: 'hdm-tab--red' },
+  { key: 'fyiDiscuss', label: 'FYI/Discuss', colorClass: 'hdm-tab--sky' },
   { key: 'toDelete', label: 'To Delete', colorClass: 'hdm-tab--grey' },
   { key: 'allocated', label: 'Allocated', colorClass: 'hdm-tab--yellow', workflow: true },
   { key: 'fromInternal', label: 'From Internal', colorClass: 'hdm-tab--purple' },
   { key: 'other', label: 'Other', colorClass: 'hdm-tab--pink' },
 ];
+// FYI/Discuss suppresses every other CONTENT tab (not workflow tabs New/
+// Allocated, not All, and not itself/Critical) once a message is
+// categorized FYI/Discuss (by request, Dec 2026: "When an email is
+// flagged FYI Discuss show it only on that tab unless it is also flagged
+// as URGENT, then show it also on Critical/Urgent"). Critical/Urgent is
+// exempt from this suppression (see its own case below, which already
+// matches on isUrgentCategory too), so an also-URGENT email still shows
+// on both.
+const FYI_DISCUSS_SUPPRESSED_TABS = ['fromClient', 'hasTicket', 'monitoring', 'toDelete', 'fromInternal'];
 function messageMatchesTab(m, tabKey) {
+  if (m.isFyiDiscuss && !m.isUrgentCategory && FYI_DISCUSS_SUPPRESSED_TABS.includes(tabKey)) return false;
   switch (tabKey) {
     case 'all':
       return true;
@@ -161,7 +172,12 @@ function messageMatchesTab(m, tabKey) {
     case 'monitoring':
       return !!m.isMonitoring;
     case 'critical':
-      return !!m.isCritical;
+      // isUrgentCategory (Dec 2026) -- the real "URGENT" category applied
+      // by hand always surfaces here too, not just isCritical's own
+      // keyword/importance/learned-rule heuristic.
+      return !!m.isCritical || !!m.isUrgentCategory;
+    case 'fyiDiscuss':
+      return !!m.isFyiDiscuss;
     case 'toDelete':
       return !!m.isMarkedForDeletion;
     case 'allocated':

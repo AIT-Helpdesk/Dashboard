@@ -9678,6 +9678,18 @@ tbody tr[draggable="true"] {
    the others, especially Critical/Urgent") -- teal, clearly its own hue
    against green/red/yellow/both blues/purple already in use, and reads
    as "status/monitoring" rather than "alert" the way red does. */
+/* FYI/Discuss (Dec 2026) -- "Tab colour something similar to the
+   category colour" (HELPDESK_CATEGORY_COLOURS' own FYI/Discuss=38bdf8,
+   a lighter sky blue) -- darkened one step, same "toned down a shade"
+   convention as every other tab colour here, for contrast with white
+   text and to read as its own tab-strip hue, not a literal copy of the
+   pill colour. */
+.rmmf-tab.hdm-tab--sky,
+.rmmf-tab.hdm-tab--sky:hover {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #fff;
+}
 .rmmf-tab.hdm-tab--teal,
 .rmmf-tab.hdm-tab--teal:hover {
   background: #0f766e;

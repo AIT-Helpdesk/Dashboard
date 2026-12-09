@@ -189,6 +189,14 @@ function isCriticalMessage(subject, importance) {
   return CRITICAL_KEYWORDS.some((kw) => s.includes(kw));
 }
 
+// Case-insensitive/trimmed real-category membership check (same
+// reasoning as HIDDEN_CATEGORIES' own matching below) -- used by
+// isFyiDiscuss/isUrgentCategory above.
+function hasCategory(categories, name) {
+  const target = name.toLowerCase();
+  return (categories || []).some((c) => (c || '').trim().toLowerCase() === target);
+}
+
 // Learned Rules (by request, Dec 2026) -- extends the deterministic
 // MONITORING_PATTERNS/CRITICAL_KEYWORDS matching above with a UI-managed,
 // per-rule, multi-field matcher (db.js's learned_rules table), ADDITIVELY
@@ -561,6 +569,17 @@ router.get('/messages', async (req, res) => {
         hasTicket: subjectHasTicketNumber(subject),
         isMonitoring: isMonitoringMessage(fromAddress, subject) || learnedMonitoringMap.has(m.id),
         isCritical: isCriticalMessage(subject, importance) || learnedCriticalMap.has(m.id),
+        // FYI/Discuss tab (Dec 2026) -- purely category-driven (the real
+        // "FYI/Discuss" category, not a keyword/importance heuristic like
+        // Monitoring/Critical above), matched case-insensitively/trimmed
+        // (same reasoning as HIDDEN_CATEGORIES below). isUrgentCategory
+        // is the real "URGENT" category specifically (distinct from
+        // isCritical's own keyword/importance/learned-rule heuristic) --
+        // used by messageMatchesTab()'s own FYI/Discuss-suppression rule
+        // client-side ("show it only on that tab unless it is also
+        // flagged as URGENT, then show it also on Critical/Urgent").
+        isFyiDiscuss: hasCategory(m.categories, 'FYI/Discuss'),
+        isUrgentCategory: hasCategory(m.categories, 'URGENT'),
         // Classification-only, same as Monitoring/Critical -- NEVER
         // actually deletes anything itself (by request, Dec 2026: "just
         // mark an email to be deleted"), just tags it for a technician
