@@ -2408,20 +2408,29 @@ export function mount(container) {
     flag: 'Flag',
     'create-ticket': 'Created Ticket',
     'add-to-ticket': 'Added to Ticket',
+    'send-to-ticket': 'Filed to Ticket',
   };
   // Which of the merged log's own `action` values count as "Tickets" for
-  // the Tickets/Other Activities tab split below -- the same two values
-  // server.js's own create-ticket/add-to-ticket routes write via
+  // the Tickets/Filing/Other Activities tab split below -- the same two
+  // values server.js's own create-ticket/add-to-ticket routes write via
   // db.recordTicketAction, nothing else ever uses them.
   const ACTIVITY_TICKET_ACTIONS = new Set(['create-ticket', 'add-to-ticket']);
+  // Filing tab's own send-to-ticket action (server.js's own
+  // POST /filing-messages/:id/send-to-ticket) -- a genuinely different
+  // action/mailbox from the main Inbox's create-ticket/add-to-ticket
+  // above, so it gets its own Activity Log tab (by request, Dec 2026)
+  // rather than being folded into "Tickets".
+  const ACTIVITY_FILING_ACTIONS = new Set(['send-to-ticket']);
   const ACTIVITY_TABS = [
     { key: 'all', label: 'All Activity' },
     { key: 'tickets', label: 'Tickets' },
     { key: 'other', label: 'Other Activities' },
+    { key: 'filing', label: 'Filing' },
   ];
   function entriesForActivityTab(tabKey, list) {
     if (tabKey === 'tickets') return list.filter((e) => ACTIVITY_TICKET_ACTIONS.has(e.action));
-    if (tabKey === 'other') return list.filter((e) => !ACTIVITY_TICKET_ACTIONS.has(e.action));
+    if (tabKey === 'filing') return list.filter((e) => ACTIVITY_FILING_ACTIONS.has(e.action));
+    if (tabKey === 'other') return list.filter((e) => !ACTIVITY_TICKET_ACTIONS.has(e.action) && !ACTIVITY_FILING_ACTIONS.has(e.action));
     return list;
   }
   // Tickets tab's own condensed Detail column (by request, Dec 2026) --
@@ -2553,7 +2562,7 @@ export function mount(container) {
       }
       const filtered = applyFilterSort(allEntries);
       const tabEntries = entriesForActivityTab(activeTab, filtered);
-      const condensed = activeTab === 'tickets' || activeTab === 'all';
+      const condensed = activeTab === 'tickets' || activeTab === 'filing' || activeTab === 'all';
       const tabsHtml = ACTIVITY_TABS.map((t) => {
         const activeClass = t.key === activeTab ? ' rmmf-tab--active' : '';
         const count = entriesForActivityTab(t.key, filtered).length;
