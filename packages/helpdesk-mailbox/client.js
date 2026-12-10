@@ -145,22 +145,36 @@ const HDM_TABS = [
   { key: 'monitoring', label: 'Monitoring', colorClass: 'hdm-tab--teal' },
   { key: 'critical', label: 'Critical/Urgent', colorClass: 'hdm-tab--red' },
   { key: 'toDelete', label: 'To Delete', colorClass: 'hdm-tab--grey' },
-  { key: 'allocated', label: 'Allocated', colorClass: 'hdm-tab--yellow', workflow: true },
   { key: 'fromInternal', label: 'From Internal', colorClass: 'hdm-tab--purple' },
   { key: 'other', label: 'Other', colorClass: 'hdm-tab--pink' },
+  { key: 'allocated', label: 'Allocated', colorClass: 'hdm-tab--yellow', workflow: true },
   { key: 'fyiDiscuss', label: 'FYI/Discuss', colorClass: 'hdm-tab--sky' },
 ];
-// FYI/Discuss suppresses every other CONTENT tab (not workflow tabs New/
-// Allocated, not All, and not itself/Critical) once a message is
-// categorized FYI/Discuss (by request, Dec 2026: "When an email is
-// flagged FYI Discuss show it only on that tab unless it is also flagged
-// as URGENT, then show it also on Critical/Urgent"). Critical/Urgent is
-// exempt from this suppression (see its own case below, which already
-// matches on isUrgentCategory too), so an also-URGENT email still shows
-// on both.
+// FYI/Discuss suppresses every other CONTENT tab (by request, Dec 2026:
+// "When an email is flagged FYI Discuss show it only on that tab unless
+// it is also flagged as URGENT, then show it also on Critical/Urgent").
+// Critical/Urgent is exempt from this suppression (see its own case
+// below, which already matches on isUrgentCategory too), so an also-
+// URGENT email still shows on both.
 const FYI_DISCUSS_SUPPRESSED_TABS = ['fromClient', 'fromVendor', 'hasTicket', 'monitoring', 'toDelete', 'fromInternal'];
+// Used only by the All/New check below -- deliberately excludes
+// 'fyiDiscuss' itself (unlike the real "Other" tab's own definition,
+// which treats matching FYI/Discuss as "classified" and so does NOT
+// count as "fits some other tab" for this purpose).
+function messageFitsSomeOtherContentTab(m) {
+  return HDM_TABS.some((t) => !t.workflow && t.key !== 'all' && t.key !== 'other' && t.key !== 'fyiDiscuss' && messageMatchesTab(m, t.key));
+}
 function messageMatchesTab(m, tabKey) {
-  if (m.isFyiDiscuss && !m.isUrgentCategory && FYI_DISCUSS_SUPPRESSED_TABS.includes(tabKey)) return false;
+  if (m.isFyiDiscuss && !m.isUrgentCategory) {
+    // All/New (by request, Dec 2026: "don't show the FYI/Discuss emails
+    // on the All or New pages ... do still show them there if they fit
+    // any other tab") -- narrower than the blanket suppression above:
+    // only hidden from All/New when nothing ELSE matches either, so a
+    // FYI/Discuss email that's also e.g. Critical by keyword/importance
+    // still shows everywhere it normally would.
+    if ((tabKey === 'all' || tabKey === 'new') && !messageFitsSomeOtherContentTab(m)) return false;
+    if (FYI_DISCUSS_SUPPRESSED_TABS.includes(tabKey)) return false;
+  }
   switch (tabKey) {
     case 'all':
       // Allocated emails are deliberately excluded here too, by request,
