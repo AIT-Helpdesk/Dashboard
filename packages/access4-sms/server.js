@@ -82,6 +82,59 @@ function normalizeAuMobile(input) {
   return null;
 }
 
+// --- Inbound webhook (Access4 forwardToUrl) -------------------------------
+//
+// Access4's own `forwardToUrl` pushes a reply straight to a URL this server
+// controls -- see README.md's "Why this page doesn't receive real texts
+// yet". The real route lives in packages/shell/server.js, registered
+// BEFORE that app's requireAuth (Access4's server-to-server POST can't do
+// an interactive Microsoft login) and gated by its own shared secret
+// instead of a session -- this file only owns what happens to a payload
+// once that route decides to trust it.
+//
+// The exact payload shape is UNCONFIRMED -- Access4 support never
+// documented it. This tries a handful of plausible field names
+// (case-insensitive) for the sender's number and the message text, and
+// logs the raw payload regardless of whether anything was recognized, so
+// the first real text can confirm (or correct) the guess instead of
+// silently vanishing. Update these lists once a real payload has been
+// seen in the logs.
+const INBOUND_PHONE_FIELDS = ['from', 'source', 'sourceaddress', 'originator', 'mobile', 'number', 'msisdn', 'sender'];
+const INBOUND_BODY_FIELDS = ['message', 'text', 'body', 'content', 'sms', 'smstext'];
+
+function findField(obj, candidates) {
+  if (!obj || typeof obj !== 'object') return null;
+  const byLowerKey = new Map(Object.keys(obj).map((k) => [k.toLowerCase(), k]));
+  for (const candidate of candidates) {
+    const realKey = byLowerKey.get(candidate);
+    if (realKey != null && obj[realKey] != null && String(obj[realKey]).trim()) return String(obj[realKey]).trim();
+  }
+  return null;
+}
+
+// The one entry point Access4's real webhook calls into. Always logs the
+// raw payload first -- that log is the only way to confirm the real shape
+// once a genuine text comes through. Returns {ok:true, conversationId,
+// phoneNumber} on success, {ok:false, reason} when the payload couldn't be
+// understood -- the caller (shell/server.js) still answers Access4 with a
+// 200 either way, so an unrecognized shape doesn't trigger a retry storm.
+function handleInboundWebhookPayload(payload) {
+  console.log('[access4-sms webhook] raw payload:', JSON.stringify(payload));
+  const source = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  const rawPhone = findField(source, INBOUND_PHONE_FIELDS);
+  const body = findField(source, INBOUND_BODY_FIELDS);
+  if (!rawPhone || !body) {
+    return { ok: false, reason: `Could not find ${!rawPhone ? 'a phone number' : 'a message body'} field in the payload -- see the raw payload just logged.` };
+  }
+  const phoneNumber = normalizeAuMobile(rawPhone);
+  if (!phoneNumber) {
+    return { ok: false, reason: `Phone number field "${rawPhone}" did not normalize to a valid AU mobile.` };
+  }
+  const conversation = createConversation({ phoneNumber });
+  recordInboundMessage(conversation.id, { body, isLoggedManually: false });
+  return { ok: true, conversationId: conversation.id, phoneNumber };
+}
+
 function toApiConversation(row) {
   return {
     id: row.id,
@@ -485,4 +538,11 @@ router.delete('/templates/:id', (req, res) => {
   res.status(204).end();
 });
 
+// Attached as a property on the exported router function (an Express
+// Router IS a function) -- same convention packages/rmm-filters/server.js
+// already uses for its own cross-package export. Still mounts exactly as
+// before everywhere that just does `require(...)` for the router itself;
+// packages/shell/server.js is the one caller that reaches for this
+// specific property, for its pre-auth webhook route.
 module.exports = router;
+module.exports.handleInboundWebhookPayload = handleInboundWebhookPayload;

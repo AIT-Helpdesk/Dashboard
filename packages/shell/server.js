@@ -36,6 +36,7 @@ const { exchangeCodeForTokens, BASE_URL: STRETY_BASE_URL, getPersonalClient } = 
 // STRETY_AUTOMATION_CLIENT_ID below resolve correctly.
 const stretyAutomationClient = require('@dashboard/strety-autotask-sync/client.js');
 const { registerAuthRoutes, requireAuth } = require('./auth');
+const access4SmsWebhook = require('@dashboard/access4-sms/server.js');
 const { canShowReadmeInHelp } = require('./show-readme-permissions.js');
 const { rotateLimits } = require('./rotate-limits.js');
 const { listFavoritePageIds, addFavorite, removeFavorite } = require('./favorites-db.js');
@@ -149,6 +150,44 @@ const app = express();
 // per-page client.js, every /api/<page> router) requires a signed-in
 // Microsoft 365 account from the tenant configured in .env.
 registerAuthRoutes(app);
+
+// Access4 SMS inbound webhook -- mounted here, BEFORE requireAuth below,
+// same reasoning as /auth/* above: Access4's own server-to-server POST
+// (forwardToUrl, see packages/access4-sms/README.md's "Why this page
+// doesn't receive real texts yet") can't do an interactive Microsoft 365
+// login, so this can't sit behind the dashboard's normal session gate.
+// Secured with its own shared secret instead (ACCESS4_SMS_WEBHOOK_SECRET
+// in .env) -- read fresh on every request, not cached into a top-level
+// const, so rotating it takes effect without a server restart (same
+// live-.env-reload reasoning as the comment at the top of this file).
+// Accepts the secret as a query param (?secret=...) since Access4's own
+// "Forward to URL" setting is a plain URL field with no custom-header
+// option, plus an X-Webhook-Secret header as a fallback for any other
+// caller that can set one. Always answers 200 (even when the payload
+// couldn't be understood) so an unrecognized/unconfirmed payload shape
+// never triggers Access4 into a retry storm -- see
+// handleInboundWebhookPayload()'s own comment for why that shape is
+// still unconfirmed.
+app.post('/webhooks/access4-sms', express.json({ limit: '1mb' }), (req, res) => {
+  const configuredSecret = process.env.ACCESS4_SMS_WEBHOOK_SECRET;
+  if (!configuredSecret) {
+    console.error('[access4-sms webhook] ACCESS4_SMS_WEBHOOK_SECRET is not set in .env -- rejecting until it is configured.');
+    return res.status(503).json({ error: 'Webhook not configured.' });
+  }
+  const provided = req.query.secret || req.get('X-Webhook-Secret');
+  if (provided !== configuredSecret) {
+    console.warn('[access4-sms webhook] rejected a request with a missing or incorrect secret.');
+    return res.status(401).json({ error: 'Unauthorized.' });
+  }
+  try {
+    const result = access4SmsWebhook.handleInboundWebhookPayload(req.body);
+    if (!result.ok) console.warn('[access4-sms webhook]', result.reason);
+  } catch (err) {
+    console.error('[access4-sms webhook] failed to process payload:', err);
+  }
+  res.status(200).json({ ok: true });
+});
+
 app.use(requireAuth);
 
 // Every Strety connect/callback route below (three separate connections --

@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@azure/msal-node": "^2.13.1",
+    "@dashboard/access4-sms": "*",
     "@dashboard/autotask-client": "*",
     "@dashboard/strety-client": "*",
     "dotenv": "^16.4.5",
