@@ -15309,3 +15309,63 @@ tr.accrued-time-yellow-row th {
   color: var(--muted);
   margin-top: 1.5rem;
 }
+
+/* ViCyber Reports -- Add Customer & API Key form, plus the Client Choice
+   select below it. Copied directly from purview-audit's own
+   .purview-audit-new-form-row recipe (its "Add Investigation" form has the
+   exact same shape: several label+input rows of differing label length
+   that still need to line up) rather than guessed values -- same fixed
+   label width, same input/select padding/border/background/font-size.
+   .vcr-form-row doubles as the Client Choice row below the card so both
+   controls look identical.
+   .resource-group itself carries no content padding of its own (only
+   .resource-group-header does) -- same "plain content inside a
+   .resource-group needs its own padding" convention @dashboard/dns-check's
+   .dns-check-section-note already established -- so .vcr-add-key-body
+   supplies it, matching the header's own 0.75rem/1rem, instead of the
+   fields running into the card's top/bottom border. */
+.vicyber-reports-page .vcr-add-key-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
+}
+.vicyber-reports-page .vcr-form-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.vicyber-reports-page .vcr-form-row label {
+  flex: 0 0 auto;
+  width: 11rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.vicyber-reports-page input[type='text'],
+.vicyber-reports-page select {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 0.95rem;
+}
+/* Scoped narrower than the page-wide rule above (which also covers the
+   company-picker <select> that appears outside any .vcr-form-row) -- only
+   a field that's actually paired with a .vcr-form-row label gets the fixed
+   16rem width, so the label-column alignment above doesn't fight with it. */
+.vicyber-reports-page .vcr-form-row input[type='text'],
+.vicyber-reports-page .vcr-form-row select {
+  flex: 0 1 16rem;
+  min-width: 0;
+}
+/* #new-key-status/#upload-status sit directly in .resource-group below
+   .vcr-add-key-body (not inside it, so a mid-save/upload status change
+   can't shift the form's own height) -- matches the body's 1rem side inset
+   so their text lines up under the labels/inputs above instead of starting
+   flush left at the border. */
+.vicyber-reports-page #new-key-status,
+.vicyber-reports-page #upload-status {
+  padding: 0 1rem;
+}

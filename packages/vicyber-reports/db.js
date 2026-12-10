@@ -134,6 +134,44 @@ db.exec(`
   );
 `);
 
+// Simplified, client-facing version of the same report (by request, Dec
+// 2026) -- SEPARATE from report_narratives above, not a relabeling of it:
+// that detailed technical draft (device/CVE-level, see the "Technical
+// Report" tab) stays exactly as it was; this is a second, independent
+// AI-drafted document, brief and non-technical, generated with its own
+// prompt (see narrative/prompts.js's buildClientSummaryPrompt) and edited/
+// saved completely independently -- editing one never touches the other.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS client_summary_narratives (
+    id INTEGER PRIMARY KEY,
+    report_id INTEGER NOT NULL UNIQUE REFERENCES reports(id),
+    draft_json TEXT,
+    edited_json TEXT,
+    generated_at TEXT,
+    generated_by_email TEXT,
+    generated_by_name TEXT,
+    last_edited_at TEXT,
+    last_edited_by_email TEXT,
+    last_edited_by_name TEXT
+  );
+`);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS client_summary_compare_narratives (
+    id INTEGER PRIMARY KEY,
+    earlier_report_id INTEGER NOT NULL REFERENCES reports(id),
+    later_report_id INTEGER NOT NULL REFERENCES reports(id),
+    draft_json TEXT,
+    edited_json TEXT,
+    generated_at TEXT,
+    generated_by_email TEXT,
+    generated_by_name TEXT,
+    last_edited_at TEXT,
+    last_edited_by_email TEXT,
+    last_edited_by_name TEXT,
+    UNIQUE(earlier_report_id, later_report_id)
+  );
+`);
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -204,6 +242,16 @@ function getReport(reportId) {
   return db.prepare('SELECT * FROM reports WHERE id = ?').get(reportId);
 }
 
+// Every client with at least one uploaded report -- so Client Choice (see
+// server.js's GET /selectable-clients) never strands a client's existing
+// report history behind "no API Key recorded yet" (by request, Dec 2026).
+// GROUP BY client_id picks one arbitrary row's client_name per group (a
+// SQLite extension) -- fine here, it's only ever used as a display label
+// and a client's name doesn't vary between their own report rows.
+function listReportClientsDistinct() {
+  return db.prepare('SELECT client_id, client_name FROM reports GROUP BY client_id').all();
+}
+
 // Maps the raw snake_case SQLite columns to the camelCase shape every
 // caller (compare.js, server.js's own JSON responses, client.js) actually
 // reads -- `detected_date` -> `detectedDate` in particular; left as the raw
@@ -240,6 +288,8 @@ function deleteReport(reportId) {
     // longer exists.
     db.prepare('DELETE FROM report_narratives WHERE report_id = ?').run(reportId);
     db.prepare('DELETE FROM compare_narratives WHERE earlier_report_id = ? OR later_report_id = ?').run(reportId, reportId);
+    db.prepare('DELETE FROM client_summary_narratives WHERE report_id = ?').run(reportId);
+    db.prepare('DELETE FROM client_summary_compare_narratives WHERE earlier_report_id = ? OR later_report_id = ?').run(reportId, reportId);
     const result = db.prepare('DELETE FROM reports WHERE id = ?').run(reportId);
     db.exec('COMMIT');
     return result.changes > 0;
@@ -335,6 +385,93 @@ function saveCompareNarrativeEdit(earlierId, laterId, editedContent, editedByEma
   }
 }
 
+// ---- client_summary_narratives (View Selected's simplified Client Report)
+// -- identical accessor shape to report_narratives above, just a separate
+// table (see its own CREATE TABLE comment for why).
+
+function getClientSummaryNarrative(reportId) {
+  return db.prepare('SELECT * FROM client_summary_narratives WHERE report_id = ?').get(reportId);
+}
+
+function upsertClientSummaryNarrativeDraft(reportId, draft, generatedByEmail, generatedByName) {
+  const at = nowIso();
+  const existing = getClientSummaryNarrative(reportId);
+  if (existing) {
+    db.prepare('UPDATE client_summary_narratives SET draft_json = ?, generated_at = ?, generated_by_email = ?, generated_by_name = ? WHERE id = ?').run(
+      JSON.stringify(draft),
+      at,
+      generatedByEmail || null,
+      generatedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO client_summary_narratives (report_id, draft_json, generated_at, generated_by_email, generated_by_name) VALUES (?, ?, ?, ?, ?)'
+    ).run(reportId, JSON.stringify(draft), at, generatedByEmail || null, generatedByName || null);
+  }
+}
+
+function saveClientSummaryNarrativeEdit(reportId, editedContent, editedByEmail, editedByName) {
+  const at = nowIso();
+  const existing = getClientSummaryNarrative(reportId);
+  if (existing) {
+    db.prepare('UPDATE client_summary_narratives SET edited_json = ?, last_edited_at = ?, last_edited_by_email = ?, last_edited_by_name = ? WHERE id = ?').run(
+      JSON.stringify(editedContent),
+      at,
+      editedByEmail || null,
+      editedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO client_summary_narratives (report_id, edited_json, last_edited_at, last_edited_by_email, last_edited_by_name) VALUES (?, ?, ?, ?, ?)'
+    ).run(reportId, JSON.stringify(editedContent), at, editedByEmail || null, editedByName || null);
+  }
+}
+
+// ---- client_summary_compare_narratives (Compare Selected's simplified
+// Client Report) -- identical accessor shape to compare_narratives above.
+
+function getClientSummaryCompareNarrative(earlierId, laterId) {
+  return db.prepare('SELECT * FROM client_summary_compare_narratives WHERE earlier_report_id = ? AND later_report_id = ?').get(earlierId, laterId);
+}
+
+function upsertClientSummaryCompareNarrativeDraft(earlierId, laterId, draft, generatedByEmail, generatedByName) {
+  const at = nowIso();
+  const existing = getClientSummaryCompareNarrative(earlierId, laterId);
+  if (existing) {
+    db.prepare('UPDATE client_summary_compare_narratives SET draft_json = ?, generated_at = ?, generated_by_email = ?, generated_by_name = ? WHERE id = ?').run(
+      JSON.stringify(draft),
+      at,
+      generatedByEmail || null,
+      generatedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO client_summary_compare_narratives (earlier_report_id, later_report_id, draft_json, generated_at, generated_by_email, generated_by_name) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(earlierId, laterId, JSON.stringify(draft), at, generatedByEmail || null, generatedByName || null);
+  }
+}
+
+function saveClientSummaryCompareNarrativeEdit(earlierId, laterId, editedContent, editedByEmail, editedByName) {
+  const at = nowIso();
+  const existing = getClientSummaryCompareNarrative(earlierId, laterId);
+  if (existing) {
+    db.prepare('UPDATE client_summary_compare_narratives SET edited_json = ?, last_edited_at = ?, last_edited_by_email = ?, last_edited_by_name = ? WHERE id = ?').run(
+      JSON.stringify(editedContent),
+      at,
+      editedByEmail || null,
+      editedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO client_summary_compare_narratives (earlier_report_id, later_report_id, edited_json, last_edited_at, last_edited_by_email, last_edited_by_name) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(earlierId, laterId, JSON.stringify(editedContent), at, editedByEmail || null, editedByName || null);
+  }
+}
+
 // ---- customer_keys ----
 
 function listCustomerKeys() {
@@ -365,6 +502,7 @@ module.exports = {
   getReport,
   listFindingsForReport,
   deleteReport,
+  listReportClientsDistinct,
   listCustomerKeys,
   getCustomerKeyByClientId,
   addCustomerKey,
@@ -374,4 +512,10 @@ module.exports = {
   getCompareNarrative,
   upsertCompareNarrativeDraft,
   saveCompareNarrativeEdit,
+  getClientSummaryNarrative,
+  upsertClientSummaryNarrativeDraft,
+  saveClientSummaryNarrativeEdit,
+  getClientSummaryCompareNarrative,
+  upsertClientSummaryCompareNarrativeDraft,
+  saveClientSummaryCompareNarrativeEdit,
 };

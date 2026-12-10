@@ -10,6 +10,7 @@ let lastCompareData = null; // GET /compare response, currently displayed
 let viewMode = 'report'; // 'report' | 'compare' -- which of the two above is on screen
 let activeCategory = 'endpoint';
 let activeGroupBy = 'device'; // 'device' | 'title'
+let activeMainTab = 'findings'; // 'findings' | 'technical' | 'client' -- the 3 top-level tabs
 const selectedForCompare = new Set(); // report ids ticked in the Past Reports list, max 2
 
 const CATEGORIES = [
@@ -451,21 +452,23 @@ export function mount(container) {
     </header>
     <div class="resource-group">
       <div class="resource-group-header"><span>Add Customer &amp; ViCyber API Key</span></div>
-      <div class="date-form">
-        <label for="new-key-client-input">Autotask Client</label>
-        <input type="text" id="new-key-client-input" placeholder="e.g. Acme* (wildcards with *)" />
-        <button type="button" id="new-key-client-search-button">Search</button>
-      </div>
-      <div id="new-key-client-picker"></div>
-      <div class="date-form" id="new-key-form" hidden>
-        <span id="new-key-resolved-client" class="inline-subtext"></span>
-        <label for="new-key-input">API Key</label>
-        <input type="text" id="new-key-input" placeholder="ViCyber API Key" />
-        <button type="button" id="new-key-save-button">Add</button>
+      <div class="vcr-add-key-body">
+        <div class="vcr-form-row">
+          <label for="new-key-client-input">Autotask Client</label>
+          <input type="text" id="new-key-client-input" placeholder="e.g. Acme* (wildcards with *)" />
+          <button type="button" id="new-key-client-search-button" class="button-link button-link--small">Search</button>
+        </div>
+        <div id="new-key-client-picker"></div>
+        <p id="new-key-resolved-client" class="inline-subtext" hidden></p>
+        <div class="vcr-form-row" id="new-key-form" hidden>
+          <label for="new-key-input">API Key</label>
+          <input type="text" id="new-key-input" placeholder="ViCyber API Key" />
+          <button type="button" id="new-key-save-button" class="button-link button-link--small">Add</button>
+        </div>
       </div>
       <p id="new-key-status" class="status" hidden></p>
     </div>
-    <div class="date-form">
+    <div class="vcr-form-row">
       <label for="client-select">Client</label>
       <select id="client-select">
         <option value="">Pick a client&hellip;</option>
@@ -508,6 +511,7 @@ export function mount(container) {
     if (!term) return;
     newKeyClientSearchButton.disabled = true;
     newKeyFormEl.hidden = true;
+    newKeyResolvedClientEl.hidden = true;
     newKeyResolvedClient = null;
     newKeyStatusEl.hidden = false;
     newKeyStatusEl.className = 'status';
@@ -553,6 +557,7 @@ export function mount(container) {
     newKeyClientPickerEl.innerHTML = '';
     newKeyClientInput.value = company.companyName;
     newKeyResolvedClientEl.textContent = `Adding a key for: ${company.companyName}`;
+    newKeyResolvedClientEl.hidden = false;
     newKeyFormEl.hidden = false;
     newKeyInput.value = '';
     newKeyInput.focus();
@@ -577,6 +582,7 @@ export function mount(container) {
       newKeyStatusEl.className = 'status success';
       newKeyStatusEl.textContent = `API Key recorded for ${newKeyResolvedClient.companyName}.`;
       newKeyFormEl.hidden = true;
+      newKeyResolvedClientEl.hidden = true;
       newKeyClientInput.value = '';
       newKeyResolvedClient = null;
       await loadClientChoices();
@@ -588,19 +594,22 @@ export function mount(container) {
     }
   });
 
-  // Client Choice is sourced from customer_keys ONLY -- by request, no
-  // live Autotask lookup at this stage, and so no Exact Match toggle
-  // either (there's nothing to disambiguate -- it's a closed list).
+  // Client Choice is sourced from the server's own union of "has a key" and
+  // "has uploaded reports" (by request, Dec 2026) -- no live Autotask lookup
+  // at this stage, and so no Exact Match toggle either (there's nothing to
+  // disambiguate -- it's a closed list). The "has uploaded reports" half
+  // matters on its own: without it, a client with existing report history
+  // but no key yet entered would disappear from Client Choice entirely.
   async function loadClientChoices() {
     try {
-      const res = await fetch('/api/vicyber-reports/customer-keys');
+      const res = await fetch('/api/vicyber-reports/selectable-clients');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      customerKeyChoices = data.customerKeys || [];
+      customerKeyChoices = data.clients || [];
       const previousValue = clientSelect.value;
       clientSelect.innerHTML = `
         <option value="">Pick a client&hellip;</option>
-        ${customerKeyChoices.map((c) => `<option value="${c.clientId}">${escapeHtml(c.clientName)}</option>`).join('')}
+        ${customerKeyChoices.map((c) => `<option value="${c.clientId}">${escapeHtml(c.clientName)}${c.hasApiKey ? '' : ' (no API Key)'}</option>`).join('')}
       `;
       if (previousValue && customerKeyChoices.some((c) => String(c.clientId) === previousValue)) clientSelect.value = previousValue;
       clientStatusEl.hidden = true;
@@ -630,6 +639,10 @@ export function mount(container) {
     clientKeyDisplayEl.textContent = 'Loading API Key...';
     try {
       const res = await fetch(`/api/vicyber-reports/customer-keys/${clientId}`);
+      if (res.status === 404) {
+        clientKeyDisplayEl.textContent = 'No ViCyber API Key recorded for this client yet.';
+        return;
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       clientKeyDisplayEl.textContent = `ViCyber API Key: ${data.customerKey.apiKey}`;
@@ -654,9 +667,11 @@ export function mount(container) {
     clientAreaEl.innerHTML = `
       <div class="resource-group">
         <div class="resource-group-header"><span>Upload New Scan -- ${escapeHtml(resolvedClient.companyName)}</span></div>
-        <div class="date-form">
-          <input type="file" id="file-input" accept=".xlsx" />
-          <button type="button" id="upload-button" disabled>Upload</button>
+        <div class="vcr-add-key-body">
+          <div class="vcr-form-row">
+            <input type="file" id="file-input" accept=".xlsx" />
+            <button type="button" id="upload-button" class="button-link button-link--small" disabled>Upload</button>
+          </div>
         </div>
         <p id="upload-status" class="status" hidden></p>
       </div>
@@ -665,8 +680,10 @@ export function mount(container) {
         <div id="reports-list"></div>
         <button type="button" id="selection-action-button" class="button-link button-link--small" hidden></button>
       </div>
-      <div id="viewer"></div>
-      <div id="vcr-client-report-wrap"></div>
+      <div id="vcr-main-tabs" class="rmmf-tabs" hidden></div>
+      <div id="vcr-tab-findings"></div>
+      <div id="vcr-tab-technical" hidden></div>
+      <div id="vcr-tab-client" hidden></div>
     `;
 
     const fileInput = clientAreaEl.querySelector('#file-input');
@@ -816,15 +833,15 @@ export function mount(container) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       selectedForCompare.delete(reportId);
-      const viewerEl = clientAreaEl.querySelector('#viewer');
+      const viewerEl = clientAreaEl.querySelector('#vcr-tab-findings');
       if (viewMode === 'report' && lastReportData?.report.id === reportId) {
         lastReportData = null;
         viewerEl.innerHTML = '';
-        clientAreaEl.querySelector('#vcr-client-report-wrap').innerHTML = '';
+        clearMainTabPanels();
       } else if (viewMode === 'compare' && (lastCompareData?.earlierReport.id === reportId || lastCompareData?.laterReport.id === reportId)) {
         lastCompareData = null;
         viewerEl.innerHTML = '';
-        clientAreaEl.querySelector('#vcr-client-report-wrap').innerHTML = '';
+        clearMainTabPanels();
       }
       await loadReportsList();
     } catch (err) {
@@ -833,7 +850,7 @@ export function mount(container) {
   }
 
   async function loadReport(reportId) {
-    const viewerEl = clientAreaEl.querySelector('#viewer');
+    const viewerEl = clientAreaEl.querySelector('#vcr-tab-findings');
     viewerEl.innerHTML = '<p class="status">Loading report...</p>';
     try {
       const res = await fetch(`/api/vicyber-reports/reports/${reportId}`);
@@ -841,15 +858,14 @@ export function mount(container) {
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       viewMode = 'report';
       lastReportData = data;
-      renderViewer();
-      renderClientReportToggle();
+      resetMainTabsForNewData();
     } catch (err) {
       viewerEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
     }
   }
 
   async function loadCompare(fromId, toId) {
-    const viewerEl = clientAreaEl.querySelector('#viewer');
+    const viewerEl = clientAreaEl.querySelector('#vcr-tab-findings');
     viewerEl.innerHTML = '<p class="status">Comparing...</p>';
     try {
       const params = new URLSearchParams({ from: fromId, to: toId });
@@ -858,8 +874,7 @@ export function mount(container) {
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       viewMode = 'compare';
       lastCompareData = data;
-      renderViewer();
-      renderClientReportToggle();
+      resetMainTabsForNewData();
     } catch (err) {
       viewerEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
     }
@@ -870,14 +885,71 @@ export function mount(container) {
     else renderReportViewer();
   }
 
-  // The "Client Report" editor (shared renderNarrativeEditor() above) --
-  // a separate sibling of #viewer, never touched by renderReportViewer()/
-  // renderCompareViewer() themselves, since THOSE fully rebuild on every
-  // category/groupby tab click; putting the editor inside that same
-  // markup would wipe out an in-progress unsaved edit on the very next
-  // tab click.
-  function renderClientReportToggle() {
-    const wrapEl = clientAreaEl.querySelector('#vcr-client-report-wrap');
+  // Top-level tabs -- Findings (the raw grouped tables, unchanged), a
+  // Technical Report (the detailed, device/CVE-level AI draft -- the
+  // original "Client Report" work, relabeled and moved into its own tab
+  // rather than a collapsible section below the findings), and a separate,
+  // simplified Client Report (brief, non-technical, reasons/pros-cons
+  // framing, cross-referenced against live Datto RMM status -- see
+  // datto-match.js). By request, Dec 2026.
+  const MAIN_TABS = [
+    { key: 'findings', label: 'Findings' },
+    { key: 'technical', label: 'Technical Report' },
+    { key: 'client', label: 'Client Report' },
+  ];
+
+  // Called once per NEW report/compare load (loadReport()/loadCompare()) --
+  // resets to the Findings tab and clears the other two panels' lazy-built
+  // state, so switching to a different past report never shows a stale
+  // Technical/Client Report left over from whatever was loaded before it.
+  function resetMainTabsForNewData() {
+    activeMainTab = 'findings';
+    clearMainTabPanels();
+    renderMainTabs();
+    showActiveMainTabPanel();
+  }
+
+  function clearMainTabPanels() {
+    for (const key of ['technical', 'client']) {
+      const panel = clientAreaEl.querySelector(`#vcr-tab-${key}`);
+      panel.innerHTML = '';
+      delete panel.dataset.rendered;
+    }
+  }
+
+  function renderMainTabs() {
+    const tabsEl = clientAreaEl.querySelector('#vcr-main-tabs');
+    const hasData = (viewMode === 'report' && lastReportData) || (viewMode === 'compare' && lastCompareData);
+    tabsEl.hidden = !hasData;
+    if (!hasData) return;
+    tabsEl.innerHTML = MAIN_TABS.map((t) => `<button type="button" class="rmmf-tab${t.key === activeMainTab ? ' rmmf-tab--active' : ''}" data-main-tab="${t.key}">${t.label}</button>`).join('');
+    tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeMainTab = btn.dataset.mainTab;
+        renderMainTabs();
+        showActiveMainTabPanel();
+      });
+    });
+  }
+
+  function showActiveMainTabPanel() {
+    clientAreaEl.querySelector('#vcr-tab-findings').hidden = activeMainTab !== 'findings';
+    clientAreaEl.querySelector('#vcr-tab-technical').hidden = activeMainTab !== 'technical';
+    clientAreaEl.querySelector('#vcr-tab-client').hidden = activeMainTab !== 'client';
+    if (activeMainTab === 'findings') renderViewer();
+    else if (activeMainTab === 'technical') ensureTechnicalReportPanel();
+    else if (activeMainTab === 'client') ensureClientReportPanel();
+  }
+
+  // Both panels below build ONCE per report/compare load (tracked via
+  // panel.dataset.rendered, cleared by clearMainTabPanels() above) -- never
+  // rebuilt on every tab switch, since renderNarrativeEditor() keeps its own
+  // in-progress-edit state in the DOM it was given; rebuilding it on a
+  // tab-away-and-back would silently discard an unsaved edit.
+  function ensureTechnicalReportPanel() {
+    const panel = clientAreaEl.querySelector('#vcr-tab-technical');
+    if (panel.dataset.rendered) return;
+    panel.dataset.rendered = 'true';
     let narrativeOpts = null;
     if (viewMode === 'report' && lastReportData) {
       const report = lastReportData.report;
@@ -901,34 +973,50 @@ export function mount(container) {
         labels: { keyFindings: 'Progress & Findings', recommendations: 'Remaining Risks / Next Steps' },
       };
     }
-    if (!narrativeOpts) {
-      wrapEl.innerHTML = '';
-      return;
+    if (narrativeOpts) renderNarrativeEditor(panel, narrativeOpts);
+  }
+
+  // Simplified Client Report -- own routes/own draft+edit cycle entirely
+  // separate from the Technical Report above (see server.js's
+  // /client-summary routes and narrative/prompts.js's
+  // buildClientSummaryPrompt -- brief, non-technical, reasons/pros-cons,
+  // Datto RMM-aware). Same shared renderNarrativeEditor(), just pointed at
+  // different URLs/labels -- the editor mechanics are identical either way.
+  function ensureClientReportPanel() {
+    const panel = clientAreaEl.querySelector('#vcr-tab-client');
+    if (panel.dataset.rendered) return;
+    panel.dataset.rendered = 'true';
+    let narrativeOpts = null;
+    const labels = { keyFindings: "What We're Addressing", recommendations: 'Next Steps' };
+    if (viewMode === 'report' && lastReportData) {
+      const report = lastReportData.report;
+      narrativeOpts = {
+        fetchUrl: `/api/vicyber-reports/reports/${report.id}/client-summary`,
+        generateUrl: `/api/vicyber-reports/reports/${report.id}/client-summary/generate`,
+        saveUrl: `/api/vicyber-reports/reports/${report.id}/client-summary`,
+        title: 'ViCyber Scan -- Client Report',
+        subtitleLines: [`Client: ${resolvedClient.companyName}`, `Scan: ${report.filename} (${formatDateTime(report.uploadedAt)})`],
+        labels,
+      };
+    } else if (viewMode === 'compare' && lastCompareData) {
+      const { earlierReport, laterReport } = lastCompareData;
+      narrativeOpts = {
+        fetchUrl: `/api/vicyber-reports/compare/client-summary?from=${earlierReport.id}&to=${laterReport.id}`,
+        generateUrl: '/api/vicyber-reports/compare/client-summary/generate',
+        saveUrl: '/api/vicyber-reports/compare/client-summary',
+        generateBody: { from: earlierReport.id, to: laterReport.id },
+        title: 'ViCyber Scan -- Client Report',
+        subtitleLines: [`Client: ${resolvedClient.companyName}`, `Comparing ${earlierReport.filename} (${formatDateTime(earlierReport.uploadedAt)}) → ${laterReport.filename} (${formatDateTime(laterReport.uploadedAt)})`],
+        labels,
+      };
     }
-    wrapEl.innerHTML = `
-      <div class="resource-group">
-        <div class="resource-group-header resource-group-header--toggle"><span><span class="toggle-arrow">&#9656;</span>Client Report</span></div>
-        <div class="vcr-client-report-body" hidden></div>
-      </div>
-    `;
-    const header = wrapEl.querySelector('.resource-group-header');
-    const body = wrapEl.querySelector('.vcr-client-report-body');
-    const arrow = header.querySelector('.toggle-arrow');
-    header.addEventListener('click', () => {
-      const nowOpen = body.hidden;
-      body.hidden = !nowOpen;
-      arrow.innerHTML = nowOpen ? '&#9662;' : '&#9656;';
-      if (nowOpen && !body.dataset.rendered) {
-        body.dataset.rendered = 'true';
-        renderNarrativeEditor(body, narrativeOpts);
-      }
-    });
+    if (narrativeOpts) renderNarrativeEditor(panel, narrativeOpts);
   }
 
   // ---- Single-report view -- tabs per non-empty category, then a Device/
   // Finding Type grouping toggle within whichever category is active. ----
   function renderReportViewer() {
-    const viewerEl = clientAreaEl.querySelector('#viewer');
+    const viewerEl = clientAreaEl.querySelector('#vcr-tab-findings');
     const data = lastReportData;
     const available = CATEGORIES.filter((c) => (data.categories[c.key] || []).length > 0);
     if (!available.some((c) => c.key === activeCategory)) activeCategory = available[0]?.key || 'endpoint';
@@ -1062,7 +1150,7 @@ export function mount(container) {
   // ---- Compare view -- one category tab row, then Fixed/New/Still Open
   // as 3 stacked sections for whichever category is active. ----
   function renderCompareViewer() {
-    const viewerEl = clientAreaEl.querySelector('#viewer');
+    const viewerEl = clientAreaEl.querySelector('#vcr-tab-findings');
     const data = lastCompareData;
     const available = CATEGORIES.filter((c) => {
       const d = data.categories[c.key];

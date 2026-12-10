@@ -8,6 +8,7 @@ const {
   getReport,
   listFindingsForReport,
   deleteReport,
+  listReportClientsDistinct,
   listCustomerKeys,
   getCustomerKeyByClientId,
   addCustomerKey,
@@ -17,10 +18,19 @@ const {
   getCompareNarrative,
   upsertCompareNarrativeDraft,
   saveCompareNarrativeEdit,
+  getClientSummaryNarrative,
+  upsertClientSummaryNarrativeDraft,
+  saveClientSummaryNarrativeEdit,
+  getClientSummaryCompareNarrative,
+  upsertClientSummaryCompareNarrativeDraft,
+  saveClientSummaryCompareNarrativeEdit,
 } = require('./db');
 const { diffFindings } = require('./compare');
 const { generateReportNarrative } = require('./narrative/generate-report-narrative');
 const { generateCompareNarrative } = require('./narrative/generate-compare-narrative');
+const { generateClientSummary } = require('./narrative/generate-client-summary');
+const { generateClientSummaryCompare } = require('./narrative/generate-client-summary-compare');
+const { buildRmmStatusByHostname, rmmStatusForFinding } = require('./datto-match');
 
 // In-memory only -- a scan spreadsheet is parsed once, right here, never
 // written to disk itself (only the rows it produces are, into data.db).
@@ -114,6 +124,26 @@ router.post('/customer-keys', (req, res) => {
       return res.status(409).json({ error: 'This customer already has an API Key recorded.' });
     }
     console.error('ViCyber Reports: add customer key failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Client Choice's own source (by request, Dec 2026) -- the UNION of every
+// client with a key recorded AND every client with at least one uploaded
+// report, so a client who already has report history never gets stranded
+// just because nobody's entered their key yet. A client in both lists
+// gets hasApiKey: true (the keyed copy wins the merge below).
+router.get('/selectable-clients', (req, res) => {
+  try {
+    const withReports = listReportClientsDistinct().map((r) => ({ clientId: r.client_id, clientName: r.client_name, hasApiKey: false }));
+    const keyed = listCustomerKeys().map((r) => ({ clientId: r.client_id, clientName: r.client_name, hasApiKey: true }));
+    const byId = new Map();
+    for (const c of withReports) byId.set(c.clientId, c);
+    for (const c of keyed) byId.set(c.clientId, c);
+    const clients = [...byId.values()].sort((a, b) => a.clientName.localeCompare(b.clientName));
+    res.json({ clients });
+  } catch (err) {
+    console.error('ViCyber Reports: list selectable clients failed:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -359,6 +389,116 @@ router.put('/compare/narrative', (req, res) => {
     res.json({ ok: true });
   } catch (err) {
     console.error('ViCyber Reports: save compare narrative failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Simplified, client-facing "Client Report" (by request, Dec 2026) -- a
+// SEPARATE draft/edit cycle from the detailed narrative above (its own
+// client_summary_narratives table), generated with its own prompt (brief,
+// non-technical, reasons/pros-cons framing) and cross-referenced against
+// live Datto RMM patch/reboot status for endpoint findings -- see
+// datto-match.js.
+router.get('/reports/:id/client-summary', (req, res) => {
+  const reportId = Number(req.params.id);
+  const report = getReport(reportId);
+  if (!report) return res.status(404).json({ error: 'Report not found.' });
+  try {
+    res.json({ narrative: narrativeJson(getClientSummaryNarrative(reportId)) });
+  } catch (err) {
+    console.error('ViCyber Reports: get client summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/reports/:id/client-summary/generate', async (req, res) => {
+  const reportId = Number(req.params.id);
+  const report = getReport(reportId);
+  if (!report) return res.status(404).json({ error: 'Report not found.' });
+  try {
+    const findings = listFindingsForReport(reportId);
+    if (findings.length === 0) return res.status(400).json({ error: 'This report has no findings to report on.' });
+    const rmmResult = await buildRmmStatusByHostname(report.client_id);
+    const rmmByFinding = new Map(findings.map((f) => [f, rmmStatusForFinding(f, rmmResult)]));
+    const result = await generateClientSummary(report, findings, rmmByFinding);
+    if (!result.ok) return res.status(502).json({ error: result.error });
+    upsertClientSummaryNarrativeDraft(reportId, result.json, req.session.user.email, req.session.user.name);
+    res.json({ draft: result.json });
+  } catch (err) {
+    console.error('ViCyber Reports: generate client summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/reports/:id/client-summary', (req, res) => {
+  const reportId = Number(req.params.id);
+  const report = getReport(reportId);
+  if (!report) return res.status(404).json({ error: 'Report not found.' });
+  const { content } = req.body || {};
+  if (!content || typeof content !== 'object') return res.status(400).json({ error: 'Body "content" (object) is required.' });
+  try {
+    saveClientSummaryNarrativeEdit(reportId, content, req.session.user.email, req.session.user.name);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('ViCyber Reports: save client summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/compare/client-summary', (req, res) => {
+  const fromId = Number(req.query.from);
+  const toId = Number(req.query.to);
+  if (!fromId || !toId) return res.status(400).json({ error: 'Query params "from" and "to" (report ids) are required.' });
+  const pair = resolveComparePair(fromId, toId);
+  if (!pair) return res.status(404).json({ error: 'One or both reports were not found.' });
+  try {
+    res.json({ narrative: narrativeJson(getClientSummaryCompareNarrative(pair.earlierReport.id, pair.laterReport.id)) });
+  } catch (err) {
+    console.error('ViCyber Reports: get compare client summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/compare/client-summary/generate', async (req, res) => {
+  const fromId = Number((req.body || {}).from);
+  const toId = Number((req.body || {}).to);
+  if (!fromId || !toId) return res.status(400).json({ error: 'Body "from" and "to" (report ids) are required.' });
+  const pair = resolveComparePair(fromId, toId);
+  if (!pair) return res.status(404).json({ error: 'One or both reports were not found.' });
+  try {
+    const compareData = buildCompareData(pair.earlierReport, pair.laterReport);
+    const hasAnyFindings = Object.values(compareData.categories).some((c) => c.fixed.length + c.added.length + c.stillOpen.length > 0);
+    if (!hasAnyFindings) return res.status(400).json({ error: 'There is nothing to report -- these two scans have no overlapping or differing findings.' });
+    // Both reports in a compare pair are always the same client (one
+    // Client's own report history) -- client_id is read off either report.
+    const rmmResult = await buildRmmStatusByHostname(pair.earlierReport.client_id);
+    const rmmByFinding = new Map();
+    for (const c of Object.values(compareData.categories)) {
+      for (const f of [...c.fixed, ...c.added, ...c.stillOpen]) rmmByFinding.set(f, rmmStatusForFinding(f, rmmResult));
+    }
+    const result = await generateClientSummaryCompare(compareData, rmmByFinding);
+    if (!result.ok) return res.status(502).json({ error: result.error });
+    upsertClientSummaryCompareNarrativeDraft(pair.earlierReport.id, pair.laterReport.id, result.json, req.session.user.email, req.session.user.name);
+    res.json({ draft: result.json });
+  } catch (err) {
+    console.error('ViCyber Reports: generate compare client summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/compare/client-summary', (req, res) => {
+  const fromId = Number((req.body || {}).from);
+  const toId = Number((req.body || {}).to);
+  const { content } = req.body || {};
+  if (!fromId || !toId) return res.status(400).json({ error: 'Body "from" and "to" (report ids) are required.' });
+  if (!content || typeof content !== 'object') return res.status(400).json({ error: 'Body "content" (object) is required.' });
+  const pair = resolveComparePair(fromId, toId);
+  if (!pair) return res.status(404).json({ error: 'One or both reports were not found.' });
+  try {
+    saveClientSummaryCompareNarrativeEdit(pair.earlierReport.id, pair.laterReport.id, content, req.session.user.email, req.session.user.name);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('ViCyber Reports: save compare client summary failed:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
