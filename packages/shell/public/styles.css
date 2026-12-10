@@ -13717,6 +13717,43 @@ tr.accrued-time-yellow-row th {
   font-size: 0.8rem;
   padding: 0.4rem 0.6rem;
 }
+/* Select column -- right-hand side of the list, by request. Narrow and
+   centred so it reads as its own checkbox column, not a stray cell. */
+.a4s-conv-select-col {
+  width: 2rem;
+  text-align: center;
+}
+/* Select All + Delete bar, by request -- sits above the table, same
+   shape as every other small toolbar on this dashboard (flex row,
+   small gap). Only really "active" (count + enabled Delete) once
+   something's ticked; otherwise it's just a quiet 0-selected row. */
+.a4s-conv-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-bottom: 0.4rem;
+}
+.a4s-conv-bulk-bar--active {
+  color: var(--text);
+  font-weight: 600;
+}
+/* Delete -- red, by request. Same #dc2626 reused everywhere else on this
+   dashboard for a destructive action (.rt-delete-button,
+   .cc-mark-renewals-btn, .text-highlight-red, etc), not a new one-off. */
+.a4s-delete-selected-btn {
+  background: color-mix(in srgb, #dc2626 15%, transparent);
+  color: #dc2626;
+}
+.a4s-delete-selected-btn:hover:not(:disabled) {
+  background: #dc2626;
+  color: white;
+}
+.a4s-delete-selected-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .a4s-conv-row {
   cursor: pointer;
 }

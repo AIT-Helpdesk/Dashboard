@@ -7,6 +7,13 @@ export const label = 'SMS';
 // these.
 let lastMessageLog = null;
 let activeConversationId = null;
+// Checkboxes + Delete on the list (by request, Dec 2026) -- keyed on
+// "logType:itemId" since a note and a message share no id space (a
+// message id 7 and a note id 7 are two different rows). Cleared on
+// every fresh load/search/delete, not on a plain re-render (checking a
+// box or toggling Select All re-renders the same list in place and
+// should keep what's ticked).
+let checkedItems = new Set();
 
 const DEFAULT_DAYS = 90;
 
@@ -108,7 +115,6 @@ export function mount(container) {
     <header class="page-header">
       <h1>SMS</h1>
       <div class="date-form">
-        <button type="button" id="sms-new-button" class="button-link button-link--small">New Message</button>
         <button type="button" id="sms-templates-button" class="button-link button-link--small">Manage Templates</button>
         <button type="button" id="sms-refresh-button" class="button-link button-link--small refresh-button--emphasis">Refresh</button>
       </div>
@@ -126,7 +132,6 @@ export function mount(container) {
   const detailWrapEl = container.querySelector('#sms-detail-wrap');
   const searchInput = container.querySelector('#sms-search-input');
   const refreshButton = container.querySelector('#sms-refresh-button');
-  const newButton = container.querySelector('#sms-new-button');
   const templatesButton = container.querySelector('#sms-templates-button');
 
   // A genuine LOG, by direct request ("It's a log of messages... Just a
@@ -142,6 +147,7 @@ export function mount(container) {
       if (searchInput.value.trim()) params.set('q', searchInput.value.trim());
       const data = await fetchJson(`/api/access4-sms/message-log?${params.toString()}`, 'GET');
       lastMessageLog = data.messages;
+      checkedItems.clear();
       renderList(lastMessageLog);
     } catch (err) {
       listWrapEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
@@ -176,12 +182,30 @@ export function mount(container) {
   // opening that whole conversation's history) -- the status <select>
   // nested inside carries its own, separate `data-id` (the MESSAGE id),
   // since status is per-message, not per-conversation.
+  // "logType:itemId" -- a message and a note share no id space, so both
+  // are needed to tell two rows with the same itemId apart.
+  function rowKey(m) {
+    return `${m.logType}:${m.itemId}`;
+  }
+
   function renderList(messages) {
     if (!messages || messages.length === 0) {
       listWrapEl.innerHTML = '<p class="status">No messages in this period.</p>';
       return;
     }
+    // Keep only still-visible rows ticked -- a stale key for a row that
+    // scrolled out of the current search/filter would otherwise count
+    // toward "selected" with nothing on screen to untick it.
+    const visibleKeys = new Set(messages.map(rowKey));
+    Array.from(checkedItems).forEach((key) => {
+      if (!visibleKeys.has(key)) checkedItems.delete(key);
+    });
+    const allChecked = messages.length > 0 && messages.every((m) => checkedItems.has(rowKey(m)));
     listWrapEl.innerHTML = `
+      <div class="a4s-conv-bulk-bar${checkedItems.size > 0 ? ' a4s-conv-bulk-bar--active' : ''}">
+        <span>${checkedItems.size} selected</span>
+        <button type="button" id="sms-delete-selected-button" class="button-link button-link--small a4s-delete-selected-btn" ${checkedItems.size === 0 ? 'disabled' : ''}>Delete</button>
+      </div>
       <div class="resource-group a4s-conv-table-wrap">
         <table class="a4s-conv-table">
           <thead>
@@ -193,6 +217,7 @@ export function mount(container) {
               <th>Ticket #</th>
               <th>Status</th>
               <th>Time</th>
+              <th class="a4s-conv-select-col"><input type="checkbox" id="sms-select-all-checkbox" title="Select all"${allChecked ? ' checked' : ''} /></th>
             </tr>
           </thead>
           <tbody>
@@ -244,6 +269,9 @@ export function mount(container) {
                   <td class="a4s-conv-ticket">${escapeHtml(m.ticketNumber || '')}</td>
                   <td>${statusCellHtml}</td>
                   <td class="a4s-conv-time">${formatDateTime(m.createdAt)}</td>
+                  <td class="a4s-conv-select-col">
+                    <input type="checkbox" class="a4s-conv-row-checkbox" data-log-type="${escapeHtml(m.logType)}" data-item-id="${m.itemId}"${checkedItems.has(rowKey(m)) ? ' checked' : ''} />
+                  </td>
                 </tr>`;
               })
               .join('')}
@@ -253,15 +281,54 @@ export function mount(container) {
     `;
     listWrapEl.querySelectorAll('.a4s-conv-row').forEach((row) => {
       row.addEventListener('click', (e) => {
-        if (e.target.closest('select')) return;
+        if (e.target.closest('select') || e.target.closest('input[type="checkbox"]')) return;
         loadDetail(Number(row.dataset.id));
       });
       row.addEventListener('keydown', (e) => {
-        if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('select')) {
+        if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('select') && !e.target.closest('input[type="checkbox"]')) {
           e.preventDefault();
           loadDetail(Number(row.dataset.id));
         }
       });
+    });
+    // Checkboxes + Select All + Delete (by request, Dec 2026) -- ticking
+    // a row or Select All just re-renders this same list in place
+    // (checkedItems already holds the new state by then), same pattern
+    // the status <select> above uses for its own re-render-after-change.
+    listWrapEl.querySelectorAll('.a4s-conv-row-checkbox').forEach((cb) => {
+      cb.addEventListener('click', (e) => e.stopPropagation());
+      cb.addEventListener('change', () => {
+        const key = `${cb.dataset.logType}:${cb.dataset.itemId}`;
+        if (cb.checked) checkedItems.add(key);
+        else checkedItems.delete(key);
+        renderList(lastMessageLog);
+      });
+    });
+    const selectAllCheckbox = listWrapEl.querySelector('#sms-select-all-checkbox');
+    selectAllCheckbox.addEventListener('click', (e) => e.stopPropagation());
+    selectAllCheckbox.addEventListener('change', () => {
+      if (selectAllCheckbox.checked) messages.forEach((m) => checkedItems.add(rowKey(m)));
+      else messages.forEach((m) => checkedItems.delete(rowKey(m)));
+      renderList(lastMessageLog);
+    });
+    const deleteSelectedButton = listWrapEl.querySelector('#sms-delete-selected-button');
+    deleteSelectedButton.addEventListener('click', async () => {
+      if (checkedItems.size === 0) return;
+      const count = checkedItems.size;
+      if (!confirm(`Delete ${count} selected message${count === 1 ? '' : 's'}? This can't be undone.`)) return;
+      deleteSelectedButton.disabled = true;
+      try {
+        const items = Array.from(checkedItems).map((key) => {
+          const [logType, itemId] = key.split(':');
+          return { logType, itemId: Number(itemId) };
+        });
+        await fetchJson('/api/access4-sms/message-log/delete', 'POST', { items });
+        checkedItems.clear();
+        await loadMessageLog();
+      } catch (err) {
+        alert(`Error deleting: ${err.message}`);
+        deleteSelectedButton.disabled = false;
+      }
     });
     listWrapEl.querySelectorAll('.a4s-conv-status-select').forEach((select) => {
       sizeStatusSelectToText(select);
@@ -291,11 +358,6 @@ export function mount(container) {
     searchDebounce = setTimeout(loadMessageLog, 250);
   });
   refreshButton.addEventListener('click', loadMessageLog);
-  newButton.addEventListener('click', () => {
-    activeConversationId = null;
-    if (lastMessageLog) renderList(lastMessageLog);
-    showNewMessagePanel();
-  });
   templatesButton.addEventListener('click', () => openTemplatesModal());
 
   // --- Detail pane ---------------------------------------------------
@@ -363,13 +425,14 @@ export function mount(container) {
       <div class="a4s-app">
         <div class="a4s-app-header">
           <span class="a4s-app-title">${isNew ? 'New Message' : 'Conversation'}</span>
-          ${
-            isNew
-              ? ''
-              : `<div class="a4s-app-header-actions">
-                   <label class="inline-checkbox-label a4s-dnc-label"><input type="checkbox" id="sms-dnc-checkbox" ${c.doNotContact ? 'checked' : ''} /> DNC</label>
-                 </div>`
-          }
+          <div class="a4s-app-header-actions">
+            ${
+              isNew
+                ? ''
+                : `<label class="inline-checkbox-label a4s-dnc-label"><input type="checkbox" id="sms-dnc-checkbox" ${c.doNotContact ? 'checked' : ''} /> DNC</label>`
+            }
+            <button type="button" id="sms-new-message-btn" class="button-link button-link--small">New Message</button>
+          </div>
         </div>
 
         <div class="a4s-app-identity">
@@ -454,6 +517,17 @@ export function mount(container) {
 
     const threadEl = detailWrapEl.querySelector('#sms-thread');
     if (threadEl) threadEl.scrollTop = threadEl.scrollHeight;
+
+    // New Message (by request, Dec 2026 -- moved here from the page's
+    // own header toolbar, into this panel's own header instead) --
+    // always present, in both states (starting a second fresh draft
+    // while one's already open just blanks the form again, same as
+    // clicking it ever did from the old top button).
+    detailWrapEl.querySelector('#sms-new-message-btn').addEventListener('click', () => {
+      activeConversationId = null;
+      if (lastMessageLog) renderList(lastMessageLog);
+      showNewMessagePanel();
+    });
 
     if (!isNew) {
       detailWrapEl.querySelector('#sms-dnc-checkbox').addEventListener('change', async (e) => {

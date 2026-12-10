@@ -490,6 +490,54 @@ function deleteTemplate(id) {
   db.prepare('DELETE FROM templates WHERE id = ?').run(id);
 }
 
+// Delete ticked rows from the message log (by request, Dec 2026 --
+// checkboxes + Delete on the SMS list). `items` is an array of
+// {logType, itemId} exactly as the log itself reports them -- a note
+// and a message share no id space, so both are needed to know which
+// table a given row actually lives in. Deleting a message can leave a
+// conversation's own cached last_message_* columns (touchConversation's
+// job normally) pointing at a row that's now gone, so each affected
+// conversation is recomputed here from whatever real messages remain --
+// never from notes, which were never part of that cache to begin with
+// (see recordOutboundMessage/recordInboundMessage, the only two
+// touchConversation callers).
+function deleteLogItems(items) {
+  const affectedConversationIds = new Set();
+  for (const { logType, itemId } of items || []) {
+    const id = Number(itemId);
+    if (!id) continue;
+    if (logType === 'note') {
+      db.prepare('DELETE FROM notes WHERE id = ?').run(id);
+    } else {
+      const row = db.prepare('SELECT conversation_id FROM messages WHERE id = ?').get(id);
+      if (!row) continue;
+      db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+      affectedConversationIds.add(row.conversation_id);
+    }
+  }
+  const now = nowIso();
+  for (const conversationId of affectedConversationIds) {
+    const latest = db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 1').get(conversationId);
+    if (latest) {
+      db.prepare(
+        `UPDATE conversations SET last_message_at = $at, last_message_preview = $preview, last_message_failed = $failed, last_message_direction = $direction, last_message_error = $error, updated_at = $now WHERE id = $id`
+      ).run({
+        $id: conversationId,
+        $at: latest.created_at,
+        $preview: previewOf(latest.body),
+        $failed: latest.direction === 'out' && latest.send_status === 'failed' ? 1 : 0,
+        $direction: latest.direction,
+        $error: latest.error || null,
+        $now: now,
+      });
+    } else {
+      db.prepare(
+        `UPDATE conversations SET last_message_at = NULL, last_message_preview = NULL, last_message_failed = 0, last_message_direction = NULL, last_message_error = NULL, updated_at = $now WHERE id = $id`
+      ).run({ $id: conversationId, $now: now });
+    }
+  }
+}
+
 module.exports = {
   getConversation,
   getConversationByPhone,
@@ -512,5 +560,6 @@ module.exports = {
   createTemplate,
   updateTemplate,
   deleteTemplate,
+  deleteLogItems,
   STATUS_VALUES,
 };

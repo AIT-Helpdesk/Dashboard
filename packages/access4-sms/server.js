@@ -22,6 +22,7 @@ const {
   createTemplate,
   updateTemplate,
   deleteTemplate,
+  deleteLogItems,
 } = require('./db.js');
 
 // Access4's SASBOSS SMS Gateway API -- see README.md. IP-whitelisted on
@@ -170,6 +171,21 @@ router.get('/message-log', (req, res) => {
         doNotContact: !!r.do_not_contact,
       })),
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Bulk delete from the message log (by request, Dec 2026 -- checkboxes
+// on the right of each row + a Delete button for whichever are ticked).
+// `items` is exactly what each log row already carries (logType/itemId
+// pair), not a bare id list -- a note and a message share no id space.
+router.post('/message-log/delete', (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (items.length === 0) return res.status(400).json({ error: 'items is required.' });
+    deleteLogItems(items);
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
