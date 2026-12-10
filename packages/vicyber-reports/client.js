@@ -72,84 +72,574 @@ function formatDateTime(iso) {
   return new Date(iso).toLocaleString();
 }
 
+// ---- Client report editor -- shared by both "View Selected" and
+// "Compare Selected" (same content shape: executiveSummary +
+// keyFindings[{heading,body}] + recommendations[{text}]), mirroring
+// @dashboard/purview-audit/client.js's own "Client Report" tab exactly
+// (Generate writes a fresh AI draft; the editor is seeded from the last
+// SAVED edit if one exists, otherwise the draft; editing then Saving is
+// the only thing that ever changes what Copy sends). Written once here
+// since both kinds share one shape, instead of duplicated per-kind the
+// way Purview's own client/internal tabs are.
+
+// Each editable item carries its own frozen snapshot of what it looked
+// like the moment it was created (AI-generated, or blank if added by
+// hand) -- see purview-audit/client.js's own stampOriginal() comment for
+// why this is matched by the item itself, never by array position
+// (Amber caught that bug there: regenerating after an edit can change
+// finding count/order, and position-matching would then pair a row with
+// an unrelated finding's original text).
+function narrativeStampOriginal(item, fields, rawOriginal) {
+  for (const field of fields) {
+    const key = '_original' + field.charAt(0).toUpperCase() + field.slice(1);
+    if (item[key] !== undefined) continue;
+    item[key] = rawOriginal && rawOriginal[field] != null ? rawOriginal[field] : item[field] != null ? item[field] : '';
+  }
+}
+
+// Writes both a plain-text and an inline-styled HTML representation to
+// the clipboard -- same pattern purview-audit/client.js's own
+// copyRichText() already uses (itself copied from
+// @dashboard/saas-protection/client.js; no shared package exports this).
+async function copyRichText(plainText, html) {
+  if (window.ClipboardItem && navigator.clipboard.write) {
+    const item = new ClipboardItem({ 'text/plain': new Blob([plainText], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) });
+    await navigator.clipboard.write([item]);
+  } else {
+    await navigator.clipboard.writeText(plainText);
+  }
+}
+
+function buildNarrativeCopy(title, subtitleLines, content, labels) {
+  const lines = [title, ...subtitleLines, '', 'Executive Summary', content.executiveSummary || '', ''];
+  if (content.keyFindings && content.keyFindings.length > 0) {
+    lines.push(labels.keyFindings);
+    for (const f of content.keyFindings) lines.push(`${f.heading}: ${f.body}`);
+    lines.push('');
+  }
+  if (content.recommendations && content.recommendations.length > 0) {
+    lines.push(labels.recommendations);
+    content.recommendations.forEach((r, i) => lines.push(`${i + 1}. ${r.text}`));
+    lines.push('');
+  }
+  const plainText = lines.join('\n');
+
+  const sectionHeadingStyle = 'color:#1a5fa0; font-size:1.15em; margin:28pt 0 6pt;';
+  const bodyParaStyle = 'margin:0 0 10pt;';
+  const html = [
+    '<table role="presentation" width="650" cellpadding="0" cellspacing="0" border="0" style="width:650px; max-width:650px; font-family:Arial,sans-serif; font-size:10pt; line-height:1.5;"><tr><td style="word-wrap:break-word; overflow-wrap:break-word;">',
+    `<h2 style="margin-bottom:0;">${escapeHtml(title)}</h2>`,
+    subtitleLines.map((l) => `<p style="margin-top:2pt; color:#555;">${escapeHtml(l)}</p>`).join(''),
+    `<h3 style="${sectionHeadingStyle}">Executive Summary</h3><p style="${bodyParaStyle}">${escapeHtml(content.executiveSummary || '')}</p>`,
+    content.keyFindings && content.keyFindings.length > 0
+      ? `<h3 style="${sectionHeadingStyle}">${escapeHtml(labels.keyFindings)}</h3>${content.keyFindings
+          .map((f) => `<p style="font-weight:bold; margin:0 0 3pt;">${escapeHtml(f.heading)}</p><p style="${bodyParaStyle}">${escapeHtml(f.body)}</p>`)
+          .join('')}`
+      : '',
+    content.recommendations && content.recommendations.length > 0
+      ? `<h3 style="${sectionHeadingStyle}">${escapeHtml(labels.recommendations)}</h3><ol>${content.recommendations.map((r) => `<li style="margin-bottom:4pt;">${escapeHtml(r.text)}</li>`).join('')}</ol>`
+      : '',
+    '</td></tr></table>',
+  ].join('');
+  return { plainText, html };
+}
+
+// `opts`: { fetchUrl, generateUrl, saveUrl, title, subtitleLines,
+// labels: {keyFindings, recommendations} }. Renders Generate/Save/Copy
+// buttons, an Executive Summary textarea, add/remove/revert rows for the
+// two list sections, and a Removed section (Restore + "Copy Removed"),
+// into `containerEl`.
+async function renderNarrativeEditor(containerEl, opts) {
+  containerEl.innerHTML = `
+    <div class="date-form">
+      <button type="button" class="button-link button-link--small refresh-button--emphasis vcr-nar-generate">Generate Client Report</button>
+      <button type="button" class="button-link button-link--small vcr-nar-save">Save</button>
+      <button type="button" class="button-link button-link--small vcr-nar-copy">Copy</button>
+    </div>
+    <p class="status vcr-nar-status"></p>
+    <div class="vcr-nar-editor purview-audit-report-editor"></div>
+  `;
+  const statusEl = containerEl.querySelector('.vcr-nar-status');
+  const editorEl = containerEl.querySelector('.vcr-nar-editor');
+
+  let content = { executiveSummary: '', keyFindings: [], recommendations: [] };
+
+  function prepareContent(rawDraft) {
+    const sameLength = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length;
+    content.removedKeyFindings = content.removedKeyFindings || [];
+    content.keyFindings = content.keyFindings || [];
+    const kfOk = rawDraft && sameLength(rawDraft.keyFindings, content.keyFindings);
+    content.keyFindings.forEach((f, i) => narrativeStampOriginal(f, ['heading', 'body'], kfOk ? rawDraft.keyFindings[i] : null));
+    const toRecItem = (item) => (typeof item === 'string' ? { text: item } : item);
+    content.recommendations = (content.recommendations || []).map(toRecItem);
+    content.removedRecommendations = (content.removedRecommendations || []).map(toRecItem);
+    const recOk = rawDraft && sameLength(rawDraft.recommendations, content.recommendations);
+    content.recommendations.forEach((r, i) => {
+      const raw = recOk ? rawDraft.recommendations[i] : null;
+      narrativeStampOriginal(r, ['text'], raw != null ? { text: typeof raw === 'string' ? raw : raw.text } : null);
+    });
+    if (content._originalExecutiveSummary === undefined) {
+      content._originalExecutiveSummary = rawDraft && rawDraft.executiveSummary != null ? rawDraft.executiveSummary : content.executiveSummary || '';
+    }
+  }
+  prepareContent();
+
+  statusEl.textContent = 'Loading...';
+  try {
+    const res = await fetch(opts.fetchUrl);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (data.narrative && (data.narrative.edited || data.narrative.draft)) {
+      content = data.narrative.edited || data.narrative.draft;
+      prepareContent(data.narrative.draft);
+      statusEl.textContent = data.narrative.lastEditedAt
+        ? `Last edited ${formatDateTime(data.narrative.lastEditedAt)} by ${data.narrative.lastEditedByName || 'someone'}.`
+        : `Generated ${formatDateTime(data.narrative.generatedAt)} -- not yet saved.`;
+    } else {
+      statusEl.textContent = 'Not generated yet -- click Generate Client Report.';
+    }
+  } catch (err) {
+    statusEl.className = 'status error';
+    statusEl.textContent = `Could not load: ${err.message}`;
+  }
+
+  function origAttr(row, field) {
+    const key = 'orig' + field.charAt(0).toUpperCase() + field.slice(1);
+    return row.dataset[key];
+  }
+  function origDataAttr(field, value) {
+    return value !== undefined ? ` data-orig-${field.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())}="${escapeHtml(value)}"` : '';
+  }
+
+  function readFromDom() {
+    content.executiveSummary = editorEl.querySelector('.vcr-nar-exec-summary')?.value || '';
+    content.keyFindings = [...editorEl.querySelectorAll('[data-kf-row]')].map((row) => {
+      const item = { heading: row.querySelector('[data-field="heading"]').value, body: row.querySelector('[data-field="body"]').value };
+      if (origAttr(row, 'heading') !== undefined) item._originalHeading = origAttr(row, 'heading');
+      if (origAttr(row, 'body') !== undefined) item._originalBody = origAttr(row, 'body');
+      return item;
+    });
+    content.recommendations = [...editorEl.querySelectorAll('[data-rec-row]')].map((row) => {
+      const item = { text: row.querySelector('input').value };
+      if (origAttr(row, 'text') !== undefined) item._originalText = origAttr(row, 'text');
+      return item;
+    });
+  }
+
+  // Removed rows are a "simulated delete" (same call as purview-audit) --
+  // they move into a parallel removed* array rather than being spliced
+  // away for good, so a technician can still grab the text for a ticket,
+  // or restore one removed by mistake.
+  function renderRemovedSection() {
+    const groups = [
+      { items: content.removedKeyFindings, kind: 'kf', render: (f) => `<strong>${escapeHtml(f.heading)}:</strong> ${escapeHtml(f.body)}` },
+      { items: content.removedRecommendations, kind: 'rec', render: (r) => escapeHtml(r.text) },
+    ];
+    const total = groups.reduce((sum, g) => sum + g.items.length, 0);
+    if (total === 0) return '';
+    return `
+      <div class="purview-audit-removed-section">
+        <h3>Removed <button type="button" class="button-link button-link--small vcr-nar-copy-removed">Copy Removed</button></h3>
+        <p class="status">Not deleted -- kept here so you can still grab it, or restore it.</p>
+        ${groups
+          .map((g) =>
+            g.items
+              .map(
+                (item, i) => `
+          <div class="purview-audit-removed-item">
+            <div class="purview-audit-removed-item-text">${g.render(item)}</div>
+            <button type="button" class="button-link button-link--small" data-restore="${g.kind}" data-restore-index="${i}">Restore</button>
+          </div>`
+              )
+              .join('')
+          )
+          .join('')}
+      </div>`;
+  }
+
+  function removedPlainText() {
+    const lines = [];
+    for (const f of content.removedKeyFindings) lines.push(`${f.heading}: ${f.body}`);
+    for (const r of content.removedRecommendations) lines.push(r.text);
+    return lines.join('\n');
+  }
+
+  function wireRemovedSection() {
+    const copyBtn = editorEl.querySelector('.vcr-nar-copy-removed');
+    if (!copyBtn) return;
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(removedPlainText());
+        const original = copyBtn.textContent;
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          copyBtn.textContent = original;
+        }, 1200);
+      } catch (err) {
+        alert(`Could not copy: ${err.message}`);
+      }
+    });
+    editorEl.querySelectorAll('[data-restore]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        readFromDom();
+        const index = Number(btn.dataset.restoreIndex);
+        const restoreMap = { kf: ['removedKeyFindings', 'keyFindings'], rec: ['removedRecommendations', 'recommendations'] };
+        const [fromKey, toKey] = restoreMap[btn.dataset.restore];
+        const [item] = content[fromKey].splice(index, 1);
+        content[toKey].push(item);
+        renderEditor();
+      })
+    );
+  }
+
+  function renderEditor() {
+    const execChanged = content._originalExecutiveSummary !== undefined && content._originalExecutiveSummary !== (content.executiveSummary || '');
+    editorEl.innerHTML = `
+      <h3>Executive Summary</h3>
+      <textarea class="vcr-nar-exec-summary purview-audit-exec-summary" rows="8">${escapeHtml(content.executiveSummary || '')}</textarea>
+      ${execChanged ? `<div class="purview-audit-original-hint">Originally: ${escapeHtml(content._originalExecutiveSummary)} <button type="button" class="button-link button-link--small vcr-nar-revert-exec">Revert</button></div>` : ''}
+      <h3>${escapeHtml(opts.labels.keyFindings)}</h3>
+      ${(content.keyFindings || [])
+        .map((f, i) => {
+          const changed = f._originalHeading !== undefined && (f._originalHeading !== f.heading || (f._originalBody || '') !== (f.body || ''));
+          const hint = changed
+            ? `<div class="purview-audit-original-hint">Originally: <strong>${escapeHtml(f._originalHeading)}:</strong> ${escapeHtml(f._originalBody)} <button type="button" class="button-link button-link--small" data-revert-kf="${i}">Revert</button></div>`
+            : '';
+          return `
+        <div data-kf-row data-index="${i}"${origDataAttr('heading', f._originalHeading)}${origDataAttr('body', f._originalBody)} class="purview-audit-row-editor">
+          <button type="button" class="purview-audit-row-remove" data-remove-kf="${i}" title="Remove this finding" aria-label="Remove this finding">&times;</button>
+          <div class="purview-audit-row-fields">
+            <input type="text" data-field="heading" value="${escapeHtml(f.heading)}" placeholder="Heading" />
+            <textarea data-field="body" rows="2">${escapeHtml(f.body || '')}</textarea>
+            ${hint}
+          </div>
+        </div>`;
+        })
+        .join('')}
+      <button type="button" class="button-link button-link--small vcr-nar-add-kf">Add Finding</button>
+      <h3>${escapeHtml(opts.labels.recommendations)}</h3>
+      ${(content.recommendations || [])
+        .map((r, i) => {
+          const changed = r._originalText !== undefined && r._originalText !== r.text;
+          const hint = changed
+            ? `<div class="purview-audit-original-hint">Originally: ${escapeHtml(r._originalText)} <button type="button" class="button-link button-link--small" data-revert-rec="${i}">Revert</button></div>`
+            : '';
+          return `
+        <div data-rec-row data-index="${i}"${origDataAttr('text', r._originalText)} class="purview-audit-row-editor">
+          <button type="button" class="purview-audit-row-remove" data-remove-rec="${i}" title="Remove this item" aria-label="Remove this item">&times;</button>
+          <div class="purview-audit-row-fields">
+            <input type="text" value="${escapeHtml(r.text)}" />
+            ${hint}
+          </div>
+        </div>`;
+        })
+        .join('')}
+      <button type="button" class="button-link button-link--small vcr-nar-add-rec">Add ${escapeHtml(opts.labels.recommendations)}</button>
+      ${renderRemovedSection()}
+    `;
+    const revertExecBtn = editorEl.querySelector('.vcr-nar-revert-exec');
+    if (revertExecBtn) {
+      revertExecBtn.addEventListener('click', () => {
+        readFromDom();
+        content.executiveSummary = content._originalExecutiveSummary;
+        renderEditor();
+      });
+    }
+    editorEl.querySelector('.vcr-nar-add-kf').addEventListener('click', () => {
+      readFromDom();
+      content.keyFindings.push({ heading: '', body: '', _originalHeading: '', _originalBody: '' });
+      renderEditor();
+    });
+    editorEl.querySelectorAll('[data-remove-kf]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        readFromDom();
+        const [removed] = content.keyFindings.splice(Number(btn.dataset.removeKf), 1);
+        content.removedKeyFindings.push(removed);
+        renderEditor();
+      })
+    );
+    editorEl.querySelectorAll('[data-revert-kf]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        readFromDom();
+        const f = content.keyFindings[Number(btn.dataset.revertKf)];
+        if (f._originalHeading !== undefined) {
+          f.heading = f._originalHeading;
+          f.body = f._originalBody;
+        }
+        renderEditor();
+      })
+    );
+    editorEl.querySelector('.vcr-nar-add-rec').addEventListener('click', () => {
+      readFromDom();
+      content.recommendations.push({ text: '', _originalText: '' });
+      renderEditor();
+    });
+    editorEl.querySelectorAll('[data-remove-rec]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        readFromDom();
+        const [removed] = content.recommendations.splice(Number(btn.dataset.removeRec), 1);
+        content.removedRecommendations.push(removed);
+        renderEditor();
+      })
+    );
+    editorEl.querySelectorAll('[data-revert-rec]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        readFromDom();
+        const r = content.recommendations[Number(btn.dataset.revertRec)];
+        if (r._originalText !== undefined) r.text = r._originalText;
+        renderEditor();
+      })
+    );
+    wireRemovedSection();
+  }
+  renderEditor();
+
+  containerEl.querySelector('.vcr-nar-generate').addEventListener('click', async () => {
+    statusEl.className = 'status';
+    statusEl.textContent = 'Generating...';
+    try {
+      const res = await fetch(opts.generateUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts.generateBody || {}) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      content = data.draft;
+      prepareContent();
+      renderEditor();
+      statusEl.textContent = 'Generated -- review and edit below, then Save.';
+    } catch (err) {
+      statusEl.className = 'status error';
+      statusEl.textContent = `Generate failed: ${err.message}`;
+    }
+  });
+
+  containerEl.querySelector('.vcr-nar-save').addEventListener('click', async () => {
+    readFromDom();
+    statusEl.className = 'status';
+    statusEl.textContent = 'Saving...';
+    try {
+      const res = await fetch(opts.saveUrl, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(opts.generateBody || {}), content }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      statusEl.textContent = 'Saved.';
+    } catch (err) {
+      statusEl.className = 'status error';
+      statusEl.textContent = `Save failed: ${err.message}`;
+    }
+  });
+
+  containerEl.querySelector('.vcr-nar-copy').addEventListener('click', async () => {
+    readFromDom();
+    const { plainText, html } = buildNarrativeCopy(opts.title, opts.subtitleLines, content, opts.labels);
+    try {
+      await copyRichText(plainText, html);
+      const btn = containerEl.querySelector('.vcr-nar-copy');
+      const original = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        btn.textContent = original;
+      }, 1200);
+    } catch (err) {
+      alert(`Could not copy: ${err.message}`);
+    }
+  });
+}
+
 export function mount(container) {
   container.classList.add('vicyber-reports-page');
   container.innerHTML = `
     <header class="page-header">
       <h1>ViCyber Reports</h1>
     </header>
+    <div class="resource-group">
+      <div class="resource-group-header"><span>Add Customer &amp; ViCyber API Key</span></div>
+      <div class="date-form">
+        <label for="new-key-client-input">Autotask Client</label>
+        <input type="text" id="new-key-client-input" placeholder="e.g. Acme* (wildcards with *)" />
+        <button type="button" id="new-key-client-search-button">Search</button>
+      </div>
+      <div id="new-key-client-picker"></div>
+      <div class="date-form" id="new-key-form" hidden>
+        <span id="new-key-resolved-client" class="inline-subtext"></span>
+        <label for="new-key-input">API Key</label>
+        <input type="text" id="new-key-input" placeholder="ViCyber API Key" />
+        <button type="button" id="new-key-save-button">Add</button>
+      </div>
+      <p id="new-key-status" class="status" hidden></p>
+    </div>
     <div class="date-form">
-      <label for="client-input">Autotask Client</label>
-      <input type="text" id="client-input" placeholder="e.g. Acme* (wildcards with *)" />
-      <label class="inline-checkbox-label" title="Force an exact match on the Autotask Client name (instead of the usual wildcard/contains search)">
-        <input type="checkbox" id="exact-client-input" /> Exact Match
-      </label>
-      <button type="button" id="client-search-button">Search</button>
+      <label for="client-select">Client</label>
+      <select id="client-select">
+        <option value="">Pick a client&hellip;</option>
+      </select>
     </div>
     <p id="client-status" class="status" hidden></p>
-    <div id="client-picker"></div>
+    <p id="client-key-display" class="inline-subtext" hidden></p>
     <div id="client-area" hidden></div>
   `;
 
-  const clientInput = container.querySelector('#client-input');
-  const exactClientInput = container.querySelector('#exact-client-input');
-  const clientSearchButton = container.querySelector('#client-search-button');
+  const newKeyClientInput = container.querySelector('#new-key-client-input');
+  const newKeyClientSearchButton = container.querySelector('#new-key-client-search-button');
+  const newKeyClientPickerEl = container.querySelector('#new-key-client-picker');
+  const newKeyFormEl = container.querySelector('#new-key-form');
+  const newKeyResolvedClientEl = container.querySelector('#new-key-resolved-client');
+  const newKeyInput = container.querySelector('#new-key-input');
+  const newKeySaveButton = container.querySelector('#new-key-save-button');
+  const newKeyStatusEl = container.querySelector('#new-key-status');
+
+  const clientSelect = container.querySelector('#client-select');
   const clientStatusEl = container.querySelector('#client-status');
-  const clientPickerEl = container.querySelector('#client-picker');
+  const clientKeyDisplayEl = container.querySelector('#client-key-display');
   const clientAreaEl = container.querySelector('#client-area');
 
-  clientSearchButton.addEventListener('click', () => searchClient());
-  clientInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') searchClient();
+  let newKeyResolvedClient = null;
+  let customerKeyChoices = [];
+
+  newKeyClientSearchButton.addEventListener('click', () => searchNewKeyClient());
+  newKeyClientInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') searchNewKeyClient();
   });
 
-  async function searchClient() {
-    const term = clientInput.value.trim();
+  // Still a live Autotask lookup (unlike the Client Choice select below) --
+  // this is the one place a brand-new customer needs resolving for the
+  // first time, before a key can be recorded for them. No Exact Match
+  // toggle, by request -- picking from the multi-match list below already
+  // disambiguates without it.
+  async function searchNewKeyClient() {
+    const term = newKeyClientInput.value.trim();
     if (!term) return;
-    clientSearchButton.disabled = true;
-    clientStatusEl.hidden = false;
-    clientStatusEl.className = 'status';
-    clientStatusEl.textContent = 'Searching...';
-    clientPickerEl.innerHTML = '';
+    newKeyClientSearchButton.disabled = true;
+    newKeyFormEl.hidden = true;
+    newKeyResolvedClient = null;
+    newKeyStatusEl.hidden = false;
+    newKeyStatusEl.className = 'status';
+    newKeyStatusEl.textContent = 'Searching...';
+    newKeyClientPickerEl.innerHTML = '';
     try {
-      const params = new URLSearchParams({ client: term, exactClient: exactClientInput.checked ? 'true' : 'false' });
+      const params = new URLSearchParams({ client: term });
       const res = await fetch(`/api/vicyber-reports/resolve-client?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       const matches = data.matches || [];
       if (matches.length === 0) {
-        clientStatusEl.className = 'status error';
-        clientStatusEl.textContent = `No Autotask company matched "${term}".`;
+        newKeyStatusEl.className = 'status error';
+        newKeyStatusEl.textContent = `No Autotask company matched "${term}".`;
         return;
       }
-      clientStatusEl.hidden = true;
+      newKeyStatusEl.hidden = true;
       if (matches.length === 1) {
-        selectClient(matches[0]);
+        selectNewKeyClient(matches[0]);
         return;
       }
-      clientPickerEl.innerHTML = `
+      newKeyClientPickerEl.innerHTML = `
         <span class="inline-subtext">${matches.length} companies matched -- choose one:</span>
-        <select id="client-picker-select">
+        <select id="new-key-client-picker-select">
           <option value="">Pick a client&hellip;</option>
           ${matches.map((m, i) => `<option value="${i}">${escapeHtml(m.companyName)}</option>`).join('')}
         </select>
       `;
-      clientPickerEl.querySelector('#client-picker-select').addEventListener('change', (e) => {
+      newKeyClientPickerEl.querySelector('#new-key-client-picker-select').addEventListener('change', (e) => {
         if (e.target.value === '') return;
-        selectClient(matches[Number(e.target.value)]);
+        selectNewKeyClient(matches[Number(e.target.value)]);
       });
     } catch (err) {
-      clientStatusEl.className = 'status error';
-      clientStatusEl.textContent = `Error: ${err.message}`;
+      newKeyStatusEl.className = 'status error';
+      newKeyStatusEl.textContent = `Error: ${err.message}`;
     } finally {
-      clientSearchButton.disabled = false;
+      newKeyClientSearchButton.disabled = false;
+    }
+  }
+
+  function selectNewKeyClient(company) {
+    newKeyResolvedClient = company;
+    newKeyClientPickerEl.innerHTML = '';
+    newKeyClientInput.value = company.companyName;
+    newKeyResolvedClientEl.textContent = `Adding a key for: ${company.companyName}`;
+    newKeyFormEl.hidden = false;
+    newKeyInput.value = '';
+    newKeyInput.focus();
+  }
+
+  newKeySaveButton.addEventListener('click', async () => {
+    if (!newKeyResolvedClient) return;
+    const apiKey = newKeyInput.value.trim();
+    if (!apiKey) return;
+    newKeySaveButton.disabled = true;
+    newKeyStatusEl.hidden = false;
+    newKeyStatusEl.className = 'status';
+    newKeyStatusEl.textContent = 'Saving...';
+    try {
+      const res = await fetch('/api/vicyber-reports/customer-keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId: newKeyResolvedClient.id, clientName: newKeyResolvedClient.companyName, apiKey }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      newKeyStatusEl.className = 'status success';
+      newKeyStatusEl.textContent = `API Key recorded for ${newKeyResolvedClient.companyName}.`;
+      newKeyFormEl.hidden = true;
+      newKeyClientInput.value = '';
+      newKeyResolvedClient = null;
+      await loadClientChoices();
+    } catch (err) {
+      newKeyStatusEl.className = 'status error';
+      newKeyStatusEl.textContent = `Error: ${err.message}`;
+    } finally {
+      newKeySaveButton.disabled = false;
+    }
+  });
+
+  // Client Choice is sourced from customer_keys ONLY -- by request, no
+  // live Autotask lookup at this stage, and so no Exact Match toggle
+  // either (there's nothing to disambiguate -- it's a closed list).
+  async function loadClientChoices() {
+    try {
+      const res = await fetch('/api/vicyber-reports/customer-keys');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      customerKeyChoices = data.customerKeys || [];
+      const previousValue = clientSelect.value;
+      clientSelect.innerHTML = `
+        <option value="">Pick a client&hellip;</option>
+        ${customerKeyChoices.map((c) => `<option value="${c.clientId}">${escapeHtml(c.clientName)}</option>`).join('')}
+      `;
+      if (previousValue && customerKeyChoices.some((c) => String(c.clientId) === previousValue)) clientSelect.value = previousValue;
+      clientStatusEl.hidden = true;
+    } catch (err) {
+      clientStatusEl.hidden = false;
+      clientStatusEl.className = 'status error';
+      clientStatusEl.textContent = `Could not load clients: ${err.message}`;
+    }
+  }
+
+  clientSelect.addEventListener('change', () => {
+    const clientId = Number(clientSelect.value);
+    if (!clientId) {
+      clientAreaEl.hidden = true;
+      clientKeyDisplayEl.hidden = true;
+      return;
+    }
+    const choice = customerKeyChoices.find((c) => c.clientId === clientId);
+    if (!choice) return;
+    selectClient({ id: choice.clientId, companyName: choice.clientName });
+  });
+
+  loadClientChoices();
+
+  async function showClientApiKey(clientId) {
+    clientKeyDisplayEl.hidden = false;
+    clientKeyDisplayEl.textContent = 'Loading API Key...';
+    try {
+      const res = await fetch(`/api/vicyber-reports/customer-keys/${clientId}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      clientKeyDisplayEl.textContent = `ViCyber API Key: ${data.customerKey.apiKey}`;
+    } catch (err) {
+      clientKeyDisplayEl.textContent = `Could not load API Key: ${err.message}`;
     }
   }
 
   function selectClient(company) {
     resolvedClient = company;
-    clientPickerEl.innerHTML = '';
-    clientInput.value = company.companyName;
     clientAreaEl.hidden = false;
     selectedForCompare.clear();
     viewMode = 'report';
@@ -157,6 +647,7 @@ export function mount(container) {
     lastCompareData = null;
     renderClientArea();
     loadReportsList();
+    showClientApiKey(company.id);
   }
 
   function renderClientArea() {
@@ -175,6 +666,7 @@ export function mount(container) {
         <button type="button" id="selection-action-button" class="button-link button-link--small" hidden></button>
       </div>
       <div id="viewer"></div>
+      <div id="vcr-client-report-wrap"></div>
     `;
 
     const fileInput = clientAreaEl.querySelector('#file-input');
@@ -328,9 +820,11 @@ export function mount(container) {
       if (viewMode === 'report' && lastReportData?.report.id === reportId) {
         lastReportData = null;
         viewerEl.innerHTML = '';
+        clientAreaEl.querySelector('#vcr-client-report-wrap').innerHTML = '';
       } else if (viewMode === 'compare' && (lastCompareData?.earlierReport.id === reportId || lastCompareData?.laterReport.id === reportId)) {
         lastCompareData = null;
         viewerEl.innerHTML = '';
+        clientAreaEl.querySelector('#vcr-client-report-wrap').innerHTML = '';
       }
       await loadReportsList();
     } catch (err) {
@@ -348,6 +842,7 @@ export function mount(container) {
       viewMode = 'report';
       lastReportData = data;
       renderViewer();
+      renderClientReportToggle();
     } catch (err) {
       viewerEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
     }
@@ -364,6 +859,7 @@ export function mount(container) {
       viewMode = 'compare';
       lastCompareData = data;
       renderViewer();
+      renderClientReportToggle();
     } catch (err) {
       viewerEl.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
     }
@@ -372,6 +868,61 @@ export function mount(container) {
   function renderViewer() {
     if (viewMode === 'compare') renderCompareViewer();
     else renderReportViewer();
+  }
+
+  // The "Client Report" editor (shared renderNarrativeEditor() above) --
+  // a separate sibling of #viewer, never touched by renderReportViewer()/
+  // renderCompareViewer() themselves, since THOSE fully rebuild on every
+  // category/groupby tab click; putting the editor inside that same
+  // markup would wipe out an in-progress unsaved edit on the very next
+  // tab click.
+  function renderClientReportToggle() {
+    const wrapEl = clientAreaEl.querySelector('#vcr-client-report-wrap');
+    let narrativeOpts = null;
+    if (viewMode === 'report' && lastReportData) {
+      const report = lastReportData.report;
+      narrativeOpts = {
+        fetchUrl: `/api/vicyber-reports/reports/${report.id}/narrative`,
+        generateUrl: `/api/vicyber-reports/reports/${report.id}/narrative/generate`,
+        saveUrl: `/api/vicyber-reports/reports/${report.id}/narrative`,
+        title: 'Vulnerability Scan Report',
+        subtitleLines: [`Client: ${resolvedClient.companyName}`, `Scan: ${report.filename} (${formatDateTime(report.uploadedAt)})`],
+        labels: { keyFindings: 'Key Findings', recommendations: 'Recommendations' },
+      };
+    } else if (viewMode === 'compare' && lastCompareData) {
+      const { earlierReport, laterReport } = lastCompareData;
+      narrativeOpts = {
+        fetchUrl: `/api/vicyber-reports/compare/narrative?from=${earlierReport.id}&to=${laterReport.id}`,
+        generateUrl: '/api/vicyber-reports/compare/narrative/generate',
+        saveUrl: '/api/vicyber-reports/compare/narrative',
+        generateBody: { from: earlierReport.id, to: laterReport.id },
+        title: 'Vulnerability Scan Progress Report',
+        subtitleLines: [`Client: ${resolvedClient.companyName}`, `Comparing ${earlierReport.filename} (${formatDateTime(earlierReport.uploadedAt)}) → ${laterReport.filename} (${formatDateTime(laterReport.uploadedAt)})`],
+        labels: { keyFindings: 'Progress & Findings', recommendations: 'Remaining Risks / Next Steps' },
+      };
+    }
+    if (!narrativeOpts) {
+      wrapEl.innerHTML = '';
+      return;
+    }
+    wrapEl.innerHTML = `
+      <div class="resource-group">
+        <div class="resource-group-header resource-group-header--toggle"><span><span class="toggle-arrow">&#9656;</span>Client Report</span></div>
+        <div class="vcr-client-report-body" hidden></div>
+      </div>
+    `;
+    const header = wrapEl.querySelector('.resource-group-header');
+    const body = wrapEl.querySelector('.vcr-client-report-body');
+    const arrow = header.querySelector('.toggle-arrow');
+    header.addEventListener('click', () => {
+      const nowOpen = body.hidden;
+      body.hidden = !nowOpen;
+      arrow.innerHTML = nowOpen ? '&#9662;' : '&#9656;';
+      if (nowOpen && !body.dataset.rendered) {
+        body.dataset.rendered = 'true';
+        renderNarrativeEditor(body, narrativeOpts);
+      }
+    });
   }
 
   // ---- Single-report view -- tabs per non-empty category, then a Device/

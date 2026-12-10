@@ -38,6 +38,25 @@ db.exec(`
 `);
 db.exec('CREATE INDEX IF NOT EXISTS idx_reports_client ON reports(client_id, uploaded_at)');
 
+// Per-customer ViCyber API Key (by request, Dec 2026) -- one row per
+// Autotask Client, `client_id` UNIQUE (one key per customer -- adding a
+// second for an already-registered customer is rejected, not a silent
+// replace) and `api_key` UNIQUE (a key can't be recorded against two
+// different customers). Both constraints are enforced by SQLite itself;
+// server.js's own POST /customer-keys inspects which one fired to report
+// the specific reason back, rather than a generic failure.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS customer_keys (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER NOT NULL UNIQUE,
+    client_name TEXT NOT NULL,
+    api_key TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    created_by_email TEXT,
+    created_by_name TEXT
+  );
+`);
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS findings (
     id INTEGER PRIMARY KEY,
@@ -72,6 +91,48 @@ db.exec(`
 `);
 db.exec('CREATE INDEX IF NOT EXISTS idx_findings_report ON findings(report_id)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_findings_report_category ON findings(report_id, category)');
+
+// AI-drafted, technician-edited client report for ONE uploaded scan
+// ("View Selected") -- same draft/edited split as
+// @dashboard/purview-audit/db.js's own `reports` table: `draft_json` is
+// the last raw AI output (kept for audit/diff, never rendered directly),
+// `edited_json` is the only thing ever rendered or copied.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS report_narratives (
+    id INTEGER PRIMARY KEY,
+    report_id INTEGER NOT NULL UNIQUE REFERENCES reports(id),
+    draft_json TEXT,
+    edited_json TEXT,
+    generated_at TEXT,
+    generated_by_email TEXT,
+    generated_by_name TEXT,
+    last_edited_at TEXT,
+    last_edited_by_email TEXT,
+    last_edited_by_name TEXT
+  );
+`);
+
+// Same shape, but for a COMPARE result (two scans diffed) rather than one
+// upload -- keyed on the pair, always stored earlier-report-first to
+// match GET /compare's own earlier/later resolution (by `uploaded_at`),
+// so looking a pair up never depends on which order the two ids were
+// clicked in.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS compare_narratives (
+    id INTEGER PRIMARY KEY,
+    earlier_report_id INTEGER NOT NULL REFERENCES reports(id),
+    later_report_id INTEGER NOT NULL REFERENCES reports(id),
+    draft_json TEXT,
+    edited_json TEXT,
+    generated_at TEXT,
+    generated_by_email TEXT,
+    generated_by_name TEXT,
+    last_edited_at TEXT,
+    last_edited_by_email TEXT,
+    last_edited_by_name TEXT,
+    UNIQUE(earlier_report_id, later_report_id)
+  );
+`);
 
 function nowIso() {
   return new Date().toISOString();
@@ -173,6 +234,12 @@ function deleteReport(reportId) {
   db.exec('BEGIN');
   try {
     db.prepare('DELETE FROM findings WHERE report_id = ?').run(reportId);
+    // A deleted report can't still have a narrative of its own, or be
+    // part of a now half-missing compare pair -- cleaned up in the same
+    // transaction so neither table is left pointing at a report that no
+    // longer exists.
+    db.prepare('DELETE FROM report_narratives WHERE report_id = ?').run(reportId);
+    db.prepare('DELETE FROM compare_narratives WHERE earlier_report_id = ? OR later_report_id = ?').run(reportId, reportId);
     const result = db.prepare('DELETE FROM reports WHERE id = ?').run(reportId);
     db.exec('COMMIT');
     return result.changes > 0;
@@ -182,4 +249,129 @@ function deleteReport(reportId) {
   }
 }
 
-module.exports = { createReport, listReportsForClient, getReport, listFindingsForReport, deleteReport };
+// ---- report_narratives (View Selected's own client report) ----
+
+function getReportNarrative(reportId) {
+  return db.prepare('SELECT * FROM report_narratives WHERE report_id = ?').get(reportId);
+}
+
+function upsertReportNarrativeDraft(reportId, draft, generatedByEmail, generatedByName) {
+  const at = nowIso();
+  const existing = getReportNarrative(reportId);
+  if (existing) {
+    db.prepare('UPDATE report_narratives SET draft_json = ?, generated_at = ?, generated_by_email = ?, generated_by_name = ? WHERE id = ?').run(
+      JSON.stringify(draft),
+      at,
+      generatedByEmail || null,
+      generatedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO report_narratives (report_id, draft_json, generated_at, generated_by_email, generated_by_name) VALUES (?, ?, ?, ?, ?)'
+    ).run(reportId, JSON.stringify(draft), at, generatedByEmail || null, generatedByName || null);
+  }
+}
+
+function saveReportNarrativeEdit(reportId, editedContent, editedByEmail, editedByName) {
+  const at = nowIso();
+  const existing = getReportNarrative(reportId);
+  if (existing) {
+    db.prepare('UPDATE report_narratives SET edited_json = ?, last_edited_at = ?, last_edited_by_email = ?, last_edited_by_name = ? WHERE id = ?').run(
+      JSON.stringify(editedContent),
+      at,
+      editedByEmail || null,
+      editedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO report_narratives (report_id, edited_json, last_edited_at, last_edited_by_email, last_edited_by_name) VALUES (?, ?, ?, ?, ?)'
+    ).run(reportId, JSON.stringify(editedContent), at, editedByEmail || null, editedByName || null);
+  }
+}
+
+// ---- compare_narratives (Compare Selected's own client report) ----
+// `earlierId`/`laterId` must already be resolved (lower uploaded_at
+// first) by the caller -- same contract GET /compare itself follows.
+
+function getCompareNarrative(earlierId, laterId) {
+  return db.prepare('SELECT * FROM compare_narratives WHERE earlier_report_id = ? AND later_report_id = ?').get(earlierId, laterId);
+}
+
+function upsertCompareNarrativeDraft(earlierId, laterId, draft, generatedByEmail, generatedByName) {
+  const at = nowIso();
+  const existing = getCompareNarrative(earlierId, laterId);
+  if (existing) {
+    db.prepare('UPDATE compare_narratives SET draft_json = ?, generated_at = ?, generated_by_email = ?, generated_by_name = ? WHERE id = ?').run(
+      JSON.stringify(draft),
+      at,
+      generatedByEmail || null,
+      generatedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO compare_narratives (earlier_report_id, later_report_id, draft_json, generated_at, generated_by_email, generated_by_name) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(earlierId, laterId, JSON.stringify(draft), at, generatedByEmail || null, generatedByName || null);
+  }
+}
+
+function saveCompareNarrativeEdit(earlierId, laterId, editedContent, editedByEmail, editedByName) {
+  const at = nowIso();
+  const existing = getCompareNarrative(earlierId, laterId);
+  if (existing) {
+    db.prepare('UPDATE compare_narratives SET edited_json = ?, last_edited_at = ?, last_edited_by_email = ?, last_edited_by_name = ? WHERE id = ?').run(
+      JSON.stringify(editedContent),
+      at,
+      editedByEmail || null,
+      editedByName || null,
+      existing.id
+    );
+  } else {
+    db.prepare(
+      'INSERT INTO compare_narratives (earlier_report_id, later_report_id, edited_json, last_edited_at, last_edited_by_email, last_edited_by_name) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(earlierId, laterId, JSON.stringify(editedContent), at, editedByEmail || null, editedByName || null);
+  }
+}
+
+// ---- customer_keys ----
+
+function listCustomerKeys() {
+  return db.prepare('SELECT id, client_id, client_name FROM customer_keys ORDER BY client_name').all();
+}
+
+function getCustomerKeyByClientId(clientId) {
+  return db.prepare('SELECT * FROM customer_keys WHERE client_id = ?').get(clientId);
+}
+
+// Throws the raw SQLite error on a UNIQUE violation (either column) --
+// left for the caller (server.js) to inspect and report the specific
+// reason, rather than swallowed/generalized here.
+function addCustomerKey({ clientId, clientName, apiKey, createdByEmail, createdByName }) {
+  db.prepare('INSERT INTO customer_keys (client_id, client_name, api_key, created_at, created_by_email, created_by_name) VALUES (?, ?, ?, ?, ?, ?)').run(
+    clientId,
+    clientName,
+    apiKey,
+    nowIso(),
+    createdByEmail || null,
+    createdByName || null
+  );
+}
+
+module.exports = {
+  createReport,
+  listReportsForClient,
+  getReport,
+  listFindingsForReport,
+  deleteReport,
+  listCustomerKeys,
+  getCustomerKeyByClientId,
+  addCustomerKey,
+  getReportNarrative,
+  upsertReportNarrativeDraft,
+  saveReportNarrativeEdit,
+  getCompareNarrative,
+  upsertCompareNarrativeDraft,
+  saveCompareNarrativeEdit,
+};
