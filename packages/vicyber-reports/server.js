@@ -31,6 +31,13 @@ const { generateCompareNarrative } = require('./narrative/generate-compare-narra
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
 const router = express.Router();
+// Not applied by the shell automatically (registry.js's mountPageRouterImpl
+// mounts each page's router bare) -- without this, req.body is undefined on
+// every JSON POST/PUT below (narrative generate/save, customer-keys add),
+// same fix tab-page-server.js/rollout-tracker-server.js already needed.
+// Harmless alongside the multer /upload route below -- express.json() only
+// touches requests whose Content-Type is application/json.
+router.use(express.json());
 
 // Same shape as @dashboard/check-client's own GET /resolve-client -- a
 // free-text (wildcard by default, exact when ticked) Autotask Company name
