@@ -2966,7 +2966,17 @@ export function mount(container) {
                       : ''
                   }
                 </td>
-                <td><strong>${escapeHtml(e.fromAddress || '—')}</strong><div>${escapeHtml(e.subject || '—')}</div></td>
+                <td>
+                  <strong>${escapeHtml(e.fromAddress || '—')}</strong>
+                  <div>
+                    ${escapeHtml(e.subject || '—')}
+                    ${
+                      e.internetMessageId
+                        ? `<button type="button" class="button-link button-link--small hdm-activity-open-email-btn" data-internet-message-id="${escapeHtml(e.internetMessageId)}" data-destination-key="${escapeHtml(e.restoreDestinationKey || '')}" title="Open Email">&#8599;</button>`
+                        : ''
+                    }
+                  </div>
+                </td>
                 <td>${activityDetailCellHtml(e, condensed)}</td>
                 <td>${categoriesHtml(e.categories)}</td>
               </tr>`
@@ -3038,6 +3048,29 @@ export function mount(container) {
             window.open(data.url, '_blank', 'noopener,width=1200,height=900');
           } catch (err) {
             alert(`Error opening ticket: ${err.message}`);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+      // Open Email (by request, Dec 2026 -- "put an open email link on
+      // the Activity popup page") -- resolves the message's current
+      // webLink server-side (it's folder-scoped, and this row's own
+      // destinationKey, or the Inbox when there isn't one, is where the
+      // email should still be) and opens it the same way the main Inbox
+      // table's own Subject link already does.
+      body.querySelectorAll('.hdm-activity-open-email-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            const params = new URLSearchParams({ internetMessageId: btn.dataset.internetMessageId });
+            if (btn.dataset.destinationKey) params.set('destinationKey', btn.dataset.destinationKey);
+            const res = await fetch(`/api/helpdesk-mailbox/activity-log/email-link?${params.toString()}`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+            window.open(data.webLink, '_blank', 'noopener');
+          } catch (err) {
+            alert(`Error opening email: ${err.message}`);
           } finally {
             btn.disabled = false;
           }

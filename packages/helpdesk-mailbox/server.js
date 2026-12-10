@@ -43,6 +43,7 @@ const {
   resolveDestinationFolderId,
   resolveMoveAfterTicketFolderId,
   restoreMessageToInbox,
+  findMessageWebLinkInFolder,
   autoAttachMailboxConfigured,
   listAutoAttachInboxMessages,
   getAutoAttachMessageBody,
@@ -3111,6 +3112,7 @@ router.get('/activity-log', (req, res) => {
         r.action === 'flag'
           ? `Flag: ${r.before_value || '(none)'} → ${r.after_value}`
           : `Categories: ${r.before_value || '(none)'} → ${r.after_value}`,
+      internetMessageId: r.internet_message_id || null,
       categories: parseLoggedCategories(r.categories),
     }));
     const ticketActions = db.listRecentTicketActions(limit).map((r) => ({
@@ -3200,6 +3202,30 @@ router.post('/activity-log/restore', express.json(), async (req, res) => {
   } catch (err) {
     console.error('Helpdesk Inbound: failed to restore message to Inbox:', err.message);
     res.status(502).json({ error: err.message || 'Failed to restore message to Inbox.' });
+  }
+});
+
+// Open Email from the Activity Log (by request, Dec 2026) -- same
+// folder resolution as the Restore button above, just reading the
+// current webLink instead of moving anything. destinationKey is only
+// present on a move/create-ticket row; a category/flag-change row never
+// moved the message itself, so it's looked up in the Inbox.
+router.get('/activity-log/email-link', async (req, res) => {
+  try {
+    const internetMessageId = String(req.query.internetMessageId || '').trim();
+    const destinationKey = String(req.query.destinationKey || '').trim();
+    if (!internetMessageId) return res.status(400).json({ error: 'internetMessageId is required.' });
+    const folderId = !destinationKey
+      ? 'inbox'
+      : destinationKey === TICKET_FOLDER_RESTORE_KEY
+        ? await resolveMoveAfterTicketFolderId()
+        : await resolveDestinationFolderId(destinationKey);
+    const webLink = await findMessageWebLinkInFolder(folderId, internetMessageId);
+    if (!webLink) return res.status(404).json({ error: 'Email not found in that folder -- it may have moved again, or been deleted.' });
+    res.json({ webLink });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to resolve email link from Activity Log:', err.message);
+    res.status(502).json({ error: err.message || 'Failed to resolve email link.' });
   }
 });
 

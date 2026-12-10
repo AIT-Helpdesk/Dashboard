@@ -423,6 +423,20 @@ async function findMessageIdInFolder(folderId, internetMessageId) {
   return res.data.value?.[0]?.id || null;
 }
 
+// Open Email from the Activity Log (by request, Dec 2026) -- same
+// folder-scoped internetMessageId search findMessageIdInFolder already
+// does to find a moved message again, just selecting webLink instead of
+// its id (nothing here moves the message).
+async function findMessageWebLinkInFolder(folderId, internetMessageId) {
+  const token = await getToken();
+  const res = await axios.get(
+    `${baseUrl()}/mailFolders/${folderId}/messages` +
+      `?$filter=${encodeURIComponent(`internetMessageId eq '${internetMessageId.replace(/'/g, "''")}'`)}&$select=webLink&$top=1`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data.value?.[0]?.webLink || null;
+}
+
 async function restoreMessageToInbox(internetMessageId, sourceFolderId) {
   const currentId = await findMessageIdInFolder(sourceFolderId, internetMessageId);
   if (!currentId) {
@@ -823,6 +837,7 @@ module.exports = {
   resolveDestinationFolderId,
   resolveMoveAfterTicketFolderId,
   restoreMessageToInbox,
+  findMessageWebLinkInFolder,
   autoAttachMailboxConfigured,
   listAutoAttachInboxMessages,
   getAutoAttachMessageBody,
