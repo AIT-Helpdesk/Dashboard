@@ -71,6 +71,22 @@ function actorFrom(req) {
   return { email: req.session.user.email, name: req.session.user.name };
 }
 
+// Access4 tracks forwardToUrl PER SEND, not from the portal's own DID-level
+// "Forward to URL" default -- confirmed live via Access4's own "Get SMS
+// Report" endpoint, which showed forwardToUrl: "" on a real send even with
+// that portal setting switched on. Every outbound send needs its own real
+// value here for a REPLY to that send to ever come back through the
+// webhook -- same request-derived-host reasoning as auth.js's own
+// redirectUriFor(), works from localhost during dev and the real domain in
+// production without a fixed env var. Returns null (payload below sends
+// 'no'/'' in that case) when the webhook secret isn't configured, since an
+// unconfigured secret means the route itself rejects every call anyway.
+function webhookUrlFor(req) {
+  const secret = process.env.ACCESS4_SMS_WEBHOOK_SECRET;
+  if (!secret) return null;
+  return `${req.protocol}://${req.get('host')}/webhooks/access4-sms?secret=${encodeURIComponent(secret)}`;
+}
+
 // Same normalization the original build proved out -- accepts "0412 345
 // 678" / "+61412345678" / "61412345678", returns the bare 61xxxxxxxxx
 // digits Access4's own API examples use, or null if it isn't 11 digits
@@ -371,6 +387,8 @@ router.post('/conversations/:id/send', async (req, res) => {
     return res.status(201).json({ ok: false, messages: listMessages(id).map(toApiMessage) });
   }
 
+  const webhookUrl = webhookUrlFor(req);
+
   const payload = {
     messageSubType: 'quick-sms',
     campaignType: 'transactional',
@@ -388,8 +406,8 @@ router.post('/conversations/:id/send', async (req, res) => {
     forwardToEmailValue: '',
     forwardToMobile: 'no',
     forwardToMobileValue: '',
-    forwardToUrl: 'no',
-    forwardToUrlValue: '',
+    forwardToUrl: webhookUrl ? 'yes' : 'no',
+    forwardToUrlValue: webhookUrl || '',
     autoReply: 'no',
     autoReplyFirstMessage: '',
     autoReplySecondMessage: '',
