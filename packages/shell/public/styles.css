@@ -13698,6 +13698,7 @@ tr.accrued-time-yellow-row th {
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
+  order: 2;
 }
 .a4s-search-input {
   width: 100%;
@@ -13914,6 +13915,7 @@ tr.accrued-time-yellow-row th {
 .a4s-detail-pane {
   flex: 0 1 460px;
   min-width: 0;
+  order: 1;
 }
 .a4s-app {
   background: var(--card);
