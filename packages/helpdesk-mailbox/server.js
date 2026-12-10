@@ -278,6 +278,137 @@ function ruleExpensiveFieldsMatch(rule, recipients, body) {
   return recipientMatch && matchesPattern(body, rule.bodyPattern);
 }
 
+// Learned Rules self-check (by request, Dec 2026 -- "a little process to
+// verify the Learned Rules checking for overlaps and errors and messages
+// containing data that should probably be *"). Deliberately NOT a formal
+// proof of every possible regex overlap (patternToRegex's own `.*?`
+// wildcards make that an undecidable rabbit hole in general) -- this is a
+// pragmatic heuristic pass, every finding worded as "worth checking", not
+// "definitely wrong", good enough to point a human at the handful of
+// rules actually worth a second look instead of reading all of them.
+const RULE_PATTERN_FIELDS = ['senderNamePattern', 'senderAddressPattern', 'recipientPattern', 'subjectPattern', 'bodyPattern'];
+const RULE_FIELD_LABELS = {
+  senderNamePattern: 'Sender Name',
+  senderAddressPattern: 'Sender Address',
+  recipientPattern: 'Recipient',
+  subjectPattern: 'Subject',
+  bodyPattern: 'Body',
+};
+
+// A pattern that's blank, or made of nothing but `*`/whitespace, imposes
+// no real constraint -- same "unset field -- not a constraint" rule
+// matchesPattern() above already applies for a genuinely blank pattern,
+// extended here to also catch a pattern someone typed as literally just
+// "*" (functionally identical, but easy to miss as "this field still
+// restricts something" when skimming the rules list).
+function isBlankOrWildcard(pattern) {
+  if (!pattern) return true;
+  return pattern.split('*').join('').trim() === '';
+}
+
+// The literal text a pattern actually requires, wildcards stripped out,
+// case/whitespace-insensitive -- used only for the subsumption heuristic
+// below, never for real matching (matchesPattern/patternToRegex remain
+// the one real matcher, this is a cheap approximation on top of it).
+function literalCore(pattern) {
+  return (pattern || '').split('*').join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+// "Does ruleA's constraint on this one field already cover every message
+// ruleB's own pattern on that field could match?" True when A imposes no
+// constraint at all, or when A and B's literal cores are the same, or
+// when B's literal core contains A's as a substring (A is the more
+// general, "wildcarded-out" version of what B spells out exactly) -- an
+// approximation, not a proof, by design (see header comment above).
+function fieldSubsumes(patternA, patternB) {
+  if (isBlankOrWildcard(patternA)) return true;
+  if (isBlankOrWildcard(patternB)) return false;
+  const coreA = literalCore(patternA);
+  const coreB = literalCore(patternB);
+  return coreA === coreB || coreB.includes(coreA);
+}
+function ruleSubsumes(ruleA, ruleB) {
+  return RULE_PATTERN_FIELDS.every((f) => fieldSubsumes(ruleA[f], ruleB[f]));
+}
+function ruleIsIdenticalTo(ruleA, ruleB) {
+  return RULE_PATTERN_FIELDS.every((f) => literalCore(ruleA[f]) === literalCore(ruleB[f]));
+}
+
+// Literal substrings that look like they were captured from ONE real
+// example email rather than generalized -- the exact problem this
+// dashboard's own patternToRegex() comment already documents ("Bootable
+// Screenshot for AH-VM-PC01 on AspleyHornets (208810b6d9f0) SUCCEEDED"
+// needing to become "...for * SUCCEEDED"). Flags a candidate; never
+// rewrites a pattern itself -- a human still decides whether that
+// specific token is genuinely one-off or actually the whole point of the
+// rule (e.g. a specific client name IS sometimes intentional).
+const SUSPICIOUS_TOKEN_CHECKS = [
+  { label: 'a long hex/GUID-like ID', re: /\b[0-9a-f]{8,}\b/i },
+  { label: 'a long digit run (ticket/serial/timestamp number)', re: /\b\d{6,}\b/ },
+  { label: 'an IP address', re: /\b(?:\d{1,3}\.){3}\d{1,3}\b/ },
+  { label: 'an ISO-style date', re: /\b\d{4}-\d{2}-\d{2}\b/ },
+  { label: 'what looks like a specific device/hostname', re: /\b[a-z]+-[a-z0-9]*\d[a-z0-9-]*\b/i },
+];
+
+function verifyLearnedRules() {
+  const rules = db.listRules();
+  const issues = [];
+
+  for (const rule of rules) {
+    if (rule.active && RULE_PATTERN_FIELDS.every((f) => isBlankOrWildcard(rule[f]))) {
+      issues.push({
+        severity: 'error',
+        ruleIds: [rule.id],
+        message: `Rule #${rule.id} (${rule.targetTab}) has no real match criteria on any field -- as written, it matches every message.`,
+      });
+    }
+    for (const field of RULE_PATTERN_FIELDS) {
+      const pattern = rule[field];
+      if (!pattern) continue;
+      for (const check of SUSPICIOUS_TOKEN_CHECKS) {
+        const match = check.re.exec(pattern);
+        if (!match) continue;
+        issues.push({
+          severity: 'suggestion',
+          ruleIds: [rule.id],
+          message: `Rule #${rule.id}'s ${RULE_FIELD_LABELS[field]} pattern "${pattern}" contains ${check.label} ("${match[0]}") -- consider replacing it with * so this rule still matches future similar messages.`,
+        });
+      }
+    }
+  }
+
+  const byTab = new Map();
+  for (const rule of rules) {
+    if (!rule.active) continue;
+    if (!byTab.has(rule.targetTab)) byTab.set(rule.targetTab, []);
+    byTab.get(rule.targetTab).push(rule);
+  }
+  for (const tabRules of byTab.values()) {
+    const sorted = [...tabRules].sort((a, b) => a.id - b.id);
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        const a = sorted[i];
+        const b = sorted[j];
+        if (ruleIsIdenticalTo(a, b)) {
+          issues.push({
+            severity: 'error',
+            ruleIds: [a.id, b.id],
+            message: `Rule #${a.id} and Rule #${b.id} (both ${a.targetTab}) have identical match criteria -- Rule #${b.id} can never behave differently from Rule #${a.id} and will never actually be reached first.`,
+          });
+        } else if (ruleSubsumes(a, b)) {
+          issues.push({
+            severity: 'overlap',
+            ruleIds: [a.id, b.id],
+            message: `Rule #${a.id} and Rule #${b.id} (both ${a.targetTab}) may overlap -- Rule #${a.id} may always match before Rule #${b.id} is ever reached, since #${a.id}'s own criteria are equal to or broader than #${b.id}'s on every field it checks. Worth confirming #${b.id} is still actually firing as expected.`,
+          });
+        }
+      }
+    }
+  }
+
+  return issues;
+}
+
 // Cap on how many messages get an expensive (body/recipient) check per
 // Inbox load -- a rule using recipient/body is a real, deliberate choice
 // (the rule-editing UI says so plainly), but a single huge inbox load
@@ -3234,6 +3365,31 @@ router.get('/learned-rules', (req, res) => {
     res.json({ rules: db.listRules() });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to list learned rules:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/learned-rules/verify', (req, res) => {
+  try {
+    res.json({ issues: verifyLearnedRules() });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to verify learned rules:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Single-rule lookup (by request, Dec 2026) -- lets the lightbulb's own
+// click handler fetch one rule's full fields (every other GET here
+// returns either ALL rules or just history) when it finds the clicked
+// message already matched an existing rule, so it can open that rule's
+// Edit form instead of "teach a new one".
+router.get('/learned-rules/:id', (req, res) => {
+  try {
+    const rule = db.getRule(Number(req.params.id));
+    if (!rule) return res.status(404).json({ error: 'Rule not found.' });
+    res.json({ rule });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to load learned rule:', err.message);
     res.status(500).json({ error: err.message });
   }
 });

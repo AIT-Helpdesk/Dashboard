@@ -163,9 +163,13 @@ function messageMatchesTab(m, tabKey) {
   if (m.isFyiDiscuss && !m.isUrgentCategory && FYI_DISCUSS_SUPPRESSED_TABS.includes(tabKey)) return false;
   switch (tabKey) {
     case 'all':
-      return true;
+      // Allocated emails are deliberately excluded here too, by request,
+      // Dec 2026 -- once a message is claimed (m.who set), it's meant to
+      // live on the Allocated tab from then on, not keep cluttering the
+      // supposedly-general All/New views.
+      return !m.who;
     case 'new':
-      return (!m.categories || m.categories.length === 0) && m.flagStatus === 'notFlagged';
+      return (!m.categories || m.categories.length === 0) && m.flagStatus === 'notFlagged' && !m.who;
     case 'fromClient':
       return !!m.isFromClient;
     case 'fromVendor':
@@ -2429,7 +2433,27 @@ export function mount(container) {
   // matchLearnedRulesForTab(), not instantly on this one message (kept
   // simple: a refresh is one click away, and avoids a special-cased
   // "also patch this one row" code path).
-  function openLearnRuleModal(m) {
+  async function openLearnRuleModal(m) {
+    // If a Learned Rule ALREADY matched this message (any of the four
+    // classify maps server.js's own GET / attaches), by request: open
+    // THAT rule's own Edit form instead of "teach a new one" -- clicking
+    // the lightbulb on an email a rule already recognises almost always
+    // means "let me adjust that rule", not "create a redundant duplicate
+    // of it".
+    const existingRuleId = m.monitoringRule?.ruleId || m.criticalRule?.ruleId || m.deleteRule?.ruleId || m.actionHelperRule?.ruleId || null;
+    if (existingRuleId) {
+      try {
+        const res = await fetch(`/api/helpdesk-mailbox/learned-rules/${encodeURIComponent(existingRuleId)}`);
+        const data = await res.json();
+        if (res.ok && data.rule) {
+          openRuleEditModal(data.rule, () => loadMessages());
+          return;
+        }
+      } catch {
+        // Falls through to "teach a new one" below -- a failed lookup is
+        // never worse than this feature not existing at all.
+      }
+    }
     openRuleFormModal({
       title: 'Learn This Email',
       initial: { targetTab: 'monitoring', senderNamePattern: m.fromName, senderAddressPattern: m.fromAddress, subjectPattern: m.subject },
@@ -2563,11 +2587,64 @@ export function mount(container) {
     winDoc.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
     winDoc.body.style.margin = '0';
     winDoc.body.innerHTML = `
-      <div class="hdm-rules-window-header"><h1>Learned Rules</h1></div>
+      <div class="hdm-rules-window-header">
+        <h1>Learned Rules</h1>
+        <button type="button" class="button-link button-link--small" id="hdm-verify-rules-btn">Verify Rules</button>
+      </div>
+      <div class="hdm-rules-verify-panel" id="hdm-rules-verify-panel" hidden></div>
       <div class="hdm-rules-window-body"><p class="status">Loading...</p></div>
     `;
 
     const body = winDoc.querySelector('.hdm-rules-window-body');
+
+    // Verify Rules (by request, Dec 2026 -- "a little process to verify
+    // the Learned Rules checking for overlaps and errors and messages
+    // containing data that should probably be *") -- a separate sibling
+    // panel, not rendered inside `body` itself, since every sort/filter/
+    // search re-render above replaces `body.innerHTML` wholesale and
+    // would otherwise wipe these results out on the very next click.
+    const verifyPanel = winDoc.querySelector('#hdm-rules-verify-panel');
+    const verifyButton = winDoc.querySelector('#hdm-verify-rules-btn');
+    const VERIFY_BADGE_LABELS = { error: 'Error', overlap: 'Possible Overlap', suggestion: 'Worth Checking' };
+    verifyButton.addEventListener('click', async () => {
+      verifyButton.disabled = true;
+      verifyButton.textContent = 'Checking...';
+      try {
+        const res = await fetch('/api/helpdesk-mailbox/learned-rules/verify');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        const issues = data.issues || [];
+        verifyPanel.hidden = false;
+        verifyPanel.innerHTML = `
+          <div class="hdm-rules-verify-panel-header">
+            <span>${issues.length === 0 ? 'No issues found' : `${issues.length} issue${issues.length === 1 ? '' : 's'} found`}</span>
+            <button type="button" class="button-link button-link--small" id="hdm-verify-rules-dismiss">Dismiss</button>
+          </div>
+          ${
+            issues.length === 0
+              ? ''
+              : `<ul class="hdm-rules-verify-list">${issues
+                  .map(
+                    (issue) => `
+                <li>
+                  <span class="hdm-rules-verify-badge hdm-rules-verify-badge--${issue.severity}">${VERIFY_BADGE_LABELS[issue.severity] || issue.severity}</span>
+                  <span>${escapeHtml(issue.message)}</span>
+                </li>`
+                  )
+                  .join('')}</ul>`
+          }
+        `;
+        verifyPanel.querySelector('#hdm-verify-rules-dismiss').addEventListener('click', () => {
+          verifyPanel.hidden = true;
+        });
+      } catch (err) {
+        verifyPanel.hidden = false;
+        verifyPanel.innerHTML = `<div class="hdm-rules-verify-panel-header"><span class="status error">Error: ${escapeHtml(err.message)}</span></div>`;
+      } finally {
+        verifyButton.disabled = false;
+        verifyButton.textContent = 'Verify Rules';
+      }
+    });
 
     // Sort/filter (by request, Dec 2026) -- local to this one modal
     // instance (resets on next open, same as every other filter-on-a-
