@@ -14061,14 +14061,32 @@ tr.accrued-time-yellow-row th {
   flex-wrap: wrap;
   gap: 0.4rem;
 }
-.a4s-tag-chip {
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
-  color: var(--accent);
-  border: none;
-  border-radius: 999px;
-  padding: 0.2rem 0.6rem;
-  font-size: 0.78rem;
-  cursor: pointer;
+/* Shape/colour now comes from .button-link/--small (same classes the
+   "New Message" button uses), by request -- .a4s-tag-chip itself is kept
+   only as the JS selector hook (tagsWrapEl.querySelectorAll('.a4s-tag-
+   chip')), not for any styling of its own anymore. */
+.a4s-anchored-prompt {
+  position: absolute;
+  z-index: 500;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+  padding: 0.75rem;
+  width: 18rem;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.a4s-anchored-prompt-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.a4s-anchored-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
 }
 .a4s-compose-input {
   width: 100%;

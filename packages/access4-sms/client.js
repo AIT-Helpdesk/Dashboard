@@ -48,6 +48,59 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+// A small positioned popup anchored right under whatever element triggered
+// it (by request -- a native window.prompt() always opened wherever the
+// browser itself decides, nowhere near the tag chip button that opened
+// it). Resolves to the typed value on OK/Enter, or null on Cancel/Escape/
+// clicking outside -- same contract window.prompt() had, so callers don't
+// need to change beyond awaiting it.
+function promptNearElement(anchorEl, labelText) {
+  return new Promise((resolve) => {
+    document.querySelectorAll('.a4s-anchored-prompt').forEach((el) => el.remove());
+    const rect = anchorEl.getBoundingClientRect();
+    const box = document.createElement('div');
+    box.className = 'a4s-anchored-prompt';
+    box.innerHTML = `
+      <label class="a4s-anchored-prompt-label"></label>
+      <input type="text" class="wsp-field a4s-anchored-prompt-input" />
+      <div class="a4s-anchored-prompt-actions">
+        <button type="button" class="button-link button-link--small a4s-anchored-prompt-cancel">Cancel</button>
+        <button type="button" class="button-link a4s-anchored-prompt-ok">OK</button>
+      </div>
+    `;
+    box.querySelector('.a4s-anchored-prompt-label').textContent = labelText;
+    document.body.appendChild(box);
+    // Clamp horizontally so it can't run off the right edge of the
+    // viewport -- positioned AFTER insertion since box.offsetWidth isn't
+    // known until it's actually in the DOM.
+    const left = Math.min(rect.left, window.innerWidth - box.offsetWidth - 12);
+    box.style.left = `${Math.max(12, left)}px`;
+    box.style.top = `${rect.bottom + window.scrollY + 6}px`;
+
+    const input = box.querySelector('.a4s-anchored-prompt-input');
+    const finish = (value) => {
+      document.removeEventListener('mousedown', onOutsideClick, true);
+      box.remove();
+      resolve(value);
+    };
+    const onOutsideClick = (e) => {
+      if (!box.contains(e.target)) finish(null);
+    };
+    box.querySelector('.a4s-anchored-prompt-ok').addEventListener('click', () => finish(input.value.trim()));
+    box.querySelector('.a4s-anchored-prompt-cancel').addEventListener('click', () => finish(null));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') finish(input.value.trim());
+      if (e.key === 'Escape') finish(null);
+    });
+    // mousedown (not click) so this doesn't fire on the same click that
+    // opened the box -- that click's own `click` event hasn't finished
+    // bubbling yet when this listener is attached, but mousedown on THAT
+    // same press already happened before this listener existed either way.
+    setTimeout(() => document.addEventListener('mousedown', onOutsideClick, true), 0);
+    input.focus();
+  });
+}
+
 function formatDateTime(iso) {
   if (!iso) return '';
   return new Date(iso).toLocaleString('en-AU');
@@ -456,6 +509,10 @@ export function mount(container) {
             <input type="text" id="sms-contact-input" class="wsp-field" list="sms-contact-datalist" placeholder="Optional" value="${escapeHtml(isNew ? '' : c.contactName || '')}" />
             <datalist id="sms-contact-datalist"></datalist>
           </div>
+          <div class="pm-form-field">
+            <label for="sms-ticket-input">Ticket Number</label>
+            <input type="text" id="sms-ticket-input" class="wsp-field" placeholder="Optional" />
+          </div>
         </div>
 
         ${
@@ -472,10 +529,6 @@ export function mount(container) {
             <select id="sms-template-select" class="wsp-field">
               <option value="">Choose a template...</option>
             </select>
-          </div>
-          <div class="pm-form-field">
-            <label for="sms-ticket-input">Ticket Number</label>
-            <input type="text" id="sms-ticket-input" class="wsp-field" placeholder="Optional" />
           </div>
           <div id="sms-tags-wrap" class="a4s-tags-wrap"></div>
           <div class="pm-form-field">
@@ -702,14 +755,14 @@ export function mount(container) {
       tagsWrapEl.innerHTML = found
         .map((tag) => {
           const suggestion = knownTagValue(tag);
-          return `<button type="button" class="a4s-tag-chip" data-tag="${escapeHtml(tag)}" data-suggestion="${escapeHtml(suggestion || '')}">{{${escapeHtml(tag)}}}${suggestion ? ` &rarr; ${escapeHtml(suggestion)}` : ''}</button>`;
+          return `<button type="button" class="a4s-tag-chip button-link button-link--small" data-tag="${escapeHtml(tag)}" data-suggestion="${escapeHtml(suggestion || '')}">{{${escapeHtml(tag)}}}${suggestion ? ` &rarr; ${escapeHtml(suggestion)}` : ''}</button>`;
         })
         .join('');
       tagsWrapEl.querySelectorAll('.a4s-tag-chip').forEach((chip) => {
-        chip.addEventListener('click', () => {
+        chip.addEventListener('click', async () => {
           const tag = chip.dataset.tag;
           const suggestion = chip.dataset.suggestion;
-          const value = suggestion || window.prompt(`Fill in {{${tag}}}:`, '') || '';
+          const value = suggestion || (await promptNearElement(chip, `Fill in {{${tag}}}:`)) || '';
           if (!value) return;
           composeInput.value = composeInput.value.split(`{{${tag}}}`).join(value);
           updateCompose();
