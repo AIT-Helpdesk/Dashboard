@@ -228,9 +228,15 @@ export function mount(container) {
                 // for the common case of a number with no client match
                 // yet. Person name on its own line under the Client name,
                 // in grey, by request -- was inline on one line before.
+                // Contact Name with no Client Name still needs to show
+                // here, by request ("searchable but not displayed") --
+                // falls back to it plain (not the grey sub-line styling,
+                // which only makes sense directly under a Client name).
                 const who = m.companyName
                   ? `${escapeHtml(m.companyName)}${m.contactName ? `<br><span class="a4s-conv-who-person">${escapeHtml(m.contactName)}</span>` : ''}`
-                  : '';
+                  : m.contactName
+                    ? escapeHtml(m.contactName)
+                    : '';
                 // Blue "Sent" / orange "Received" / green "Note" -- same
                 // colours as the message bubbles themselves
                 // (.a4s-msg-bubble--out/--in), by request -- THIS row's

@@ -13730,6 +13730,7 @@ tr.accrued-time-yellow-row th {
 .a4s-conv-bulk-bar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.6rem;
   font-size: 0.8rem;
   color: var(--muted);
