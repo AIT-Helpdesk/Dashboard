@@ -2704,7 +2704,7 @@ export function mount(container) {
     async function refresh() {
       body.innerHTML = '<p class="status">Loading...</p>';
       try {
-        const res = await fetch('/api/helpdesk-mailbox/learned-rules');
+        const [res] = await Promise.all([fetch('/api/helpdesk-mailbox/learned-rules'), ensureCategoryColours()]);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
         allRules = data.rules || [];
@@ -2733,6 +2733,7 @@ export function mount(container) {
               <th class="hdm-sortable" data-sort-key="targetTab">Target${rulesSortArrow('targetTab')}</th>
               <th class="hdm-sortable" data-sort-key="matches">Matches on${rulesSortArrow('matches')}</th>
               <th class="hdm-sortable" data-sort-key="note">Note${rulesSortArrow('note')}</th>
+              <th>Categories</th>
               <th class="hdm-sortable" data-sort-key="probableAction">Probable action${rulesSortArrow('probableAction')}</th>
               <th class="hdm-col-center hdm-sortable" data-sort-key="active">Active?${rulesSortArrow('active')}</th>
               <th class="hdm-sortable" data-sort-key="createdBy">Created by${rulesSortArrow('createdBy')}</th>
@@ -2742,7 +2743,7 @@ export function mount(container) {
           <tbody>
             ${
               rules.length === 0
-                ? `<tr><td colspan="9" class="status">No rules match "${escapeHtml(rulesFilterText)}".</td></tr>`
+                ? `<tr><td colspan="10" class="status">No rules match "${escapeHtml(rulesFilterText)}".</td></tr>`
                 : rules
                     .map(
                       (r) => `
@@ -2752,6 +2753,7 @@ export function mount(container) {
                 <td>${targetTabLabel(r.targetTab)}${r.outcome ? `<div class="hdm-rule-outcome-sub">${escapeHtml(r.outcome)}</div>` : ''}</td>
                 <td>${ruleMatchSummaryHtml(r)}</td>
                 <td>${escapeHtml(r.note || '—')}</td>
+                <td>${categoriesHtml(r.defaultCategories)}</td>
                 <td>${escapeHtml(r.probableAction || '—')}</td>
                 <td class="hdm-col-center">${r.active ? 'Yes' : 'No'}</td>
                 <td>${escapeHtml(r.createdByName || r.createdByEmail)}</td>
