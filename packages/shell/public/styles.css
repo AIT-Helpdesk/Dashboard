@@ -9123,7 +9123,6 @@ tbody tr[draggable="true"] {
   justify-content: flex-end;
   gap: 0.4rem;
 }
-.hdm-who-popup-me,
 .hdm-who-popup-clear,
 .hdm-who-popup-cancel {
   border: 1px solid var(--border);
@@ -9133,6 +9132,22 @@ tbody tr[draggable="true"] {
   padding: 0.25rem 0.7rem;
   font-size: 0.78rem;
   cursor: pointer;
+}
+/* Same pill shape as Clear/Cancel, but colored to match the "Who" chip
+   it fills in (.hdm-who-btn's own yellow) rather than the neutral pill --
+   it's filling in that exact value, by request. */
+.hdm-who-popup-me {
+  border: 1px solid #eab308;
+  border-radius: 999px;
+  background: #fef9c3;
+  color: #713f12;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.hdm-who-popup-me:hover {
+  background: #fef08a;
 }
 .hdm-categories-cell {
   cursor: pointer;
