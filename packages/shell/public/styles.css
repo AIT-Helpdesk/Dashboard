@@ -8805,6 +8805,12 @@ tbody tr[draggable="true"] {
   align-items: stretch;
   gap: 0.3rem;
 }
+/* My Mail's own bulk-Append checkbox (Dec 2026) -- the one element in
+   this flex row that's NOT an input/button matching the row's own
+   height, so it gets centered on its own rather than inheriting stretch. */
+.hdm-mymail-bulk-checkbox {
+  align-self: center;
+}
 /* Just "+" now, not "+ Ticket" (by request) -- bold and a little bigger
    so a single character still reads clearly as a button. */
 .hdm-create-ticket-btn {
@@ -8830,10 +8836,23 @@ tbody tr[draggable="true"] {
 .hdm-ticket-presets {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.4rem;
   margin-bottom: 0.75rem;
   padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--border);
+}
+/* Flow inline with the preset buttons in the same flex row above, by
+   request ("Presets: " before the buttons, "... you can still edit the
+   details below" after) -- plain text, not another pill, so they read as
+   a label/hint rather than more buttons in the row. */
+.hdm-ticket-presets-label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.hdm-ticket-presets-hint {
+  color: var(--muted);
+  font-size: 0.85rem;
 }
 /* Add to Existing Ticket / Create New Ticket switcher (Dec 2026) -- only
    rendered at all when the Ticket box already has a valid number. */
@@ -9104,6 +9123,7 @@ tbody tr[draggable="true"] {
   justify-content: flex-end;
   gap: 0.4rem;
 }
+.hdm-who-popup-me,
 .hdm-who-popup-clear,
 .hdm-who-popup-cancel {
   border: 1px solid var(--border);
@@ -9221,7 +9241,8 @@ tbody tr[draggable="true"] {
   font-weight: 400;
   color: var(--muted);
 }
-.hdm-bulk-bar-count .hdm-clear-filters-btn {
+.hdm-bulk-bar-count .hdm-clear-filters-btn,
+.hdm-bulk-bar-count .hdm-mymail-bulk-append-btn {
   margin-left: 0.6rem;
 }
 /* Sort/filter (by request, Dec 2026). Sortable column headers get a
@@ -15368,4 +15389,85 @@ tr.accrued-time-yellow-row th {
 .vicyber-reports-page #new-key-status,
 .vicyber-reports-page #upload-status {
   padding: 0 1rem;
+}
+
+/* SaaS Alerts Smart View -- reuses ViCyber Reports' own .vcr-add-key-body/
+   .vcr-form-row label-column-alignment convention verbatim (Pattern
+   Library/Suppressed Alerts forms), scoped to this page's own class per
+   the dashboard's usual per-page CSS scoping. */
+.saasalerts-smartview-page .vcr-add-key-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
+}
+.saasalerts-smartview-page .vcr-form-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.saasalerts-smartview-page .vcr-form-row label {
+  flex: 0 0 auto;
+  width: 11rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.saasalerts-smartview-page .vcr-form-row input[type='text'],
+.saasalerts-smartview-page .vcr-form-row select {
+  flex: 0 1 16rem;
+  min-width: 0;
+}
+
+/* Story rows (Client View/Top Stories) -- clickable, same toggle-arrow
+   convention as .resource-group-header--toggle but at table-row level
+   rather than section level, since a "story" is one row among many, not
+   its own card. */
+.saasalerts-smartview-page .svw-story-row {
+  cursor: pointer;
+}
+.saasalerts-smartview-page .svw-story-row:hover {
+  background: var(--section-header-bg);
+}
+.saasalerts-smartview-page .svw-story-detail-row td {
+  background: var(--section-header-bg);
+  padding: 1rem;
+}
+.saasalerts-smartview-page .svw-story-detail-row table {
+  margin-top: 0.75rem;
+}
+.saasalerts-smartview-page .svw-story-pattern {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 0.75rem;
+}
+.saasalerts-smartview-page .svw-story-pattern p {
+  margin: 0.4rem 0 0;
+}
+.saasalerts-smartview-page .svw-story-reasons {
+  margin: 0 0 0.75rem;
+  padding-left: 1.25rem;
+}
+.saasalerts-smartview-page .svw-story-reasons li {
+  margin-bottom: 0.25rem;
+}
+
+/* Free-text filter row above a sortable table -- `.hdm-sortable` itself is
+   already dashboard-wide/unscoped (Helpdesk Inbound's Learned Rules), reused
+   directly rather than redefined here; only the filter input's own look
+   needs defining, same shape as Learned Rules' own filter input. */
+.saasalerts-smartview-page .svw-filter-row {
+  margin-bottom: 0.6rem;
+}
+.saasalerts-smartview-page .svw-filter-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.4rem 0.6rem;
+  font-size: 0.9rem;
 }

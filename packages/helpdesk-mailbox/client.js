@@ -7,6 +7,13 @@ export const label = "Helpdesk Inbound";
 let lastMessages = null;
 let lastMailbox = null;
 
+// First word of the signed-in user's own Entra display name, for the Who
+// popup's "Me" button -- populated once via /api/me in mount(), same
+// shared-endpoint convention TC Elite Rollout's/Contract Checks' own
+// client.js already use for "who am I" (see this file's own showWhoPopup()
+// for the "Me" button itself).
+let currentUserFirstName = '';
+
 // Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) -- a genuinely separate data
 // source from the main Inbox's own `messages` array (a different
 // mailbox entirely), so it gets its OWN module-scope cache, same
@@ -664,6 +671,7 @@ function showWhoPopup(anchorEl, currentWho, onSave) {
   popup.innerHTML = `
     <input type="text" class="hdm-who-popup-input" placeholder="Who is handling this email?" value="${escapeHtml(currentWho)}" />
     <div class="hdm-who-popup-actions">
+      <button type="button" class="hdm-who-popup-me">Me</button>
       <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-who-popup-save">Save</button>
       <button type="button" class="hdm-who-popup-clear">Clear</button>
       <button type="button" class="hdm-who-popup-cancel">Cancel</button>
@@ -699,6 +707,13 @@ function showWhoPopup(anchorEl, currentWho, onSave) {
       onSave(input.value);
     }
   };
+  popup.querySelector('.hdm-who-popup-me').addEventListener('click', (e) => {
+    e.stopPropagation();
+    // One click, by request -- fills AND saves/closes immediately, same
+    // as Clear, rather than leaving it for a separate Save press.
+    close();
+    onSave(currentUserFirstName);
+  });
   popup.querySelector('.hdm-who-popup-save').addEventListener('click', (e) => {
     e.stopPropagation();
     close();
@@ -751,6 +766,17 @@ export function mount(container) {
   refreshButton.addEventListener('click', () => loadMessages());
   learnedRulesButton.addEventListener('click', () => openRulesManagementModal());
   activityLogButton.addEventListener('click', () => openActivityLogWindow());
+
+  fetch('/api/me')
+    .then((res) => res.json())
+    .then((data) => {
+      currentUserFirstName = data.user?.name ? data.user.name.split(' ')[0] : '';
+    })
+    .catch(() => {
+      // Non-essential -- the Who popup's "Me" button just stays a no-op if
+      // this fails, same "degrade quietly" treatment Contract Checks' own
+      // /api/me call gets for its admin-gate check.
+    });
 
   function renderTabs(messages) {
     tabsEl.hidden = false;
@@ -1159,11 +1185,17 @@ export function mount(container) {
     group.innerHTML = `
       <table class="hdm-table">
         <thead>
+          <tr class="hdm-bulk-row">
+            <th colspan="6" class="hdm-bulk-bar-count">
+              <span class="hdm-mymail-bulk-count-text">No messages selected</span>
+              <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-mymail-bulk-append-btn" disabled>Append to Ticket</button>
+            </th>
+          </tr>
           <tr class="shaded-row">
             <th>Received</th>
             <th>From</th>
             <th>To</th>
-            <th>Ticket</th>
+            <th><input type="checkbox" class="hdm-mymail-select-all" title="Select all" /> Ticket</th>
             <th>Subject</th>
             <th class="hdm-col-center">Files</th>
           </tr>
@@ -1191,6 +1223,7 @@ export function mount(container) {
           <input type="text" class="hdm-ticket-input hdm-mymail-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
           <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-mymail-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create/Add to Ticket">+</button>
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
+          <input type="checkbox" class="hdm-mymail-bulk-checkbox" data-id="${escapeHtml(m.id)}" title="Select for bulk Append to Ticket"${isValidTicketNumber(m.ticket) ? '' : ' hidden'} />
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${subjectHtml}${m.hasAttachments ? ' &#128206;' : ''}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
@@ -1207,8 +1240,25 @@ export function mount(container) {
     group.querySelectorAll('.hdm-mymail-ticket-input').forEach((input) => {
       const row = input.closest('tr');
       const openBtn = row?.querySelector('.hdm-open-ticket-btn');
+      const bulkBox = row?.querySelector('.hdm-mymail-bulk-checkbox');
+      // The bulk checkbox tracks the same live/saved validity the Open
+      // button already does -- a ticket number typed in but not yet
+      // valid (or cleared) can't be bulk-appended to, same reasoning as
+      // Open not showing for it. Unchecking+updating when it's hidden
+      // mid-edit stops a stale selection surviving an edit that made the
+      // row no longer eligible.
+      const syncBulkBox = (valid) => {
+        if (!bulkBox) return;
+        bulkBox.hidden = !valid;
+        if (!valid && bulkBox.checked) {
+          bulkBox.checked = false;
+          bulkBox.dispatchEvent(new Event('change'));
+        }
+      };
       input.addEventListener('input', () => {
-        if (openBtn) openBtn.hidden = !isValidTicketNumber(input.value);
+        const valid = isValidTicketNumber(input.value);
+        if (openBtn) openBtn.hidden = !valid;
+        syncBulkBox(valid);
       });
       const saveTicket = async () => {
         const m = lastMyMailMessages.find((x) => x.id === input.dataset.id);
@@ -1225,11 +1275,15 @@ export function mount(container) {
           if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
           m.ticket = data.ticket;
           input.value = data.ticket;
-          if (openBtn) openBtn.hidden = !isValidTicketNumber(data.ticket);
+          const valid = isValidTicketNumber(data.ticket);
+          if (openBtn) openBtn.hidden = !valid;
+          syncBulkBox(valid);
         } catch (err) {
           alert(`Error saving ticket: ${err.message}`);
           input.value = m.ticket || '';
-          if (openBtn) openBtn.hidden = !isValidTicketNumber(m.ticket);
+          const valid = isValidTicketNumber(m.ticket);
+          if (openBtn) openBtn.hidden = !valid;
+          syncBulkBox(valid);
         }
       };
       input.addEventListener('blur', saveTicket);
@@ -1299,6 +1353,108 @@ export function mount(container) {
         isHovering = false;
         if (hoverTimer) clearTimeout(hoverTimer);
       });
+    });
+
+    // Bulk Append to Ticket (by request, Dec 2026) -- a checkbox only
+    // ever shows on a row whose Ticket column already holds a validly
+    // formatted number (syncBulkBox() above keeps that true live, not
+    // just on initial render), since "Append" only makes sense against
+    // an existing ticket -- there's no bulk Create here, every row
+    // targets its OWN already-set ticket number, not one shared
+    // destination like the main Inbox's bulk Move row.
+    const bulkCheckboxes = () => [...group.querySelectorAll('.hdm-mymail-bulk-checkbox:not([hidden])')];
+    const selectAllBox = group.querySelector('.hdm-mymail-select-all');
+    const bulkAppendBtn = group.querySelector('.hdm-mymail-bulk-append-btn');
+    const bulkCountText = group.querySelector('.hdm-mymail-bulk-count-text');
+
+    function updateMyMailSelectionState() {
+      const boxes = bulkCheckboxes();
+      const checked = boxes.filter((cb) => cb.checked);
+      if (bulkCountText) {
+        bulkCountText.textContent = checked.length === 0 ? 'No messages selected' : `${checked.length} selected`;
+      }
+      if (bulkAppendBtn) bulkAppendBtn.disabled = checked.length === 0;
+      if (selectAllBox) {
+        selectAllBox.checked = boxes.length > 0 && checked.length === boxes.length;
+        selectAllBox.indeterminate = checked.length > 0 && checked.length < boxes.length;
+      }
+    }
+
+    selectAllBox?.addEventListener('change', () => {
+      bulkCheckboxes().forEach((cb) => (cb.checked = selectAllBox.checked));
+      updateMyMailSelectionState();
+    });
+    bulkCheckboxes().forEach((cb) => cb.addEventListener('change', updateMyMailSelectionState));
+
+    // Appends ONE message to whatever ticket number is already sitting in
+    // its own row (never a shared destination), using the exact same
+    // "no change unless explicitly set" defaults the Add to Ticket modal
+    // itself opens with before anyone touches a preset or field -- there's
+    // no per-message modal in a bulk run to ask about any of that, so
+    // every selected email just gets its body added as a note, nothing
+    // else on the ticket touched. `silent` mirrors moveOne()'s own
+    // convention above: the bulk caller reports one combined failure
+    // count instead of one alert per message.
+    async function appendOneToTicket(messageId, silent) {
+      const m = lastMyMailMessages.find((x) => x.id === messageId);
+      if (!m || !isValidTicketNumber(m.ticket)) return false;
+      try {
+        const note = await getMyMailBodyPreviewText(m).catch((err) => `(Could not load email body: ${err.message})`);
+        const res = await fetch(`/api/helpdesk-mailbox/my-mail-messages/${encodeURIComponent(m.id)}/add-to-ticket`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ticketNumber: m.ticket,
+            note,
+            additionalNote: '',
+            includeAdditionalNoteInDescription: false,
+            includeAdditionalNoteInResolution: false,
+            status: null,
+            priority: null,
+            assignedResourceId: null,
+            dueDate: null,
+            includeAttachments: true,
+            presetUsed: null,
+            internetMessageId: m.internetMessageId || null,
+            subject: m.subject || null,
+            fromAddress: m.fromAddress || null,
+            categories: m.categories || [],
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        return true;
+      } catch (err) {
+        if (silent) console.error(`Helpdesk Inbound: bulk append failed for message ${messageId}:`, err.message);
+        else alert(`Error appending to ticket: ${err.message}`);
+        return false;
+      }
+    }
+
+    bulkAppendBtn?.addEventListener('click', () => {
+      const checked = bulkCheckboxes().filter((cb) => cb.checked);
+      if (checked.length === 0) return;
+      const count = checked.length;
+      showMoveConfirmPopup(
+        bulkAppendBtn,
+        `Append ${count} email${count === 1 ? '' : 's'} to ${count === 1 ? 'its own ticket' : 'their own tickets'}?`,
+        'hdm-move-btn--green',
+        async () => {
+          bulkAppendBtn.disabled = true;
+          bulkCheckboxes().forEach((cb) => (cb.disabled = true));
+          let failed = 0;
+          for (const cb of checked) {
+            const ok = await appendOneToTicket(cb.dataset.id, /* silent */ true);
+            if (!ok) failed++;
+          }
+          bulkCheckboxes().forEach((cb) => (cb.disabled = false));
+          updateMyMailSelectionState();
+          if (failed > 0) {
+            alert(`${failed} of ${count} selected email${count === 1 ? '' : 's'} failed to append -- check the console, or try again.`);
+          }
+        },
+        'Append'
+      );
     });
   }
 
@@ -3637,12 +3793,14 @@ export function mount(container) {
         ${
           config.appendPresets.length
             ? `<div class="hdm-ticket-presets">
+                <span class="hdm-ticket-presets-label">Presets:</span>
                 ${config.appendPresets
                   .map((p) => {
                     const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
                     return `<button type="button" class="button-link button-link--small hdm-ticket-append-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
                   })
                   .join('')}
+                <span class="hdm-ticket-presets-hint">... You can still edit the details below</span>
               </div>`
             : ''
         }
@@ -3779,21 +3937,27 @@ export function mount(container) {
 
       body.innerHTML = `
         ${modeSwitcherHtml()}
-        <div class="hdm-ticket-presets">
-          ${config.presets
-            .map((p) => {
-              // The real dashboard-wide "faded pill" convention (by
-              // request -- these looked like the Move buttons' solid
-              // fill before, not like Contract Checks' own buttons):
-              // color-mix 15% tint as background, the colour itself as
-              // text -- the exact formula .cc-subs-expiring-btn--alert
-              // and every other .text-highlight-* pill on this dashboard
-              // already uses, not a fresh one-off look.
-              const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
-              return `<button type="button" class="button-link button-link--small hdm-ticket-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
-            })
-            .join('')}
-        </div>
+        ${
+          config.presets.length
+            ? `<div class="hdm-ticket-presets">
+                <span class="hdm-ticket-presets-label">Presets:</span>
+                ${config.presets
+                  .map((p) => {
+                    // The real dashboard-wide "faded pill" convention (by
+                    // request -- these looked like the Move buttons' solid
+                    // fill before, not like Contract Checks' own buttons):
+                    // color-mix 15% tint as background, the colour itself as
+                    // text -- the exact formula .cc-subs-expiring-btn--alert
+                    // and every other .text-highlight-* pill on this dashboard
+                    // already uses, not a fresh one-off look.
+                    const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
+                    return `<button type="button" class="button-link button-link--small hdm-ticket-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
+                  })
+                  .join('')}
+                <span class="hdm-ticket-presets-hint">... You can still edit the details below</span>
+              </div>`
+            : ''
+        }
         <div class="hdm-ticket-form">
           <div class="hdm-ticket-form-row">
             <span class="hdm-ticket-company-line">${companyLine}</span>
