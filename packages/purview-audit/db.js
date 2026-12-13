@@ -247,6 +247,26 @@ db.exec(`
 `);
 db.exec('CREATE INDEX IF NOT EXISTS idx_activity_log_investigation ON activity_log(investigation_id)');
 
+// Watch section's own tunable detection settings (by request, Dec 2026,
+// "is this configurable... do you think we've done enough") -- global
+// (not per-investigation, unlike everything above), admin-only to edit
+// (see routes/analysis.js's own isDashboardAdmin gate), same flat
+// key/value-JSON shape the SaaS Alerts Smart View design already settled
+// on for its own scoring_config. Only covers the three Watch signals
+// that were genuinely unverified/arbitrary when first built
+// (analysis/watch.js's own WATCH_CONFIG_DEFAULTS) -- Sign-in, Bulk ZIP,
+// Concentrated Download and External Sharing stay on their existing,
+// already-verified-against-real-data logic, unaffected by this table.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS watch_config (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT,
+    updated_by_email TEXT,
+    updated_by_name TEXT
+  );
+`);
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -612,6 +632,34 @@ function listActivityLog(investigationId) {
   return db.prepare('SELECT * FROM activity_log WHERE investigation_id = ? ORDER BY at ASC').all(investigationId);
 }
 
+// ---- watch_config ----
+
+function getWatchConfig() {
+  const rows = db.prepare('SELECT key, value_json FROM watch_config').all();
+  const out = {};
+  for (const r of rows) {
+    try {
+      out[r.key] = JSON.parse(r.value_json);
+    } catch (err) {
+      // Malformed stored value -- skip it, let the caller's own default
+      // for this key stand in rather than throwing the whole config read.
+    }
+  }
+  return out;
+}
+
+function setWatchConfig(values, updatedByEmail, updatedByName) {
+  const at = nowIso();
+  const stmt = db.prepare(`
+    INSERT INTO watch_config (key, value_json, updated_at, updated_by_email, updated_by_name)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at, updated_by_email = excluded.updated_by_email, updated_by_name = excluded.updated_by_name
+  `);
+  for (const [key, value] of Object.entries(values)) {
+    stmt.run(key, JSON.stringify(value), at, updatedByEmail || null, updatedByName || null);
+  }
+}
+
 // ---- deletion ----
 
 // Permanently removes an investigation and everything evidentiary about
@@ -666,5 +714,7 @@ module.exports = {
   listAiCallLog,
   logActivity,
   listActivityLog,
+  getWatchConfig,
+  setWatchConfig,
   deleteInvestigation,
 };

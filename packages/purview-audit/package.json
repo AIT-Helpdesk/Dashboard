@@ -12,6 +12,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.70.0",
     "@dashboard/autotask-client": "*",
+    "@dashboard/shell": "*",
     "axios": "^1.7.2",
     "express": "^4.19.2",
     "multer": "^2.0.0",

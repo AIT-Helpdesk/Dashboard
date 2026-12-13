@@ -1,7 +1,7 @@
 // Shared by the Analysis tab's own Search section (routes/analysis.js's
 // GET /events) and Run Analysis (run-analysis.js) -- the same Date
-// Range/UserId/Operation search criteria (by request, Dec 2026) scope
-// both, so a filtered Run Analysis computes findings over the same
+// Range/UserId/Workload/Operation search criteria (by request, Dec 2026)
+// scope both, so a filtered Run Analysis computes findings over the same
 // subset the Events table is showing, not always the whole
 // investigation regardless of what's been searched for.
 function applyEventFilters(events, filters) {
@@ -24,6 +24,9 @@ function applyEventFilters(events, filters) {
   if (filters.userId) {
     const needle = filters.userId.toLowerCase();
     result = result.filter((e) => (e.user_id || '').toLowerCase().includes(needle));
+  }
+  if (filters.workload) {
+    result = result.filter((e) => e.workload === filters.workload);
   }
   if (filters.operations && filters.operations.length > 0) {
     const set = new Set(filters.operations);

@@ -16,4 +16,9 @@ module.exports = {
   // Repeated access -- "repeated" means 3 or more events against the
   // same (account, object) pair.
   repeatedAccessMinCount: 3,
+  // Watch section's own thresholds (Large Deletes/Large Mail Moves,
+  // Mailbox Rule operation list) deliberately do NOT live here -- they're
+  // admin-editable via db.js's watch_config table, with their defaults
+  // in analysis/watch.js's own WATCH_CONFIG_DEFAULTS, not duplicated in
+  // this shared file.
 };

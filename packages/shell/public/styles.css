@@ -6723,6 +6723,17 @@ tr.row-text-highlight-blue td {
 .history-modal-panel.pa-evidence-modal-panel {
   max-width: min(48rem, 90vw);
 }
+/* M365 Audit Analysis's own "Finding Evidence" popup
+   (openFindingEvidenceModal(), purview-audit/client.js) -- wider still
+   than .pa-evidence-modal-panel above, by request ("this popup window
+   needs to be much wider"): its own events table is 5 columns across
+   (Time/Account/Operation/File-Object/IP), not the single-event
+   vertical table .pa-evidence-modal-panel holds, so it was scrolling
+   horizontally at the shared 30rem default. Compound selector, same
+   equal-specificity reasoning as every other widened modal above. */
+.history-modal-panel.pa-finding-evidence-modal-panel {
+  max-width: min(64rem, 90vw);
+}
 
 /* Every Tickets Dashboard widget card is clickable now (openTicketsModal(),
    client.js) -- cursor + a subtle border/shadow lift on hover is the only
@@ -14820,6 +14831,80 @@ tr.accrued-time-yellow-row th {
   color: var(--muted);
   margin-top: 0.25rem;
 }
+/* Watch section (by request, Dec 2026, "a new section above the Activity
+   Clusters showing known Watch activities") -- same card grid as the
+   Summary cards above, but each card is its own <button> (clickable
+   drill-down into the matching events) rather than a plain <div>. A hit
+   (count > 0) shades red, the same #dc2626 "needs a closer look" red
+   .mtg-card--warning already uses dashboard-wide, not a new one-off
+   colour; a clean check (count === 0) stays plain and disabled -- shown
+   rather than hidden, since the point of this section is showing what
+   WAS checked. */
+.purview-audit-watch-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.purview-audit-watch-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  text-align: center;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.purview-audit-watch-card:disabled {
+  cursor: default;
+}
+.purview-audit-watch-card--hit {
+  border-color: #dc2626;
+  background: color-mix(in srgb, #dc2626 8%, var(--card));
+}
+.purview-audit-watch-card--hit:hover {
+  border-color: #dc2626;
+}
+.purview-audit-watch-card-value {
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+.purview-audit-watch-card--hit .purview-audit-watch-card-value {
+  color: #dc2626;
+}
+.purview-audit-watch-card-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 0.25rem;
+}
+/* Sequences (by request, Dec 2026) -- one card per matched cross-
+   category chain, plain bordered box same shell as
+   .purview-audit-finding-card, just not a flex row (a step list needs
+   to wrap onto its own line at phone width, a flex row of two things
+   doesn't). */
+.purview-audit-sequence-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 0.5rem;
+}
+.purview-audit-sequence-card:last-child {
+  margin-bottom: 0;
+}
+.purview-audit-sequence-card-header {
+  margin-bottom: 0.3rem;
+}
+.purview-audit-sequence-steps {
+  margin-bottom: 0.3rem;
+}
+.purview-audit-sequence-step-time {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.purview-audit-sequence-arrow {
+  color: var(--muted);
+  margin: 0 0.2rem;
+}
 /* Analysis tab's own Search section (by request, Dec 2026) -- "Box it
    all so that it's clear it all sits together": same bordered-box
    recipe as .lr-section-box, sitting between the summary cards and the
@@ -14839,6 +14924,49 @@ tr.accrued-time-yellow-row th {
 .purview-audit-search-box .date-form-row:last-child {
   margin-bottom: 0;
 }
+/* Filter By labels (Date Range/User/Workload/Operation), by request --
+   blue/bold to stand out from the shared .date-form label's own plain
+   muted look, plus a trailing colon (added via ::after rather than
+   editing each label's own text in client.js, so it's one rule instead
+   of four near-identical string edits). Compound selector
+   (.purview-audit-search-box .date-form label), not just `.date-form
+   label` -- scoped to this page's own Search box, not every other
+   .date-form on the dashboard that reuses the same shared class. */
+.purview-audit-search-box .date-form label {
+  color: var(--accent);
+  font-weight: 700;
+}
+.purview-audit-search-box .date-form label::after {
+  content: ':';
+}
+/* The plain "to" between the Date Range's two date pickers, by request --
+   same blue/bold treatment as the Filter By labels just above, so it
+   reads as a labelled connector rather than stray lowercase text. */
+.purview-audit-search-box .pa-search-date-to-label {
+  color: var(--accent);
+  font-weight: 700;
+}
+/* UserId/Workload stacked at left, Operation beside them with its own
+   label on top rather than mid-height beside the tall multi-select (by
+   request, Dec 2026 -- the Operation list got a lot taller once it was
+   grouped Record Type -> Operation, which left "Operation" sitting
+   awkwardly halfway down next to it at the old single-row layout). */
+.pa-search-user-operation-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.5rem;
+  margin-bottom: 0.5rem;
+}
+.pa-search-user-workload-col {
+  display: flex;
+  flex-direction: column;
+}
+.pa-search-operation-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.purview-audit-search-box select:not([multiple]),
 .purview-audit-search-box input[type="text"] {
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--border);
@@ -14889,6 +15017,50 @@ tr.accrued-time-yellow-row th {
   border-radius: 8px;
   padding: 0.6rem 0.9rem;
   margin-bottom: 0.5rem;
+}
+/* Activity Clusters grouped by category (by request, Dec 2026 -- a large
+   investigation can produce dozens of findings in one category, e.g.
+   "Repeated Access" once per file/user combination, which used to read as
+   a wall of identical bold prefixes). One heading per group instead of a
+   per-card category prefix. */
+.purview-audit-finding-group {
+  margin-bottom: 1.25rem;
+}
+.purview-audit-finding-group:last-child {
+  margin-bottom: 0;
+}
+/* Header row now also carries the minimize/maximize toggle (by request,
+   Dec 2026, "allow minimize and maximize and start minimized for each
+   cluster type") -- border/spacing moved here from the title itself,
+   which no longer sits alone in the row. Toggle sits right next to the
+   title (flex-start + gap), not space-between's "way over on the right",
+   by further request. */
+.purview-audit-finding-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--border);
+}
+/* Bolder and boxed, by request ("bold these and put them in a square'ish
+   box to make them more obvious") -- own compound selector, not a change
+   to the shared .wsp-icon-btn itself (dashboard-wide plain icon-button
+   look used by many other pages' own toggles/edit buttons). Two classes,
+   not one, for the specificity this stylesheet's other .wsp-icon-btn
+   overrides already need to win over the shared single-class rule. */
+.wsp-icon-btn.purview-audit-finding-toggle-btn {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.1rem 0.4rem;
+  font-weight: 700;
+  font-size: 0.95rem;
+  line-height: 1.2;
+}
+.purview-audit-finding-group-title {
+  margin: 0;
+  font-size: 0.95rem;
 }
 .purview-audit-report-editor {
   max-width: 760px;

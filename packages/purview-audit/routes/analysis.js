@@ -4,12 +4,64 @@ const db = require('../db');
 const { runDeterministicAnalysis } = require('../analysis/run-analysis');
 const { applyEventFilters } = require('../analysis/event-filters');
 const { DOWNLOAD_OPERATIONS, SHARING_OPERATIONS } = require('../analysis/operations');
+const { buildWatchSummary, WATCH_CONFIG_DEFAULTS } = require('../analysis/watch');
+const { detectSequences } = require('../analysis/sequences');
+const DEFAULT_CONFIG = require('../analysis/config');
+const { isDashboardAdmin } = require('@dashboard/shell/registry.js');
+
+// Watch's three editable signals (Mailbox Rule/Large Deletes/Large Mail
+// Moves), defaults merged with whatever's actually stored in
+// db.js's watch_config -- a partially-stored override (e.g. only
+// largeDeleteMinCount was ever saved) still gets every OTHER field's
+// real default, never undefined.
+function effectiveWatchConfig() {
+  return { ...WATCH_CONFIG_DEFAULTS, ...db.getWatchConfig() };
+}
 
 // Same rule client.js's own isLikelyUrl() uses for the Events table's Link
 // column -- ObjectId is a real SharePoint/OneDrive URL for download
 // operations, some other opaque id for everything else.
 function isLikelyUrl(value) {
   return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
+// Exchange-family events' own ObjectId is a mailbox GUID, not anything a
+// technician can read (by request, Dec 2026 -- "should show the item...
+// Sender, Recipient, Subject if possible"). Confirmed live against this
+// dashboard's own real sample data (not guessed): MailSubmission carries
+// Subject/P1Sender/P2Sender/Recipients at AuditData's top level (none of
+// those are in field-extractor.js's MAPPED_AUDIT_DATA_KEYS, so they land
+// in extra_fields_json); ExchangeAdmin (a cmdlet run, not a mail item) has
+// no Subject at all, just a Parameters name/value array describing what
+// was configured -- summarized instead, since there's no mail item to
+// name. Real ExchangeItem/ExchangeItemGroup/ExchangeAggregatedOperation
+// events aren't present in any sample pulled so far, so this only acts on
+// them if they also happen to carry one of these same confirmed field
+// names -- never a guessed field name for a schema never seen live.
+const EXCHANGE_ITEM_RECORD_TYPES = new Set(['ExchangeAdmin', 'ExchangeItem', 'ExchangeItemGroup', 'ExchangeAggregatedOperation', 'MailSubmission']);
+function deriveExchangeItemIdentity(e) {
+  if (!EXCHANGE_ITEM_RECORD_TYPES.has(e.record_type)) return null;
+  let extra;
+  try {
+    extra = JSON.parse(e.extra_fields_json || '{}');
+  } catch {
+    return null;
+  }
+  if (extra.Subject) {
+    const sender = extra.P2Sender || extra.P1Sender || null;
+    const recipients = Array.isArray(extra.Recipients) ? extra.Recipients.join(', ') : null;
+    const parts = [`"${extra.Subject}"`];
+    if (sender) parts.push(`From: ${sender}`);
+    if (recipients) parts.push(`To: ${recipients}`);
+    return parts.join(' -- ');
+  }
+  if (Array.isArray(extra.Parameters) && extra.Parameters.length > 0) {
+    return extra.Parameters
+      .filter((p) => p && p.Name)
+      .map((p) => `${p.Name}: ${p.Value}`)
+      .join('; ');
+  }
+  return null;
 }
 
 const router = express.Router();
@@ -29,6 +81,7 @@ function filtersFromQuery(query) {
     dateFrom: query.dateFrom ? String(query.dateFrom).trim() : null,
     dateTo: query.dateTo ? String(query.dateTo).trim() : null,
     userId: query.userId ? String(query.userId).trim() : null,
+    workload: query.workload ? String(query.workload).trim() : null,
     operations,
   };
 }
@@ -38,6 +91,7 @@ function filtersFromBody(body) {
     dateFrom: body?.dateFrom ? String(body.dateFrom).trim() : null,
     dateTo: body?.dateTo ? String(body.dateTo).trim() : null,
     userId: body?.userId ? String(body.userId).trim() : null,
+    workload: body?.workload ? String(body.workload).trim() : null,
     operations,
   };
 }
@@ -46,7 +100,7 @@ function filtersFromBody(body) {
 // field just happens to be empty," so a no-criteria run is stored/treated
 // as unfiltered (null), not as an empty-but-present filter set.
 function filtersAreEmpty(f) {
-  return !f.dateFrom && !f.dateTo && !f.userId && f.operations.length === 0;
+  return !f.dateFrom && !f.dateTo && !f.userId && !f.workload && f.operations.length === 0;
 }
 
 function eventToJson(e) {
@@ -64,6 +118,7 @@ function eventToJson(e) {
     userAgent: e.user_agent,
     objectId: e.object_id,
     sourceFileName: e.source_file_name,
+    itemIdentity: deriveExchangeItemIdentity(e),
     sourceRelativeUrl: e.source_relative_url,
     siteUrl: e.site_url,
     applicationId: e.application_id,
@@ -179,6 +234,117 @@ router.get('/investigations/:id/summary', (req, res) => {
   }
 });
 
+// Watch section (by request, Dec 2026, "above the Activity Clusters") --
+// always computed live over the WHOLE investigation (same filters shape
+// as /summary accepts, though the client's own initial load calls this
+// with none), never dependent on Run Analysis having been clicked, same
+// "always current" treatment /summary's own cards already get.
+router.get('/investigations/:id/watch', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    const events = applyEventFilters(db.getEventsForInvestigation(investigationId), filtersFromQuery(req.query));
+    res.json({ items: buildWatchSummary(events, DEFAULT_CONFIG, effectiveWatchConfig()) });
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: watch summary failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Sequences (by request, Dec 2026) -- same "always live, never depends
+// on Run Analysis" treatment as /watch above, and shares its config
+// (effectiveWatchConfig) so a broadened Mailbox Rule/Delete/Mail Move
+// operation list affects Sequences the same way it affects Watch.
+router.get('/investigations/:id/sequences', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    const events = applyEventFilters(db.getEventsForInvestigation(investigationId), filtersFromQuery(req.query));
+    res.json({ matches: detectSequences(events, effectiveWatchConfig()) });
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: sequence detection failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Mirrors routes/evidence.js's own eventDetailJson() -- same full shape
+// (extraFields included) so the Watch drill-down modal can reuse
+// client.js's own exchangeItemIdentity() helper exactly like the Finding
+// Evidence modal already does, rather than a second, thinner shape.
+function watchEventDetailJson(e) {
+  return {
+    id: e.id,
+    creationDateUtc: e.creation_date_utc,
+    creationDateLocal: e.creation_date_local,
+    userId: e.user_id,
+    operation: e.operation,
+    workload: e.workload,
+    recordType: e.record_type,
+    clientIp: e.client_ip,
+    objectId: e.object_id,
+    sourceFileName: e.source_file_name,
+    extraFields: JSON.parse(e.extra_fields_json || '{}'),
+    isParseError: !!e.is_parse_error,
+  };
+}
+router.get('/investigations/:id/watch/:key/events', (req, res) => {
+  const investigationId = Number(req.params.id);
+  const investigation = db.getInvestigation(investigationId);
+  if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
+  try {
+    const events = applyEventFilters(db.getEventsForInvestigation(investigationId), filtersFromQuery(req.query));
+    const item = buildWatchSummary(events, DEFAULT_CONFIG, effectiveWatchConfig()).find((i) => i.key === req.params.key);
+    if (!item) return res.status(404).json({ error: 'Unknown Watch item.' });
+    const idSet = new Set(item.eventIds);
+    const matchingEvents = events.filter((e) => idSet.has(e.id));
+    res.json({ label: item.label, count: item.count, events: matchingEvents.map(watchEventDetailJson) });
+  } catch (err) {
+    console.error('Microsoft 365 Audit Analysis: watch item events failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Watch config (by request, Dec 2026, "is this configurable... do you
+// think we've done enough") -- admin-only to edit, same isDashboardAdmin
+// gate announcements/server.js's own delete route uses, open to any
+// signed-in user to VIEW (so a non-admin tech can at least see what
+// thresholds/operation lists are in effect, same "read-only display +
+// a note why" treatment the SaaS Alerts Smart View design already
+// settled on for its own Scoring Weights tab).
+const WATCH_CONFIG_LIST_KEYS = ['mailboxRuleOperations', 'deleteOperations', 'mailMoveOperations'];
+const WATCH_CONFIG_NUMBER_KEYS = ['largeDeleteWindowMinutes', 'largeDeleteMinCount', 'largeMailMoveWindowMinutes', 'largeMailMoveMinCount'];
+
+router.get('/watch-config', (req, res) => {
+  res.json({ config: effectiveWatchConfig(), defaults: WATCH_CONFIG_DEFAULTS, editable: isDashboardAdmin(req) });
+});
+
+router.put('/watch-config', (req, res) => {
+  if (!isDashboardAdmin(req)) return res.status(403).json({ error: 'Only the dashboard admin can edit the Watch configuration.' });
+  const body = req.body || {};
+  const values = {};
+  try {
+    for (const key of WATCH_CONFIG_LIST_KEYS) {
+      if (body[key] === undefined) continue;
+      if (!Array.isArray(body[key])) throw new Error(`${key} must be a list of operation names.`);
+      const cleaned = body[key].map((v) => String(v).trim()).filter(Boolean);
+      if (cleaned.length === 0) throw new Error(`${key} needs at least one operation name.`);
+      values[key] = cleaned;
+    }
+    for (const key of WATCH_CONFIG_NUMBER_KEYS) {
+      if (body[key] === undefined) continue;
+      const n = Number(body[key]);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`${key} must be a whole number of at least 1.`);
+      values[key] = n;
+    }
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  db.setWatchConfig(values, req.session.user?.email, req.session.user?.name);
+  res.json({ config: effectiveWatchConfig() });
+});
+
 // Filterable event table (spec section 9). Filtering is done in JS over
 // the full in-memory event list rather than building a dynamic SQL WHERE
 // clause -- this feature's own event counts (hundreds to low thousands
@@ -232,7 +398,7 @@ router.post('/investigations/:id/events/export-xlsx', (req, res) => {
       e.userId || '',
       e.operation || '',
       e.workload || '',
-      e.sourceFileName || e.objectId || '',
+      e.itemIdentity || e.sourceFileName || e.objectId || '',
       isLikelyUrl(e.objectId) ? e.objectId : '',
       e.clientIp || '',
     ]);

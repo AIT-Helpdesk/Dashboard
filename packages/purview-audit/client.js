@@ -37,6 +37,35 @@ function isLikelyUrl(value) {
   return typeof value === 'string' && /^https?:\/\//i.test(value);
 }
 
+// Exchange-family events' own ObjectId is a mailbox GUID, not anything a
+// technician can read (by request, Dec 2026 -- "should show the item...
+// Sender, Recipient, Subject if possible"). Mirrors
+// deriveExchangeItemIdentity() in routes/analysis.js, but working off the
+// extraFields/recordType the Finding Evidence and single-event modals
+// already get back from routes/evidence.js (rather than a server round
+// trip just for this) -- the main Events table itself reads the server's
+// own version (events already carry a computed `itemIdentity`, not
+// extraFields, from /events).
+const EXCHANGE_ITEM_RECORD_TYPES = new Set(['ExchangeAdmin', 'ExchangeItem', 'ExchangeItemGroup', 'ExchangeAggregatedOperation', 'MailSubmission']);
+function exchangeItemIdentity(recordType, extraFields) {
+  if (!EXCHANGE_ITEM_RECORD_TYPES.has(recordType) || !extraFields) return null;
+  if (extraFields.Subject) {
+    const sender = extraFields.P2Sender || extraFields.P1Sender || null;
+    const recipients = Array.isArray(extraFields.Recipients) ? extraFields.Recipients.join(', ') : null;
+    const parts = [`"${extraFields.Subject}"`];
+    if (sender) parts.push(`From: ${sender}`);
+    if (recipients) parts.push(`To: ${recipients}`);
+    return parts.join(' -- ');
+  }
+  if (Array.isArray(extraFields.Parameters) && extraFields.Parameters.length > 0) {
+    return extraFields.Parameters
+      .filter((p) => p && p.Name)
+      .map((p) => `${p.Name}: ${p.Value}`)
+      .join('; ');
+  }
+  return null;
+}
+
 function formatDateTime(iso) {
   if (!iso) return '--';
   const d = new Date(iso);
@@ -1023,6 +1052,88 @@ function summaryCardsHtml(s) {
   return `<div class="purview-audit-summary-cards">${CARDS.map(([label2, value]) => `<div class="purview-audit-summary-card"><div class="purview-audit-summary-card-value">${value}</div><div class="purview-audit-summary-card-label">${escapeHtml(label2)}</div></div>`).join('')}</div>`;
 }
 
+// Watch section (by request, Dec 2026, "a new section above the Activity
+// Clusters showing known Watch activities") -- same card shell as the
+// Summary cards above, but clickable (drills into the matching events)
+// and visually flagged when a card actually hit (count > 0) vs. a clean
+// check (count === 0) -- the point of this section is showing what WAS
+// checked, so a zero is still shown, just not flagged.
+function watchCardsHtml(items) {
+  return `<div class="purview-audit-watch-cards">${items
+    .map(
+      (item) => `
+    <button type="button" class="purview-audit-watch-card${item.count > 0 ? ' purview-audit-watch-card--hit' : ''}" data-watch-key="${escapeHtml(item.key)}" data-watch-label="${escapeHtml(item.label)}" title="View matching events"${item.count === 0 ? ' disabled' : ''}>
+      <div class="purview-audit-watch-card-value">${item.count}</div>
+      <div class="purview-audit-watch-card-label">${escapeHtml(item.label)}</div>
+    </button>`
+    )
+    .join('')}</div>`;
+}
+
+function renderWatchSummary(watchAreaEl, investigation, items, collapsedState, onConfigSaved) {
+  const bodyEl = renderSectionShell(watchAreaEl, {
+    title: 'Watch',
+    collapsedState,
+    bodyHtml: `
+      ${watchCardsHtml(items)}
+      <button type="button" id="pa-watch-config-button" class="button-link button-link--small">Configure Watch thresholds</button>
+    `,
+  });
+  bodyEl.querySelectorAll('[data-watch-key]').forEach((btn) => {
+    btn.addEventListener('click', () => openWatchEvidenceModal(investigation.id, btn.dataset.watchKey, btn.dataset.watchLabel));
+  });
+  bodyEl.querySelector('#pa-watch-config-button').addEventListener('click', () => openWatchConfigModal(onConfigSaved));
+}
+
+function formatHoursSpan(hours) {
+  const minutes = Math.round(hours * 60);
+  if (minutes < 60) return `${minutes} minute(s)`;
+  if (hours < 48) return `${(Math.round(hours * 10) / 10).toFixed(1)} hour(s)`;
+  return `${(Math.round((hours / 24) * 10) / 10).toFixed(1)} day(s)`;
+}
+
+// Sequences (by request, Dec 2026, "are we identifying clusters of
+// different activities that indicate a sequence of events") -- a NEW
+// section, below Watch, correlating DIFFERENT categories together per
+// user in order (analysis/sequences.js), unlike Watch or Activity
+// Clusters which are each single-category. Always live, same treatment
+// as Watch. No drill-down modal here (yet) -- each step's event id is
+// in the data but there's no per-user evidence view to open it into;
+// the step's own time/operation is shown inline instead.
+function renderSequences(sequencesAreaEl, matches, collapsedState) {
+  const hasMatches = matches && matches.length > 0;
+  renderSectionShell(sequencesAreaEl, {
+    title: `Sequences (${hasMatches ? matches.length : 0})`,
+    collapsedState,
+    bodyHtml: `
+      <p class="status">Cross-category chains per user, earliest-valid-chain match within each sequence's own time window. "Sign-in" means ANY successful sign-in -- this tool has no IP geolocation, so a match below is not proof a sign-in itself was from an unexpected location, only that these steps happened in this order.</p>
+      ${
+        hasMatches
+          ? `<div class="results">
+              ${matches
+                .map(
+                  (m) => `
+                <div class="purview-audit-sequence-card">
+                  <div class="purview-audit-sequence-card-header"><strong>${escapeHtml(m.sequenceName)}</strong> -- ${escapeHtml(m.userId)}</div>
+                  <div class="purview-audit-sequence-steps">
+                    ${m.steps
+                      .map(
+                        (s, i) => `
+                      <span class="purview-audit-sequence-step">${escapeHtml(s.label)} <span class="purview-audit-sequence-step-time">(${escapeHtml(formatDateTime(s.time))})</span></span>${i < m.steps.length - 1 ? ' <span class="purview-audit-sequence-arrow">&rarr;</span> ' : ''}`
+                      )
+                      .join('')}
+                  </div>
+                  <div class="status">Span: ${escapeHtml(formatHoursSpan(m.spanHours))}</div>
+                </div>`
+                )
+                .join('')}
+            </div>`
+          : '<p class="status">No multi-step sequences matched.</p>'
+      }
+    `,
+  });
+}
+
 // Collapsible "section" shell shared by Summary/Activity Clusters/Events
 // (by request, Dec 2026, "allow minimising the section") -- a header
 // (title, optional Export, Minimize/Maximize toggle) wrapping a body
@@ -1146,6 +1257,7 @@ function buildFilterQueryString(filters) {
   if (filters?.dateFrom) params.set('dateFrom', filters.dateFrom);
   if (filters?.dateTo) params.set('dateTo', filters.dateTo);
   if (filters?.userId) params.set('userId', filters.userId);
+  if (filters?.workload) params.set('workload', filters.workload);
   for (const op of filters?.operations || []) params.append('operations', op);
   return params.toString();
 }
@@ -1166,17 +1278,25 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
           <label for="pa-search-date-from">Date Range</label>
           <input type="date" id="pa-search-date-from" />
           <input type="time" id="pa-search-time-from" value="00:00" />
-          <span>to</span>
+          <span class="pa-search-date-to-label">to</span>
           <input type="date" id="pa-search-date-to" />
           <input type="time" id="pa-search-time-to" />
         </div>
-        <div class="date-form-row">
-          <label for="pa-search-userid">UserId</label>
-          <input type="text" id="pa-search-userid" placeholder="e.g. jane@client.com" />
-        </div>
-        <div class="date-form-row">
-          <label for="pa-search-operation">Operation</label>
-          <select id="pa-search-operation" multiple size="6"></select>
+        <div class="pa-search-user-operation-row">
+          <div class="pa-search-user-workload-col">
+            <div class="date-form-row">
+              <label for="pa-search-userid">UserId</label>
+              <input type="text" id="pa-search-userid" placeholder="e.g. jane@client.com" />
+            </div>
+            <div class="date-form-row">
+              <label for="pa-search-workload">Workload</label>
+              <select id="pa-search-workload"><option value="">(All)</option></select>
+            </div>
+          </div>
+          <div class="pa-search-operation-col">
+            <label for="pa-search-operation">Operation</label>
+            <select id="pa-search-operation" multiple size="10"></select>
+          </div>
         </div>
         <div class="date-form-row">
           <button type="button" id="pa-search-button" class="button-link button-link--small">Search</button>
@@ -1193,6 +1313,8 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
       <button type="button" id="pa-run-analysis-button" class="button-link button-link--small refresh-button--emphasis">Run Analysis</button>
       <span id="pa-analysis-status" class="status"></span>
     </div>
+    <div id="pa-watch-area"></div>
+    <div id="pa-sequences-area"></div>
     <div id="pa-findings-area"></div>
     <div id="pa-events-area"></div>
   `;
@@ -1258,28 +1380,42 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
   });
 
   const summaryEl = panelEl.querySelector('#pa-summary');
+  const watchAreaEl = panelEl.querySelector('#pa-watch-area');
+  const sequencesAreaEl = panelEl.querySelector('#pa-sequences-area');
   const eventsAreaEl = panelEl.querySelector('#pa-events-area');
   if (!sourceFiles || sourceFiles.length === 0) {
     summaryEl.hidden = true;
+    watchAreaEl.innerHTML = '';
+    sequencesAreaEl.innerHTML = '';
     eventsAreaEl.innerHTML = '';
     return;
   }
 
   summaryEl.innerHTML = '<p class="status">Loading summary...</p>';
+  watchAreaEl.innerHTML = '<p class="status">Loading watch summary...</p>';
+  sequencesAreaEl.innerHTML = '<p class="status">Loading sequences...</p>';
   eventsAreaEl.innerHTML = '<p class="status">Loading events...</p>';
 
-  let summary, eventsData;
+  let summary, eventsData, watchData, sequencesData;
   try {
-    const [summaryRes, eventsRes] = await Promise.all([
+    const [summaryRes, eventsRes, watchRes, sequencesRes] = await Promise.all([
       fetch(`/api/purview-audit/investigations/${investigation.id}/summary`),
       fetch(`/api/purview-audit/investigations/${investigation.id}/events`),
+      fetch(`/api/purview-audit/investigations/${investigation.id}/watch`),
+      fetch(`/api/purview-audit/investigations/${investigation.id}/sequences`),
     ]);
     summary = await summaryRes.json();
     if (!summaryRes.ok) throw new Error(summary.error || `Request failed (${summaryRes.status})`);
     eventsData = await eventsRes.json();
     if (!eventsRes.ok) throw new Error(eventsData.error || `Request failed (${eventsRes.status})`);
+    watchData = await watchRes.json();
+    if (!watchRes.ok) throw new Error(watchData.error || `Request failed (${watchRes.status})`);
+    sequencesData = await sequencesRes.json();
+    if (!sequencesRes.ok) throw new Error(sequencesData.error || `Request failed (${sequencesRes.status})`);
   } catch (err) {
     summaryEl.innerHTML = `<p class="status error">Could not load analysis: ${escapeHtml(err.message)}</p>`;
+    watchAreaEl.innerHTML = '';
+    sequencesAreaEl.innerHTML = '';
     eventsAreaEl.innerHTML = '';
     return;
   }
@@ -1298,8 +1434,50 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
     onExport: () => exportSummaryCsv(investigation, summary),
   });
 
+  const watchCollapsedState = { collapsed: false };
+  const sequencesCollapsedState = { collapsed: false };
+  // Re-fetches and re-renders Watch AND Sequences after a Watch
+  // Configuration save (by request, Dec 2026) -- both read the same
+  // admin-editable operation lists, so a change needs to be reflected in
+  // both immediately, not just on the next full tab reload.
+  async function reloadWatchSummary() {
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/watch`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      renderWatchSummary(watchAreaEl, investigation, data.items, watchCollapsedState, onWatchConfigSaved);
+    } catch (err) {
+      watchAreaEl.innerHTML = `<p class="status error">Could not reload Watch: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+  async function reloadSequences() {
+    try {
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/sequences`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      renderSequences(sequencesAreaEl, data.matches, sequencesCollapsedState);
+    } catch (err) {
+      sequencesAreaEl.innerHTML = `<p class="status error">Could not reload Sequences: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+  function onWatchConfigSaved() {
+    reloadWatchSummary();
+    reloadSequences();
+  }
+  renderWatchSummary(watchAreaEl, investigation, watchData.items, watchCollapsedState, onWatchConfigSaved);
+  renderSequences(sequencesAreaEl, sequencesData.matches, sequencesCollapsedState);
+
   const eventsCollapsedState = { collapsed: false };
-  renderEventsTable(eventsAreaEl, investigation, eventsData.events, eventsCollapsedState, null);
+  // Events table's own sort/filter (by request, Dec 2026) -- separate from
+  // the Search box above it: Search scopes which events are fetched from
+  // the server at all, this just sorts/filters that already-fetched set
+  // on screen. Declared once per tab mount (not inside renderEventsTable
+  // itself) so it survives every re-render the Search box triggers.
+  const eventsTableState = {
+    sort: { column: 'time', direction: 'desc' },
+    filters: { time: '', account: '', operation: '', workload: '', recordType: '', file: '', ip: '' },
+  };
+  renderEventsTable(eventsAreaEl, investigation, eventsData.events, eventsCollapsedState, null, eventsTableState);
 
   // Search & Extract (by request, Dec 2026) -- Date Range/UserId/
   // Operation. Run Analysis (below) always reads these fields live and
@@ -1316,6 +1494,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
   const dateToInput = panelEl.querySelector('#pa-search-date-to');
   const timeToInput = panelEl.querySelector('#pa-search-time-to');
   const userIdInput = panelEl.querySelector('#pa-search-userid');
+  const workloadSelect = panelEl.querySelector('#pa-search-workload');
   const operationSelect = panelEl.querySelector('#pa-search-operation');
 
   // "Now" (local wall-clock HH:MM), by request -- the start time field
@@ -1325,10 +1504,67 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
     const d = new Date();
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
-  timeToInput.value = nowTimeString();
+  function todayDateString() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  // Time To's default only makes sense relative to its own date (by
+  // request, Dec 2026): "Now" only when Date To IS today -- any other
+  // date (past or future) runs through to the end of that day instead,
+  // re-applied every time Date To changes.
+  function applyTimeToDefault() {
+    timeToInput.value = dateToInput.value === todayDateString() ? nowTimeString() : '23:59';
+  }
+  applyTimeToDefault();
+  dateToInput.addEventListener('change', applyTimeToDefault);
 
-  const distinctOperations = [...new Set(eventsData.events.map((e) => e.operation).filter(Boolean))].sort();
-  operationSelect.innerHTML = distinctOperations.map((op) => `<option value="${escapeHtml(op)}">${escapeHtml(op)}</option>`).join('');
+  // Entering a Date From defaults its own time to midnight (start of
+  // day), and -- only if Date To hasn't been set yet -- completes the
+  // range out to "today, now" rather than leaving an open-ended end
+  // date (by request, Dec 2026).
+  dateFromInput.addEventListener('change', () => {
+    timeFromInput.value = '00:00';
+    if (!dateToInput.value) {
+      dateToInput.value = todayDateString();
+      applyTimeToDefault();
+    }
+  });
+
+  const distinctWorkloads = [...new Set(eventsData.events.map((e) => e.workload).filter(Boolean))].sort();
+  workloadSelect.innerHTML = `<option value="">(All)</option>${distinctWorkloads.map((w) => `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`).join('')}`;
+
+  // Operation list grouped Record Type -> Operation, each with its own
+  // event count (by request, Dec 2026 -- "count of incidents next to the
+  // row"). Record Type, not Workload, is confirmed Operation's real
+  // parent here: checked live against this investigation's own 52k
+  // events, every one of its 83 distinct Operations maps to exactly one
+  // Record Type with zero exceptions, while a single Record Type can span
+  // >1 Workload (e.g. SharePointFileOperation under both SharePoint and
+  // OneDrive) -- so Workload doesn't nest cleanly around Record Type and
+  // got its own separate dropdown above instead.
+  const operationCounts = new Map();
+  const operationRecordType = new Map();
+  for (const e of eventsData.events) {
+    if (!e.operation) continue;
+    operationCounts.set(e.operation, (operationCounts.get(e.operation) || 0) + 1);
+    if (!operationRecordType.has(e.operation)) operationRecordType.set(e.operation, e.recordType || 'Unknown');
+  }
+  const recordTypeGroups = new Map();
+  for (const [op, rt] of operationRecordType) {
+    if (!recordTypeGroups.has(rt)) recordTypeGroups.set(rt, []);
+    recordTypeGroups.get(rt).push(op);
+  }
+  operationSelect.innerHTML = [...recordTypeGroups.keys()]
+    .sort()
+    .map((rt) => {
+      const ops = recordTypeGroups.get(rt).sort();
+      const groupTotal = ops.reduce((sum, op) => sum + operationCounts.get(op), 0);
+      return `
+        <optgroup label="${escapeHtml(rt)} (${groupTotal})">
+          ${ops.map((op) => `<option value="${escapeHtml(op)}">${escapeHtml(op)} (${operationCounts.get(op)})</option>`).join('')}
+        </optgroup>`;
+    })
+    .join('');
   searchBoxEl.hidden = false;
 
   // Combines the date + optional time field into one value comparable
@@ -1348,11 +1584,12 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
       dateFrom: combineDateTime(dateFromInput.value, timeFromInput.value),
       dateTo: combineDateTime(dateToInput.value, timeToInput.value),
       userId: userIdInput.value.trim() || null,
+      workload: workloadSelect.value || null,
       operations: [...operationSelect.selectedOptions].map((o) => o.value),
     };
   }
   function filtersAreEmpty(f) {
-    return !f.dateFrom && !f.dateTo && !f.userId && f.operations.length === 0;
+    return !f.dateFrom && !f.dateTo && !f.userId && !f.workload && f.operations.length === 0;
   }
   async function fetchEvents(filters) {
     const qs = buildFilterQueryString(filters);
@@ -1400,7 +1637,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
           <p class="status">Matching events: ${formatDateTime(liveSummary.earliestEventUtc)} &ndash; ${formatDateTime(liveSummary.latestEventUtc)}</p>
         `;
       }
-      renderEventsTable(eventsAreaEl, investigation, events, eventsCollapsedState, empty ? null : filters);
+      renderEventsTable(eventsAreaEl, investigation, events, eventsCollapsedState, empty ? null : filters, eventsTableState);
       searchStatusEl.textContent = empty ? '' : `Showing ${events.length} matching event(s).`;
     } catch (err) {
       if (requestId !== liveSearchRequestId) return;
@@ -1418,6 +1655,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
   dateToInput.addEventListener('change', updateLiveSearch);
   timeToInput.addEventListener('change', updateLiveSearch);
   userIdInput.addEventListener('input', scheduleLiveSearchUpdate);
+  workloadSelect.addEventListener('change', updateLiveSearch);
   operationSelect.addEventListener('change', updateLiveSearch);
 
   panelEl.querySelector('#pa-search-button').addEventListener('click', updateLiveSearch);
@@ -1427,6 +1665,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
     dateToInput.value = '';
     timeToInput.value = nowTimeString();
     userIdInput.value = '';
+    workloadSelect.value = '';
     [...operationSelect.options].forEach((o) => (o.selected = false));
     updateLiveSearch();
   });
@@ -1434,13 +1673,20 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
   const findingsAreaEl = panelEl.querySelector('#pa-findings-area');
   const analysisStatusEl = panelEl.querySelector('#pa-analysis-status');
   const findingsCollapsedState = { collapsed: false };
+  // Per-category collapse state for the grouped Activity Clusters below
+  // (by request, Dec 2026) -- a plain object keyed by category, not a
+  // fresh default every render, so a group a technician opens stays open
+  // across a Run Analysis refresh. Absent key == collapsed (start
+  // minimized, by request), same "missing means default" convention the
+  // rest of this file's collapsedState objects already use.
+  const findingGroupCollapsedState = {};
   async function loadFindings() {
     findingsAreaEl.innerHTML = '<p class="status">Loading findings...</p>';
     try {
       const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/findings`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      renderFindings(findingsAreaEl, investigation, data.findings, findingsCollapsedState);
+      renderFindings(findingsAreaEl, investigation, data.findings, findingsCollapsedState, findingGroupCollapsedState);
     } catch (err) {
       findingsAreaEl.innerHTML = `<p class="status error">Could not load findings: ${escapeHtml(err.message)}</p>`;
     }
@@ -1488,7 +1734,40 @@ function findingCategoryLabel(category) {
   return labels[category] || category;
 }
 
-function renderFindings(findingsAreaEl, investigation, findings, collapsedState) {
+// Same declared order findingCategoryLabel() reads/writes in -- download-
+// related clusters first, then access/sharing, then sign-in/app activity.
+// Kept as its own list (not Object.keys(labels)) since a future category
+// this list doesn't know about still needs to render somewhere, just
+// pushed to the end rather than silently dropped.
+const FINDING_CATEGORY_ORDER = [
+  'concentrated_download',
+  'bulk_zip',
+  'repeated_access',
+  'sharing_activity',
+  'document_category',
+  'auth_device',
+  'exchange_activity',
+  'teams_activity',
+];
+// Groups findings by category (by request, Dec 2026 -- "Activity Clusters
+// can be huge... can we group these by that Cluster/Activity type") --
+// a single investigation can produce dozens of "Repeated Access" findings,
+// one per file/user combination, which read as a wall of identical bold
+// prefixes before this; grouped under one heading per category instead.
+function groupFindingsByCategory(findings) {
+  const groups = new Map();
+  for (const f of findings) {
+    if (!groups.has(f.category)) groups.set(f.category, []);
+    groups.get(f.category).push(f);
+  }
+  const orderedCategories = [
+    ...FINDING_CATEGORY_ORDER.filter((c) => groups.has(c)),
+    ...[...groups.keys()].filter((c) => !FINDING_CATEGORY_ORDER.includes(c)).sort(),
+  ];
+  return orderedCategories.map((category) => ({ category, items: groups.get(category) }));
+}
+
+function renderFindings(findingsAreaEl, investigation, findings, collapsedState, groupCollapsedState) {
   const hasFindings = findings && findings.length > 0;
   const bodyEl = renderSectionShell(findingsAreaEl, {
     title: `Activity Clusters Identified (${hasFindings ? findings.length : 0})`,
@@ -1496,14 +1775,31 @@ function renderFindings(findingsAreaEl, investigation, findings, collapsedState)
     bodyHtml: hasFindings
       ? `
       <div class="results">
-        ${findings
-          .map(
-            (f) => `
-          <div class="purview-audit-finding-card">
-            <div><strong>${escapeHtml(findingCategoryLabel(f.category))}</strong> -- ${escapeHtml(f.title)}</div>
-            <button type="button" class="button-link button-link--small" data-view-finding-evidence="${f.id}">View Evidence</button>
-          </div>`
-          )
+        ${groupFindingsByCategory(findings)
+          .map((group) => {
+            // Absent key == collapsed (start minimized, by request, Dec
+            // 2026 -- a large investigation's "Repeated Access" group
+            // alone can run to dozens of cards).
+            const groupCollapsed = groupCollapsedState[group.category] !== false;
+            return `
+          <div class="purview-audit-finding-group">
+            <div class="purview-audit-finding-group-header">
+              <h4 class="purview-audit-finding-group-title">${escapeHtml(findingCategoryLabel(group.category))} (${group.items.length})</h4>
+              <button type="button" class="wsp-icon-btn purview-audit-finding-toggle-btn" data-finding-group-toggle="${escapeHtml(group.category)}" title="${groupCollapsed ? 'Maximize' : 'Minimize'}">${groupCollapsed ? '+' : '−'}</button>
+            </div>
+            <div class="purview-audit-finding-group-body"${groupCollapsed ? ' hidden' : ''}>
+              ${group.items
+                .map(
+                  (f) => `
+              <div class="purview-audit-finding-card">
+                <div>${escapeHtml(f.title)}</div>
+                <button type="button" class="button-link button-link--small" data-view-finding-evidence="${f.id}">View Evidence</button>
+              </div>`
+                )
+                .join('')}
+            </div>
+          </div>`;
+          })
           .join('')}
       </div>
     `
@@ -1513,13 +1809,29 @@ function renderFindings(findingsAreaEl, investigation, findings, collapsedState)
   bodyEl.querySelectorAll('[data-view-finding-evidence]').forEach((btn) => {
     btn.addEventListener('click', () => openFindingEvidenceModal(investigation.id, Number(btn.dataset.viewFindingEvidence)));
   });
+  // Per-group minimize/maximize (by request, Dec 2026) -- same direct
+  // DOM-toggle pattern renderSectionShell()'s own outer toggle uses
+  // (flip .hidden + the button glyph/title in place) rather than a full
+  // re-render, so opening one group doesn't reset scroll position or
+  // any other group's own state.
+  bodyEl.querySelectorAll('[data-finding-group-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const category = btn.dataset.findingGroupToggle;
+      const groupBody = btn.closest('.purview-audit-finding-group').querySelector('.purview-audit-finding-group-body');
+      const nowCollapsed = !groupBody.hidden;
+      groupBody.hidden = nowCollapsed;
+      btn.textContent = nowCollapsed ? '+' : '−';
+      btn.title = nowCollapsed ? 'Maximize' : 'Minimize';
+      groupCollapsedState[category] = nowCollapsed;
+    });
+  });
 }
 
 async function openFindingEvidenceModal(investigationId, findingId) {
   const overlay = document.createElement('div');
   overlay.className = 'history-modal-overlay';
   overlay.innerHTML = `
-    <div class="history-modal-panel">
+    <div class="history-modal-panel pa-finding-evidence-modal-panel">
       <div class="history-modal-panel-header">
         <span>Finding Evidence</span>
         <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
@@ -1561,7 +1873,7 @@ async function openFindingEvidenceModal(investigationId, findingId) {
                 <td>${escapeHtml(e.creationDateLocal || e.creationDateUtc || '--')}</td>
                 <td>${escapeHtml(e.userId)}</td>
                 <td>${escapeHtml(e.operation)}</td>
-                <td>${escapeHtml(e.sourceFileName || e.objectId || '--')}</td>
+                <td>${escapeHtml(exchangeItemIdentity(e.recordType, e.extraFields) || e.sourceFileName || e.objectId || '--')}</td>
                 <td>${escapeHtml(e.clientIp)}</td>
               </tr>`
               )
@@ -1575,30 +1887,271 @@ async function openFindingEvidenceModal(investigationId, findingId) {
   }
 }
 
-function renderEventsTable(eventsAreaEl, investigation, events, collapsedState, filters) {
+// Watch section drill-down (by request, Dec 2026) -- same modal shell as
+// Finding Evidence above, fed by /watch/:key/events instead of a stored
+// finding -- Watch items aren't persisted rows, they're recomputed live
+// every time the Watch section itself loads.
+async function openWatchEvidenceModal(investigationId, key, label) {
+  const overlay = document.createElement('div');
+  overlay.className = 'history-modal-overlay';
+  overlay.innerHTML = `
+    <div class="history-modal-panel pa-finding-evidence-modal-panel">
+      <div class="history-modal-panel-header">
+        <span>Watch -- ${escapeHtml(label)}</span>
+        <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="history-modal-body"><p class="status">Loading...</p></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKeydown);
+  };
+  function onKeydown(e) {
+    if (e.key === 'Escape') close();
+  }
+  document.addEventListener('keydown', onKeydown);
+  overlay.querySelector('.history-modal-close').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const bodyEl = overlay.querySelector('.history-modal-body');
+  try {
+    const res = await fetch(`/api/purview-audit/investigations/${investigationId}/watch/${encodeURIComponent(key)}/events`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    bodyEl.innerHTML = `
+      <h4>Matching events (${data.events.length})</h4>
+      <div class="results">
+        <table>
+          <thead><tr><th>Time (local)</th><th>Account</th><th>Workload</th><th>Operation</th><th>Record Type</th><th>File/Object/Item</th><th>IP</th></tr></thead>
+          <tbody>
+            ${data.events
+              .map(
+                (e) => `
+              <tr>
+                <td>${escapeHtml(e.creationDateLocal || e.creationDateUtc || '--')}</td>
+                <td>${escapeHtml(e.userId)}</td>
+                <td>${escapeHtml(e.workload)}</td>
+                <td>${escapeHtml(e.operation)}</td>
+                <td>${escapeHtml(e.recordType)}</td>
+                <td>${escapeHtml(exchangeItemIdentity(e.recordType, e.extraFields) || e.sourceFileName || e.objectId || '--')}</td>
+                <td>${escapeHtml(e.clientIp)}</td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } catch (err) {
+    bodyEl.innerHTML = `<p class="status error">Could not load this Watch item's events: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+// Watch config (by request, Dec 2026, "do the config section") -- global
+// (not per-investigation), admin-only to edit (GET is open to any
+// signed-in tech so they can at least see what's in effect; PUT 403s for
+// anyone the server's own isDashboardAdmin() check rejects). One-per-line
+// textareas for the three operation lists rather than individual rows --
+// these are ad hoc Microsoft operation names, not a structured list that
+// benefits from add/remove-row UI.
+async function openWatchConfigModal(onSaved) {
+  const overlay = document.createElement('div');
+  overlay.className = 'history-modal-overlay';
+  overlay.innerHTML = `
+    <div class="history-modal-panel pa-finding-evidence-modal-panel">
+      <div class="history-modal-panel-header">
+        <span>Watch Configuration</span>
+        <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="history-modal-body"><p class="status">Loading...</p></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKeydown);
+  };
+  function onKeydown(e) {
+    if (e.key === 'Escape') close();
+  }
+  document.addEventListener('keydown', onKeydown);
+  overlay.querySelector('.history-modal-close').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const bodyEl = overlay.querySelector('.history-modal-body');
+  try {
+    const res = await fetch('/api/purview-audit/watch-config');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    const { config, editable } = data;
+    const dis = editable ? '' : 'disabled';
+    bodyEl.innerHTML = `
+      <p class="status">Sign-in, Bulk ZIP, Concentrated Download and External Sharing aren't here -- those stay on their existing, already-verified detection and aren't separately tunable. ${editable ? '' : "Only the dashboard admin can edit these -- shown read-only below."}</p>
+      <div class="date-form date-form--stacked">
+        <div class="date-form-row"><label for="pawc-mailbox-rule-ops">Mailbox Rule operations (one per line)</label></div>
+        <div class="date-form-row"><textarea id="pawc-mailbox-rule-ops" rows="4" style="width:100%" ${dis}>${escapeHtml(config.mailboxRuleOperations.join('\n'))}</textarea></div>
+
+        <div class="date-form-row"><label for="pawc-delete-ops">Large Delete operations (one per line)</label></div>
+        <div class="date-form-row"><textarea id="pawc-delete-ops" rows="7" style="width:100%" ${dis}>${escapeHtml(config.deleteOperations.join('\n'))}</textarea></div>
+        <div class="date-form-row">
+          <label for="pawc-delete-window">Window (minutes)</label>
+          <input type="number" id="pawc-delete-window" min="1" value="${config.largeDeleteWindowMinutes}" ${dis} />
+          <label for="pawc-delete-count">Min count</label>
+          <input type="number" id="pawc-delete-count" min="1" value="${config.largeDeleteMinCount}" ${dis} />
+        </div>
+
+        <div class="date-form-row"><label for="pawc-mailmove-ops">Large Mail Move operations (one per line)</label></div>
+        <div class="date-form-row"><textarea id="pawc-mailmove-ops" rows="3" style="width:100%" ${dis}>${escapeHtml(config.mailMoveOperations.join('\n'))}</textarea></div>
+        <div class="date-form-row">
+          <label for="pawc-mailmove-window">Window (minutes)</label>
+          <input type="number" id="pawc-mailmove-window" min="1" value="${config.largeMailMoveWindowMinutes}" ${dis} />
+          <label for="pawc-mailmove-count">Min count</label>
+          <input type="number" id="pawc-mailmove-count" min="1" value="${config.largeMailMoveMinCount}" ${dis} />
+        </div>
+
+        ${
+          editable
+            ? `
+        <div class="date-form-row">
+          <button type="button" id="pawc-save-button" class="button-link button-link--small">Save</button>
+          <span id="pawc-status" class="status"></span>
+        </div>`
+            : ''
+        }
+      </div>
+    `;
+    if (editable) {
+      bodyEl.querySelector('#pawc-save-button').addEventListener('click', async () => {
+        const statusEl = bodyEl.querySelector('#pawc-status');
+        const payload = {
+          mailboxRuleOperations: bodyEl.querySelector('#pawc-mailbox-rule-ops').value.split('\n'),
+          deleteOperations: bodyEl.querySelector('#pawc-delete-ops').value.split('\n'),
+          mailMoveOperations: bodyEl.querySelector('#pawc-mailmove-ops').value.split('\n'),
+          largeDeleteWindowMinutes: Number(bodyEl.querySelector('#pawc-delete-window').value),
+          largeDeleteMinCount: Number(bodyEl.querySelector('#pawc-delete-count').value),
+          largeMailMoveWindowMinutes: Number(bodyEl.querySelector('#pawc-mailmove-window').value),
+          largeMailMoveMinCount: Number(bodyEl.querySelector('#pawc-mailmove-count').value),
+        };
+        statusEl.className = 'status';
+        statusEl.textContent = 'Saving...';
+        try {
+          const saveRes = await fetch('/api/purview-audit/watch-config', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const saveData = await saveRes.json();
+          if (!saveRes.ok) throw new Error(saveData.error || `Request failed (${saveRes.status})`);
+          if (onSaved) onSaved();
+          close();
+        } catch (err) {
+          statusEl.className = 'status error';
+          statusEl.textContent = `Could not save: ${err.message}`;
+        }
+      });
+    }
+  } catch (err) {
+    bodyEl.innerHTML = `<p class="status error">Could not load Watch configuration: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+// Events table's own column sort/filter (by request, Dec 2026) -- applied
+// client-side, on top of whatever the Search box above already fetched.
+// Same hdm-sortable/hdm-filter-row/hdm-filter-input convention Helpdesk
+// Inbound's own tables use dashboard-wide (those classes are unscoped
+// despite the "hdm-" prefix -- reused directly rather than redefined here).
+const PA_EVENTS_SORT_GETTERS = {
+  time: (e) => e.creationDateLocal || e.creationDateUtc || '',
+  account: (e) => e.userId || '',
+  operation: (e) => e.operation || '',
+  workload: (e) => e.workload || '',
+  recordType: (e) => e.recordType || '',
+  file: (e) => e.itemIdentity || e.sourceFileName || e.objectId || '',
+  ip: (e) => e.clientIp || '',
+};
+function paEventsSortArrow(tableState, column) {
+  if (tableState.sort.column !== column) return '';
+  return tableState.sort.direction === 'asc' ? ' ▲' : ' ▼';
+}
+function applyPaEventsFilterSort(events, tableState) {
+  let list = events;
+  for (const [key, filterValue] of Object.entries(tableState.filters)) {
+    const needle = filterValue.trim().toLowerCase();
+    if (!needle) continue;
+    const getValue = PA_EVENTS_SORT_GETTERS[key];
+    list = list.filter((e) => getValue(e).toLowerCase().includes(needle));
+  }
+  const getter = PA_EVENTS_SORT_GETTERS[tableState.sort.column];
+  list = [...list].sort((a, b) => {
+    const av = getter(a);
+    const bv = getter(b);
+    if (av < bv) return -1;
+    if (av > bv) return 1;
+    return 0;
+  });
+  if (tableState.sort.direction === 'desc') list.reverse();
+  return list;
+}
+
+function renderEventsTable(eventsAreaEl, investigation, events, collapsedState, filters, tableState) {
+  const filteredSorted = applyPaEventsFilterSort(events, tableState);
   const bodyEl = renderSectionShell(eventsAreaEl, {
-    title: `Events (${events.length})`,
+    title: `Events (${filteredSorted.length}${filteredSorted.length !== events.length ? ` of ${events.length}` : ''})`,
     collapsedState,
     bodyHtml: `
       <div class="results">
         <table class="purview-audit-events-table">
-          <thead><tr><th>Time (local)</th><th>Account</th><th>Operation</th><th>Workload</th><th>File/Object</th><th>Link</th><th>IP</th><th></th></tr></thead>
+          <thead>
+            <tr class="shaded-row">
+              <th class="hdm-sortable" data-sort-key="time">Time (local)${paEventsSortArrow(tableState, 'time')}</th>
+              <th class="hdm-sortable" data-sort-key="account">Account${paEventsSortArrow(tableState, 'account')}</th>
+              <th class="hdm-sortable" data-sort-key="workload">Workload${paEventsSortArrow(tableState, 'workload')}</th>
+              <th class="hdm-sortable" data-sort-key="operation">Operation${paEventsSortArrow(tableState, 'operation')}</th>
+              <th class="hdm-sortable" data-sort-key="recordType">Record Type${paEventsSortArrow(tableState, 'recordType')}</th>
+              <th class="hdm-sortable" data-sort-key="file">File/Object${paEventsSortArrow(tableState, 'file')}</th>
+              <th>Link</th>
+              <th class="hdm-sortable" data-sort-key="ip">IP${paEventsSortArrow(tableState, 'ip')}</th>
+              <th></th>
+            </tr>
+            <tr class="hdm-filter-row">
+              <th><input type="text" class="hdm-filter-input" data-filter-key="time" placeholder="Filter..." value="${escapeHtml(tableState.filters.time)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="account" placeholder="Filter..." value="${escapeHtml(tableState.filters.account)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="workload" placeholder="Filter..." value="${escapeHtml(tableState.filters.workload)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="operation" placeholder="Filter..." value="${escapeHtml(tableState.filters.operation)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="recordType" placeholder="Filter..." value="${escapeHtml(tableState.filters.recordType)}" /></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="file" placeholder="Filter..." value="${escapeHtml(tableState.filters.file)}" /></th>
+              <th></th>
+              <th><input type="text" class="hdm-filter-input" data-filter-key="ip" placeholder="Filter..." value="${escapeHtml(tableState.filters.ip)}" /></th>
+              <th></th>
+            </tr>
+          </thead>
           <tbody>
-            ${events
-              .map(
-                (e) => `
+            ${
+              filteredSorted.length === 0
+                ? `<tr><td colspan="9" class="status">No events match the current filters.</td></tr>`
+                : filteredSorted
+                    .map(
+                      (e) => `
               <tr${e.isParseError ? ' class="cell-flag-red"' : ''}>
                 <td>${escapeHtml(e.creationDateLocal || e.creationDateUtc || '--')}</td>
                 <td>${escapeHtml(e.userId)}</td>
-                <td>${escapeHtml(e.operation)}</td>
                 <td>${escapeHtml(e.workload)}</td>
-                <td>${escapeHtml(e.sourceFileName || e.objectId || '--')}</td>
+                <td>${escapeHtml(e.operation)}</td>
+                <td>${escapeHtml(e.recordType)}</td>
+                <td>${escapeHtml(e.itemIdentity || e.sourceFileName || e.objectId || '--')}</td>
                 <td>${isLikelyUrl(e.objectId) ? `<a href="${escapeHtml(e.objectId)}" target="_blank" rel="noopener noreferrer" class="purview-audit-link-icon" title="${escapeHtml(e.objectId)}">&#128279;</a>` : ''}</td>
                 <td>${escapeHtml(e.clientIp)}</td>
                 <td><button type="button" class="button-link button-link--small" data-view-evidence="${e.id}">View</button></td>
               </tr>`
-              )
-              .join('')}
+                    )
+                    .join('')
+            }
           </tbody>
         </table>
       </div>
@@ -1609,6 +2162,31 @@ function renderEventsTable(eventsAreaEl, investigation, events, collapsedState, 
   bodyEl.querySelectorAll('[data-view-evidence]').forEach((btn) => {
     btn.addEventListener('click', () => openEvidenceModal(investigation.id, Number(btn.dataset.viewEvidence)));
   });
+  bodyEl.querySelectorAll('.hdm-sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.sortKey;
+      if (tableState.sort.column === key) {
+        tableState.sort.direction = tableState.sort.direction === 'asc' ? 'desc' : 'asc';
+      } else {
+        tableState.sort = { column: key, direction: 'asc' };
+      }
+      renderEventsTable(eventsAreaEl, investigation, events, collapsedState, filters, tableState);
+    });
+  });
+  bodyEl.querySelectorAll('.hdm-filter-input').forEach((input) => {
+    input.addEventListener('input', (e) => {
+      const key = input.dataset.filterKey;
+      tableState.filters[key] = e.target.value;
+      const selectionStart = e.target.selectionStart;
+      const newBodyEl = renderEventsTable(eventsAreaEl, investigation, events, collapsedState, filters, tableState);
+      const newInput = newBodyEl.querySelector(`.hdm-filter-input[data-filter-key="${key}"]`);
+      if (newInput) {
+        newInput.focus();
+        newInput.setSelectionRange(selectionStart, selectionStart);
+      }
+    });
+  });
+  return bodyEl;
 }
 
 // ---- Source file warnings modal ----
@@ -1698,6 +2276,11 @@ async function openEvidenceModal(investigationId, eventId) {
           <tr><th>Operation</th><td>${escapeHtml(e.operation)}</td></tr>
           <tr><th>Workload</th><td>${escapeHtml(e.workload)}</td></tr>
           <tr><th>Record Type</th><td>${escapeHtml(e.recordType)}</td></tr>
+          ${
+            exchangeItemIdentity(e.recordType, e.extraFields)
+              ? `<tr><th>Item</th><td>${escapeHtml(exchangeItemIdentity(e.recordType, e.extraFields))}</td></tr>`
+              : ''
+          }
           <tr><th>Client IP</th><td>${escapeHtml(e.clientIp)}</td></tr>
           <tr><th>User Agent</th><td>${escapeHtml(e.userAgent)}</td></tr>
           <tr><th>Object</th><td>${escapeHtml(e.objectId)}</td></tr>
