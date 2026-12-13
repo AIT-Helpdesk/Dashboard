@@ -1100,13 +1100,34 @@ function formatHoursSpan(hours) {
 // as Watch. No drill-down modal here (yet) -- each step's event id is
 // in the data but there's no per-user evidence view to open it into;
 // the step's own time/operation is shown inline instead.
-function renderSequences(sequencesAreaEl, matches, collapsedState) {
+//
+// The <details> block (by request, Dec 2026, "I still don't understand
+// how this covers any of those cases" -- the chain rules weren't
+// visible anywhere before this) lists every sequence actually being
+// checked, from the SAME definitions object the matching itself runs
+// against (routes/analysis.js's describeSequences()), so this can never
+// silently drift out of sync with what's really being evaluated.
+function renderSequences(sequencesAreaEl, matches, definitions, collapsedState) {
   const hasMatches = matches && matches.length > 0;
   renderSectionShell(sequencesAreaEl, {
     title: `Sequences (${hasMatches ? matches.length : 0})`,
     collapsedState,
     bodyHtml: `
-      <p class="status">Cross-category chains per user, earliest-valid-chain match within each sequence's own time window. "Sign-in" means ANY successful sign-in -- this tool has no IP geolocation, so a match below is not proof a sign-in itself was from an unexpected location, only that these steps happened in this order.</p>
+      <p class="status">Cross-category chains per user -- a match only requires the steps below to occur IN ORDER, with no time limit between them (bounded only by the investigation's own data). "Sign-in" means ANY successful sign-in -- this tool has no IP geolocation, so a match is not proof a sign-in itself was from an unexpected location, only that these steps happened in this order.</p>
+      <details class="purview-audit-sequence-definitions">
+        <summary>What sequences are being checked? (${definitions.length})</summary>
+        <ol>
+          ${definitions
+            .map(
+              (d) => `
+            <li>
+              <strong>${escapeHtml(d.name)}</strong>
+              <div class="status">${d.steps.map((s) => `${escapeHtml(s.label)}${s.minOccurrences > 1 ? ` (${s.minOccurrences}+)` : ''}`).join(' &rarr; ')}</div>
+            </li>`
+            )
+            .join('')}
+        </ol>
+      </details>
       ${
         hasMatches
           ? `<div class="results">
@@ -1455,7 +1476,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
       const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/sequences`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      renderSequences(sequencesAreaEl, data.matches, sequencesCollapsedState);
+      renderSequences(sequencesAreaEl, data.matches, data.definitions, sequencesCollapsedState);
     } catch (err) {
       sequencesAreaEl.innerHTML = `<p class="status error">Could not reload Sequences: ${escapeHtml(err.message)}</p>`;
     }
@@ -1465,7 +1486,7 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
     reloadSequences();
   }
   renderWatchSummary(watchAreaEl, investigation, watchData.items, watchCollapsedState, onWatchConfigSaved);
-  renderSequences(sequencesAreaEl, sequencesData.matches, sequencesCollapsedState);
+  renderSequences(sequencesAreaEl, sequencesData.matches, sequencesData.definitions, sequencesCollapsedState);
 
   const eventsCollapsedState = { collapsed: false };
   // Events table's own sort/filter (by request, Dec 2026) -- separate from
@@ -2015,6 +2036,9 @@ async function openWatchConfigModal(onSaved) {
           <input type="number" id="pawc-mailmove-count" min="1" value="${config.largeMailMoveMinCount}" ${dis} />
         </div>
 
+        <div class="date-form-row"><label for="pawc-mailsend-ops">Mail Send operations (one per line) -- used by Sequences only, no Watch card</label></div>
+        <div class="date-form-row"><textarea id="pawc-mailsend-ops" rows="3" style="width:100%" ${dis}>${escapeHtml(config.mailSendOperations.join('\n'))}</textarea></div>
+
         ${
           editable
             ? `
@@ -2033,6 +2057,7 @@ async function openWatchConfigModal(onSaved) {
           mailboxRuleOperations: bodyEl.querySelector('#pawc-mailbox-rule-ops').value.split('\n'),
           deleteOperations: bodyEl.querySelector('#pawc-delete-ops').value.split('\n'),
           mailMoveOperations: bodyEl.querySelector('#pawc-mailmove-ops').value.split('\n'),
+          mailSendOperations: bodyEl.querySelector('#pawc-mailsend-ops').value.split('\n'),
           largeDeleteWindowMinutes: Number(bodyEl.querySelector('#pawc-delete-window').value),
           largeDeleteMinCount: Number(bodyEl.querySelector('#pawc-delete-count').value),
           largeMailMoveWindowMinutes: Number(bodyEl.querySelector('#pawc-mailmove-window').value),

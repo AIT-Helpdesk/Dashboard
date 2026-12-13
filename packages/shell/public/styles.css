@@ -14905,6 +14905,25 @@ tr.accrued-time-yellow-row th {
   color: var(--muted);
   margin: 0 0.2rem;
 }
+/* "What sequences are being checked?" reference list, by request (Dec
+   2026, "I still don't understand how this covers any of those cases")
+   -- plain native <details>, not a custom toggle, since this is a
+   one-off read-only reference, not an interactive widget needing its
+   own state. */
+.purview-audit-sequence-definitions {
+  margin-bottom: 0.75rem;
+}
+.purview-audit-sequence-definitions summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.purview-audit-sequence-definitions ol {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+}
+.purview-audit-sequence-definitions li {
+  margin-bottom: 0.4rem;
+}
 /* Analysis tab's own Search section (by request, Dec 2026) -- "Box it
    all so that it's clear it all sits together": same bordered-box
    recipe as .lr-section-box, sitting between the summary cards and the

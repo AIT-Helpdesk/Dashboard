@@ -5,7 +5,7 @@ const { runDeterministicAnalysis } = require('../analysis/run-analysis');
 const { applyEventFilters } = require('../analysis/event-filters');
 const { DOWNLOAD_OPERATIONS, SHARING_OPERATIONS } = require('../analysis/operations');
 const { buildWatchSummary, WATCH_CONFIG_DEFAULTS } = require('../analysis/watch');
-const { detectSequences } = require('../analysis/sequences');
+const { detectSequences, describeSequences } = require('../analysis/sequences');
 const DEFAULT_CONFIG = require('../analysis/config');
 const { isDashboardAdmin } = require('@dashboard/shell/registry.js');
 
@@ -262,7 +262,7 @@ router.get('/investigations/:id/sequences', (req, res) => {
   if (!investigation) return res.status(404).json({ error: 'Investigation not found.' });
   try {
     const events = applyEventFilters(db.getEventsForInvestigation(investigationId), filtersFromQuery(req.query));
-    res.json({ matches: detectSequences(events, effectiveWatchConfig()) });
+    res.json({ matches: detectSequences(events, effectiveWatchConfig()), definitions: describeSequences(effectiveWatchConfig()) });
   } catch (err) {
     console.error('Microsoft 365 Audit Analysis: sequence detection failed:', err.message);
     res.status(500).json({ error: err.message });
@@ -313,7 +313,7 @@ router.get('/investigations/:id/watch/:key/events', (req, res) => {
 // thresholds/operation lists are in effect, same "read-only display +
 // a note why" treatment the SaaS Alerts Smart View design already
 // settled on for its own Scoring Weights tab).
-const WATCH_CONFIG_LIST_KEYS = ['mailboxRuleOperations', 'deleteOperations', 'mailMoveOperations'];
+const WATCH_CONFIG_LIST_KEYS = ['mailboxRuleOperations', 'deleteOperations', 'mailMoveOperations', 'mailSendOperations'];
 const WATCH_CONFIG_NUMBER_KEYS = ['largeDeleteWindowMinutes', 'largeDeleteMinCount', 'largeMailMoveWindowMinutes', 'largeMailMoveMinCount'];
 
 router.get('/watch-config', (req, res) => {

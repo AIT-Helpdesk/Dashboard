@@ -3,16 +3,18 @@ const { detectConcentratedDownloads } = require('./concentrated-downloads');
 const { detectBulkZipDownloads } = require('./bulk-zip');
 const { detectSharingActivity } = require('./sharing-links');
 
-// Defaults for the three Watch signals that were genuinely unverified/
-// arbitrary when first built (by request, Dec 2026, "is this
+// Defaults for the Watch/Sequences signals that were genuinely
+// unverified/arbitrary when first built (by request, Dec 2026, "is this
 // configurable... do you think we've done enough") -- admin-editable via
 // db.js's watch_config table (see routes/analysis.js's GET/PUT
 // /watch-config), these are only the FALLBACK when no override is
-// stored. Sign-in (AUTH_OPERATIONS, above) and the three detectors this
-// file reuses wholesale (Bulk ZIP/Concentrated Download/Sharing) are
-// deliberately NOT here -- they're already verified against real
-// investigation data and shared with Activity Clusters' own findings, so
-// editing them here would risk the two views silently disagreeing.
+// stored. mailSendOperations backs Sequences only, not a Watch card;
+// everything else here backs a Watch card too. Sign-in (AUTH_OPERATIONS,
+// above) and the three detectors this file reuses wholesale (Bulk ZIP/
+// Concentrated Download/Sharing) are deliberately NOT here -- they're
+// already verified against real investigation data and shared with
+// Activity Clusters' own findings, so editing them here would risk the
+// two views silently disagreeing.
 const WATCH_CONFIG_DEFAULTS = {
   // Mailbox rule cmdlets -- real, documented Exchange admin cmdlet names
   // (an ExchangeAdmin record's own Operation value IS the literal cmdlet
@@ -45,6 +47,13 @@ const WATCH_CONFIG_DEFAULTS = {
   // Real, documented Exchange mailbox-item move operations -- same "never
   // verified against real data yet" caveat as deleteOperations above.
   mailMoveOperations: ['Move', 'MoveToFolder'],
+  // Exchange mail-send operations -- used only by Sequences' own
+  // Sign-in -> Mailbox Rule -> Mail Send chain (analysis/sequences.js),
+  // not by any Watch card. "Send" itself has been seen live in this
+  // feature (a real ExchangeItem record's own Operation value); SendAs/
+  // SendOnBehalf are real, documented Exchange audit operations but not
+  // yet seen in a real investigation processed here.
+  mailSendOperations: ['Send', 'SendAs', 'SendOnBehalf'],
   // Windowed-cluster thresholds (N+ events within a rolling W-minute
   // window) -- a starting point, not a researched number, same caveat
   // concentrated-downloads.js's own config entry already carries.
