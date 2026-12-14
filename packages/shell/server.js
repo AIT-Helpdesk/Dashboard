@@ -152,7 +152,7 @@ const app = express();
 registerAuthRoutes(app);
 
 // Access4 SMS inbound webhook -- mounted here, BEFORE requireAuth below,
-// same reasoning as /auth/* above: Access4's own server-to-server POST
+// same reasoning as /auth/* above: Access4's own server-to-server call
 // (forwardToUrl, see packages/access4-sms/README.md's "Why this page
 // doesn't receive real texts yet") can't do an interactive Microsoft 365
 // login, so this can't sit behind the dashboard's normal session gate.
@@ -168,7 +168,19 @@ registerAuthRoutes(app);
 // never triggers Access4 into a retry storm -- see
 // handleInboundWebhookPayload()'s own comment for why that shape is
 // still unconfirmed.
-app.post('/webhooks/access4-sms', express.json({ limit: '1mb' }), (req, res) => {
+//
+// BOTH a GET and a POST route (confirmed by Access4 support, Dec 2026):
+// SASBOSS's own default callback is a GET with receivedAt/mobile/
+// response/toMobile as query params, NOT the POST this was originally
+// built against -- switching to a JSON POST needs "#json" appended to
+// the callback URL configured on Access4's own side (see
+// access4-sms/server.js's webhookUrlFor()). The GET route stays as a
+// fallback for any reply that still lands on an older forwardToUrl
+// registered before that suffix was added, or if Access4's own "#json"
+// switch doesn't take for some reason -- real behavior from a
+// third-party vendor whose docs didn't cover this, so this isn't
+// trusted to hold until it's actually seen working in the logs.
+function handleAccess4SmsWebhook(payload, req, res) {
   const configuredSecret = process.env.ACCESS4_SMS_WEBHOOK_SECRET;
   if (!configuredSecret) {
     console.error('[access4-sms webhook] ACCESS4_SMS_WEBHOOK_SECRET is not set in .env -- rejecting until it is configured.');
@@ -180,13 +192,15 @@ app.post('/webhooks/access4-sms', express.json({ limit: '1mb' }), (req, res) => 
     return res.status(401).json({ error: 'Unauthorized.' });
   }
   try {
-    const result = access4SmsWebhook.handleInboundWebhookPayload(req.body);
+    const result = access4SmsWebhook.handleInboundWebhookPayload(payload);
     if (!result.ok) console.warn('[access4-sms webhook]', result.reason);
   } catch (err) {
     console.error('[access4-sms webhook] failed to process payload:', err);
   }
   res.status(200).json({ ok: true });
-});
+}
+app.post('/webhooks/access4-sms', express.json({ limit: '1mb' }), (req, res) => handleAccess4SmsWebhook(req.body, req, res));
+app.get('/webhooks/access4-sms', (req, res) => handleAccess4SmsWebhook(req.query, req, res));
 
 app.use(requireAuth);
 

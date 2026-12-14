@@ -81,10 +81,17 @@ function actorFrom(req) {
 // production without a fixed env var. Returns null (payload below sends
 // 'no'/'' in that case) when the webhook secret isn't configured, since an
 // unconfigured secret means the route itself rejects every call anyway.
+//
+// "#json" suffix confirmed by Access4 support, Dec 2026: SASBOSS's own
+// default callback is a GET with receivedAt/mobile/response/toMobile as
+// query params; appending "#json" (after the secret param) to the
+// callback URL registered on Access4's side switches it to a JSON POST
+// instead. shell/server.js's webhook route still accepts the plain GET
+// too, as a fallback -- see that route's own comment.
 function webhookUrlFor(req) {
   const secret = process.env.ACCESS4_SMS_WEBHOOK_SECRET;
   if (!secret) return null;
-  return `${req.protocol}://${req.get('host')}/webhooks/access4-sms?secret=${encodeURIComponent(secret)}`;
+  return `${req.protocol}://${req.get('host')}/webhooks/access4-sms?secret=${encodeURIComponent(secret)}#json`;
 }
 
 // Same normalization the original build proved out -- accepts "0412 345
@@ -102,21 +109,22 @@ function normalizeAuMobile(input) {
 //
 // Access4's own `forwardToUrl` pushes a reply straight to a URL this server
 // controls -- see README.md's "Why this page doesn't receive real texts
-// yet". The real route lives in packages/shell/server.js, registered
-// BEFORE that app's requireAuth (Access4's server-to-server POST can't do
-// an interactive Microsoft login) and gated by its own shared secret
-// instead of a session -- this file only owns what happens to a payload
-// once that route decides to trust it.
+// yet". The real routes (both GET and POST) live in
+// packages/shell/server.js, registered BEFORE that app's requireAuth
+// (Access4's server-to-server call can't do an interactive Microsoft
+// login) and gated by its own shared secret instead of a session -- this
+// file only owns what happens to a payload once those routes decide to
+// trust it.
 //
-// The exact payload shape is UNCONFIRMED -- Access4 support never
-// documented it. This tries a handful of plausible field names
-// (case-insensitive) for the sender's number and the message text, and
-// logs the raw payload regardless of whether anything was recognized, so
-// the first real text can confirm (or correct) the guess instead of
-// silently vanishing. Update these lists once a real payload has been
-// seen in the logs.
-const INBOUND_PHONE_FIELDS = ['from', 'source', 'sourceaddress', 'originator', 'mobile', 'number', 'msisdn', 'sender'];
-const INBOUND_BODY_FIELDS = ['message', 'text', 'body', 'content', 'sms', 'smstext'];
+// Access4 support (Dec 2026) confirmed the real field names: "mobile" for
+// the sender and "response" for the message text, on both the default GET
+// (receivedAt/mobile/response/toMobile as query params) and the "#json"
+// JSON POST variant -- "toMobile" is the receiving DID, not used here
+// since the conversation is keyed off the sender's own number regardless.
+// The rest of this list stays as a fallback for a payload shape that
+// still hasn't actually been seen in the logs under either variant.
+const INBOUND_PHONE_FIELDS = ['mobile', 'from', 'source', 'sourceaddress', 'originator', 'number', 'msisdn', 'sender'];
+const INBOUND_BODY_FIELDS = ['response', 'message', 'text', 'body', 'content', 'sms', 'smstext'];
 
 function findField(obj, candidates) {
   if (!obj || typeof obj !== 'object') return null;
