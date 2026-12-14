@@ -1751,6 +1751,23 @@ export function mount(container) {
         renderResults(lastMessages, lastMailbox);
       });
     });
+    // "Me" button in the Who column header (by request) -- sits inside
+    // the same <th> as the sortable "Who" label/arrow, so its click needs
+    // stopPropagation() or it would also toggle that column's sort.
+    // Fills the Who column's own filter field with the signed-in user's
+    // first name, same value the Who popup's own "Me" button
+    // (showWhoPopup() above, currentUserFirstName) fills a message's Who
+    // value with. Toggles back to clear (by request) when the filter
+    // already holds exactly that value, so the same button both sets and
+    // clears instead of needing the separate filter input to clear it.
+    group.querySelectorAll('.hdm-who-header-me-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hdmFilters.who = hdmFilters.who === currentUserFirstName ? '' : currentUserFirstName;
+        hdmFocusedFilterKey = 'who';
+        renderResults(lastMessages, lastMailbox);
+      });
+    });
   }
 
   // The bulk-action bar lives as its OWN header row, directly above the
@@ -1801,7 +1818,7 @@ export function mount(container) {
             <th></th>
             <th class="hdm-sortable" data-sort-key="receivedDateTime">Received${hdmSortArrowHtml('receivedDateTime')}</th>
             <th class="hdm-sortable" data-sort-key="fromName">From${hdmSortArrowHtml('fromName')}</th>
-            <th class="hdm-col-center hdm-sortable" data-sort-key="who">Who${hdmSortArrowHtml('who')}</th>
+            <th class="hdm-col-center hdm-sortable hdm-nowrap" data-sort-key="who">Who${hdmSortArrowHtml('who')} <button type="button" class="hdm-who-popup-me hdm-who-header-me-btn" title="Filter Who to my own first name">Me</button></th>
             <th class="hdm-sortable" data-sort-key="categories">Categories${hdmSortArrowHtml('categories')}</th>
             <th>Flag</th>
             <th>Ticket</th>

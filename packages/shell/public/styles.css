@@ -9157,6 +9157,17 @@ tbody tr[draggable="true"] {
   font-weight: 500;
   cursor: pointer;
 }
+/* Same button, placed in the Who column's header instead of the popup
+   (by request) -- needs its own left margin to sit clear of the "Who"
+   label/sort arrow text it shares a <th> with, and a bit smaller than
+   the popup's own copy since this one sits inline with header text
+   rather than alone in a popup's action row. */
+.hdm-who-header-me-btn {
+  margin-left: 0.4rem;
+  vertical-align: middle;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.7rem;
+}
 .hdm-who-popup-me:hover {
   background: #fef08a;
 }
