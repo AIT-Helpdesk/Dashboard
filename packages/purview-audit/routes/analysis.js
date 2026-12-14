@@ -235,10 +235,13 @@ router.get('/investigations/:id/summary', (req, res) => {
 });
 
 // Watch section (by request, Dec 2026, "above the Activity Clusters") --
-// always computed live over the WHOLE investigation (same filters shape
-// as /summary accepts, though the client's own initial load calls this
-// with none), never dependent on Run Analysis having been clicked, same
-// "always current" treatment /summary's own cards already get.
+// always computed live, never dependent on Run Analysis having been
+// clicked, same "always current" treatment /summary's own cards
+// already get. Accepts the same filters shape as /summary: unfiltered
+// on the panel's initial load, then re-scoped by the client as the
+// Search fields change and after Run Analysis (by request, Dec 2026,
+// "the counts in the Watch section do not seem to change based on the
+// new Search set or Run Analysis").
 router.get('/investigations/:id/watch', (req, res) => {
   const investigationId = Number(req.params.id);
   const investigation = db.getInvestigation(investigationId);

@@ -1457,33 +1457,57 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
 
   const watchCollapsedState = { collapsed: false };
   const sequencesCollapsedState = { collapsed: false };
-  // Re-fetches and re-renders Watch AND Sequences after a Watch
-  // Configuration save (by request, Dec 2026) -- both read the same
-  // admin-editable operation lists, so a change needs to be reflected in
-  // both immediately, not just on the next full tab reload.
-  async function reloadWatchSummary() {
+  // Re-fetches and re-renders Watch AND Sequences -- after a Watch
+  // Configuration save (both read the same admin-editable operation
+  // lists, so a change needs to be reflected in both immediately), AND
+  // as the current Search set changes / after Run Analysis (by request,
+  // Dec 2026, "the counts in the Watch section do not seem to change
+  // based on the new Search set or Run Analysis") -- these two now scope
+  // to `filters` exactly like /summary's own Results section and
+  // /analyze already do, instead of always covering the whole
+  // investigation regardless of what's currently selected. Each has its
+  // own request-id guard (same pattern as updateLiveSearch's
+  // liveSearchRequestId below) so a slower, older call -- e.g. a Watch
+  // Config save racing a fast edit in the Search fields -- can't land
+  // its response after a newer one and show stale counts.
+  let watchRequestId = 0;
+  let sequencesRequestId = 0;
+  async function reloadWatchSummary(filters) {
+    const requestId = ++watchRequestId;
     try {
-      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/watch`);
+      const qs = buildFilterQueryString(filters);
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/watch${qs ? `?${qs}` : ''}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (requestId !== watchRequestId) return;
       renderWatchSummary(watchAreaEl, investigation, data.items, watchCollapsedState, onWatchConfigSaved);
     } catch (err) {
+      if (requestId !== watchRequestId) return;
       watchAreaEl.innerHTML = `<p class="status error">Could not reload Watch: ${escapeHtml(err.message)}</p>`;
     }
   }
-  async function reloadSequences() {
+  async function reloadSequences(filters) {
+    const requestId = ++sequencesRequestId;
     try {
-      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/sequences`);
+      const qs = buildFilterQueryString(filters);
+      const res = await fetch(`/api/purview-audit/investigations/${investigation.id}/sequences${qs ? `?${qs}` : ''}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (requestId !== sequencesRequestId) return;
       renderSequences(sequencesAreaEl, data.matches, data.definitions, sequencesCollapsedState);
     } catch (err) {
+      if (requestId !== sequencesRequestId) return;
       sequencesAreaEl.innerHTML = `<p class="status error">Could not reload Sequences: ${escapeHtml(err.message)}</p>`;
     }
   }
+  // Re-reads the Search fields live rather than closing over whatever
+  // was selected when the Watch Config modal was opened -- a technician
+  // could edit Search while that modal is open.
   function onWatchConfigSaved() {
-    reloadWatchSummary();
-    reloadSequences();
+    const currentFilters = readFiltersFromFields();
+    const currentScoped = !filtersAreEmpty(currentFilters);
+    reloadWatchSummary(currentScoped ? currentFilters : null);
+    reloadSequences(currentScoped ? currentFilters : null);
   }
   renderWatchSummary(watchAreaEl, investigation, watchData.items, watchCollapsedState, onWatchConfigSaved);
   renderSequences(sequencesAreaEl, sequencesData.matches, sequencesData.definitions, sequencesCollapsedState);
@@ -1652,6 +1676,11 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
     try {
       const [liveSummary, events] = await Promise.all([empty ? null : fetchLiveSummary(filters), fetchEvents(empty ? null : filters)]);
       if (requestId !== liveSearchRequestId) return;
+      // Watch/Sequences track the Search set too (by request, Dec 2026)
+      // -- fired alongside, not awaited in the same Promise.all, since
+      // each has its own request-id guard and renders into its own area.
+      reloadWatchSummary(empty ? null : filters);
+      reloadSequences(empty ? null : filters);
       if (liveSummary) {
         resultsSummaryEl.innerHTML = `
           ${summaryCardsHtml(liveSummary)}
@@ -1733,6 +1762,8 @@ async function renderAnalysisTab(panelEl, thisMount, investigation, sourceFiles,
         ? `Done -- ${data.findingCount} finding(s) from ${data.matchedEventCount} matching event(s). You can now Generate the reports on the other tabs.`
         : `Done -- ${data.findingCount} finding(s). You can now Generate the reports on the other tabs.`;
       loadFindings();
+      reloadWatchSummary(scoped ? filters : null);
+      reloadSequences(scoped ? filters : null);
     } catch (err) {
       analysisStatusEl.className = 'status error';
       analysisStatusEl.textContent = `Analysis failed: ${err.message}`;
