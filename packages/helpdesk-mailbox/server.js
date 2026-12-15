@@ -2159,7 +2159,20 @@ router.get('/ticket-status', async (req, res) => {
     // current values", same treatment as priority/due date above).
     const issueTypeId = ticket.issueType ? Number(ticket.issueType) : null;
     const subIssueTypeId = ticket.subIssueType ? Number(ticket.subIssueType) : null;
-    const issueTypeLabels = await getIssueTypeSubIssueTypeLabels(issueTypeId, subIssueTypeId);
+    // Client/Contact (by request, Dec 2026 -- "Add the Client Name,
+    // Contact Name from the Ticket" to the Add to Existing Ticket form),
+    // same reasoning/piggyback as everything else on this route: one
+    // already-fetched ticket, resolved alongside its other fields rather
+    // than a separate round trip. Not `if (!ticket.companyID)` -- same
+    // company-id-0-is-falsy bug getCompanyName() itself already guards
+    // against (company id 0 is real: "Ambient IT").
+    const companyId = ticket.companyID !== null && ticket.companyID !== undefined ? Number(ticket.companyID) : null;
+    const contactId = ticket.contactID ? Number(ticket.contactID) : null;
+    const [issueTypeLabels, companyName, contactName] = await Promise.all([
+      getIssueTypeSubIssueTypeLabels(issueTypeId, subIssueTypeId),
+      getCompanyName(client, companyId),
+      getContactName(client, contactId),
+    ]);
     res.json({
       statusId,
       status: statusLabels.get(statusId) || `Unknown (${statusId})`,
@@ -2173,6 +2186,8 @@ router.get('/ticket-status', async (req, res) => {
       issueType: issueTypeLabels.issueType,
       subIssueTypeId,
       subIssueType: issueTypeLabels.subIssueType,
+      companyName,
+      contactName,
     });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to resolve ticket status:', err.message);

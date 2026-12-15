@@ -164,31 +164,30 @@ const HDM_TABS = [
 // below, which already matches on isUrgentCategory too), so an also-
 // URGENT email still shows on both.
 const FYI_DISCUSS_SUPPRESSED_TABS = ['fromClient', 'fromVendor', 'hasTicket', 'monitoring', 'toDelete', 'fromInternal'];
-// Used only by the All/New check below -- deliberately excludes
-// 'fyiDiscuss' itself (unlike the real "Other" tab's own definition,
-// which treats matching FYI/Discuss as "classified" and so does NOT
-// count as "fits some other tab" for this purpose).
+// Used only by the New check below -- deliberately excludes 'fyiDiscuss'
+// itself (unlike the real "Other" tab's own definition, which treats
+// matching FYI/Discuss as "classified" and so does NOT count as "fits
+// some other tab" for this purpose).
 function messageFitsSomeOtherContentTab(m) {
   return HDM_TABS.some((t) => !t.workflow && t.key !== 'all' && t.key !== 'other' && t.key !== 'fyiDiscuss' && messageMatchesTab(m, t.key));
 }
 function messageMatchesTab(m, tabKey) {
   if (m.isFyiDiscuss && !m.isUrgentCategory) {
-    // All/New (by request, Dec 2026: "don't show the FYI/Discuss emails
-    // on the All or New pages ... do still show them there if they fit
-    // any other tab") -- narrower than the blanket suppression above:
-    // only hidden from All/New when nothing ELSE matches either, so a
-    // FYI/Discuss email that's also e.g. Critical by keyword/importance
-    // still shows everywhere it normally would.
-    if ((tabKey === 'all' || tabKey === 'new') && !messageFitsSomeOtherContentTab(m)) return false;
+    // New only (by request, Dec 2026: originally "don't show the
+    // FYI/Discuss emails on the All or New pages", reversed for All by
+    // a later request: "put [FYI/Discuss items] back" on All) -- narrower
+    // than the blanket suppression above: only hidden from New when
+    // nothing ELSE matches either, so a FYI/Discuss email that's also
+    // e.g. Critical by keyword/importance still shows everywhere it
+    // normally would.
+    if (tabKey === 'new' && !messageFitsSomeOtherContentTab(m)) return false;
     if (FYI_DISCUSS_SUPPRESSED_TABS.includes(tabKey)) return false;
   }
   switch (tabKey) {
     case 'all':
-      // Allocated emails are deliberately excluded here too, by request,
-      // Dec 2026 -- once a message is claimed (m.who set), it's meant to
-      // live on the Allocated tab from then on, not keep cluttering the
-      // supposedly-general All/New views.
-      return !m.who;
+      // Allocated (m.who set) emails show here too (by request, Dec
+      // 2026 -- reversing an earlier "All never shows Allocated" rule).
+      return true;
     case 'new':
       return (!m.categories || m.categories.length === 0) && m.flagStatus === 'notFlagged' && !m.who;
     case 'fromClient':
@@ -3896,6 +3895,13 @@ export function mount(container) {
             : ''
         }
         ${issuePresetButtonsHtml(config.issuePresets, 'hdm-ticket-append-issue-preset-btn')}
+        ${
+          state.currentStatus && (state.currentStatus.companyName || state.currentStatus.contactName)
+            ? `<p class="hdm-ticket-search-context">Client: <strong>${escapeHtml(state.currentStatus.companyName || 'Unknown')}</strong>${
+                state.currentStatus.contactName ? ` &middot; Contact: <strong>${escapeHtml(state.currentStatus.contactName)}</strong>` : ''
+              }</p>`
+            : ''
+        }
         <p class="hdm-ticket-search-context">Adding this email as a note (plus the original email and its attachments) to <strong>Ticket #${escapeHtml(m.ticket)}</strong>.</p>
         <label class="hdm-ticket-field-label">Note</label>
         <textarea class="hdm-ticket-description-input" rows="10">${escapeHtml(state.note)}</textarea>

@@ -8775,7 +8775,9 @@ tbody tr[draggable="true"] {
   background: #fef9c3;
   color: #713f12;
   padding: 0.2rem 0.6rem;
-  font-size: 0.8rem;
+  /* Matches the Category pills' own text size (.hdm-category-pill), by
+     request, Dec 2026 -- was 0.8rem. */
+  font-size: 0.78rem;
   font-weight: 500;
   cursor: pointer;
 }
