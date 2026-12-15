@@ -241,3 +241,14 @@ packages/purview-audit/data.db-wal
 packages/helpdesk-mailbox/data.db
 packages/helpdesk-mailbox/data.db-shm
 packages/helpdesk-mailbox/data.db-wal
+
+# SaaS Alerts Smart View's own SQLite database (db.js) -- the real ingested
+# event cache, pattern library and scoring config, not source, same "live
+# operational data never committed" reasoning as every other data.db in
+# this section. First deployed to production via a one-off manual file
+# copy (like meeting-prep/data/ above), seeded with a real backfill so
+# production doesn't have to re-run its own 30-day backfill from scratch --
+# never overwritten by a later git pull/push either way.
+packages/saasalerts-smartview/data.db
+packages/saasalerts-smartview/data.db-shm
+packages/saasalerts-smartview/data.db-wal

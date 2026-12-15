@@ -1,0 +1,18 @@
+{
+  "name": "@dashboard/saasalerts-smartview",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.js",
+  "dashboardPage": {
+    "id": "saasalerts-smartview",
+    "label": "SaaS Alerts Smart View",
+    "client": "client.js",
+    "server": "server.js"
+  },
+  "dependencies": {
+    "@dashboard/autotask-client": "*",
+    "@dashboard/saasalerts-client": "*",
+    "@dashboard/shell": "*",
+    "express": "^4.19.2"
+  }
+}

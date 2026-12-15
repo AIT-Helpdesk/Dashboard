@@ -15779,3 +15779,30 @@ tr.accrued-time-yellow-row th {
   padding: 0.4rem 0.6rem;
   font-size: 0.9rem;
 }
+
+/* Alert View's own Alert Type / Client filter groups (label + wildcard
+   search box + dropdown, stacked), by request, Dec 2026 -- "put the Client
+   dropdown below the Alert Type dropdown" (was a single side-by-side row)
+   plus "add ... a search box (for each)". Reuses .svw-filter-input's own
+   look (above) for the new search boxes; the <select> gets matching width/
+   border/padding so the pair reads as one aligned column instead of the
+   dropdown's natural content-width look mismatching the full-width input
+   above it. */
+.saasalerts-smartview-page .svw-filter-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  width: 100%;
+  max-width: 26rem;
+}
+.saasalerts-smartview-page .svw-filter-group select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.4rem 0.6rem;
+  font-size: 0.9rem;
+}
