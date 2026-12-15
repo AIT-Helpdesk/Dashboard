@@ -23,6 +23,13 @@ async function getTicketFields() {
   return cachedFields;
 }
 
+// `parentValue` (Dec 2026, for the Issue Types & Sub-Types tab below) --
+// harmless on every other picklist this is called for (none of them are
+// parent-scoped, so it's just always null there); only subIssueType
+// actually carries one, confirmed live against this tenant's real
+// entityInformation/fields response: Sub-Issue Type is PARENT-SCOPED to a
+// specific Issue Type (Autotask's own picklistParentValueField) -- the
+// same label can exist under more than one parent.
 async function getTicketPicklist(fieldName) {
   const fields = await getTicketFields();
   const field = fields.find((f) => f.name === fieldName);
@@ -33,6 +40,7 @@ async function getTicketPicklist(fieldName) {
     isDefaultValue: !!pv.isDefaultValue,
     isSystem: !!pv.isSystem,
     sortOrder: pv.sortOrder,
+    parentValue: pv.parentValue !== undefined && pv.parentValue !== null ? Number(pv.parentValue) : null,
   }));
 }
 
@@ -110,14 +118,39 @@ function resolvePresetList(namesVar, prefix, buildRow) {
   });
 }
 
+// "Issue Types & Sub-Types" tab (by request, Dec 2026 -- "a tab to the
+// Autotask Codes page with the Issue Types and Subtypes listed with
+// their codes"). Sub-Issue Type is parent-scoped (see getTicketPicklist's
+// own comment) -- resolve each one's parentLabel here so the client can
+// show "Sub-Type -> its Issue Type" without its own lookup.
+router.get('/issue-types', async (req, res) => {
+  try {
+    const [issueTypes, subIssueTypesRaw] = await Promise.all([
+      getTicketPicklist('issueType'),
+      getTicketPicklist('subIssueType'),
+    ]);
+    const issueTypeLabelById = new Map(issueTypes.map((o) => [o.value, o.label]));
+    const subIssueTypes = subIssueTypesRaw.map((o) => ({
+      ...o,
+      parentLabel: o.parentValue != null ? issueTypeLabelById.get(o.parentValue) || `Unknown (${o.parentValue})` : null,
+    }));
+    res.json({ issueTypes, subIssueTypes });
+  } catch (err) {
+    console.error('AT Status: failed to load issue type/sub-issue type picklists:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/ticket-presets', async (req, res) => {
   try {
-    const [priorities, statuses, queues, sources, categories] = await Promise.all([
+    const [priorities, statuses, queues, sources, categories, issueTypes, subIssueTypes] = await Promise.all([
       getTicketPicklist('priority'),
       getTicketPicklist('status'),
       getTicketPicklist('queueID'),
       getTicketPicklist('source'),
       getTicketPicklist('ticketCategory'),
+      getTicketPicklist('issueType'),
+      getTicketPicklist('subIssueType'),
     ]);
     const labelFor = (list, rawValue) => {
       if (rawValue === undefined) return null;
@@ -146,7 +179,28 @@ router.get('/ticket-presets', async (req, res) => {
       status: labelFor(statuses, fields.status),
       dueDate: fields.dueDate || null,
     }));
-    res.json({ presets, appendPresets });
+    // Issue Type Presets (by request, Dec 2026) -- an independent
+    // re-implementation of helpdesk-mailbox/server.js's own
+    // getResolvedIssuePresets() (same "each package keeps its own
+    // page-local copy" convention as the rest of this route), since this
+    // is just a VIEW of that config. Type/Sub-Type are given as real
+    // Autotask LABELS in .env, resolved here against the SAME live
+    // picklist -- active-only, and Sub-Type scoped to its own resolved
+    // parent Issue Type (never by label alone -- the same sub-type label
+    // can exist under more than one Issue Type).
+    const issuePresets = resolvePresetList('HELPDESK_ISSUE_PRESET_NAMES', 'HELPDESK_ISSUE_PRESET_', (name, envKey, fields) => {
+      const typeLabel = (fields.Type || '').trim();
+      const subTypeLabel = (fields['Sub-Type'] || '').trim();
+      if (!typeLabel || !subTypeLabel) return { name, envKey, error: 'Missing Type=.../Sub-Type=... in .env.' };
+      const issueType = issueTypes.find((o) => o.isActive && o.label.toLowerCase() === typeLabel.toLowerCase());
+      if (!issueType) return { name, envKey, error: `"${typeLabel}" is not a real, active Issue Type.` };
+      const subIssueType = subIssueTypes.find(
+        (o) => o.isActive && o.parentValue === issueType.value && o.label.toLowerCase() === subTypeLabel.toLowerCase()
+      );
+      if (!subIssueType) return { name, envKey, error: `"${subTypeLabel}" is not a real, active Sub-Issue Type under "${issueType.label}".` };
+      return { name, envKey, issueTypeLabel: `${issueType.label} (${issueType.value})`, subIssueTypeLabel: `${subIssueType.label} (${subIssueType.value})` };
+    });
+    res.json({ presets, appendPresets, issuePresets });
   } catch (err) {
     console.error('AT Status: failed to load ticket presets:', err.message);
     res.status(500).json({ error: err.message });

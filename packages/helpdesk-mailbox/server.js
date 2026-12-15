@@ -110,6 +110,15 @@ const VENDOR_COMPANY_TYPE = 7;
 // list shows a different id for "Supplier".
 const SUPPLIER_COMPANY_CATEGORY_ID = 101;
 
+// Treat specific Vendor-classified domains as Client instead (by request,
+// Dec 2026 -- "we may have an incoming email address that identifies as
+// a Vendor that we want to treat as a client"). Semicolon-separated list
+// of domains in .env (HELPDESK_TREAT_VENDOR_AS_CLIENT) -- only ever
+// upgrades 'vendor' to 'client', never downgrades a real 'client' domain
+// or touches 'none'. parseSemicolonList is defined further down this
+// file, but it's a function declaration, hoisted -- safe to call here.
+const TREAT_VENDOR_AS_CLIENT_DOMAINS = new Set(parseSemicolonList(process.env.HELPDESK_TREAT_VENDOR_AS_CLIENT).map((d) => d.toLowerCase()));
+
 function extractDomain(address) {
   const at = (address || '').lastIndexOf('@');
   return at === -1 ? '' : address.slice(at + 1).trim().toLowerCase();
@@ -707,6 +716,12 @@ router.get('/messages', async (req, res) => {
       const subject = m.subject || '';
       const importance = m.importance || 'normal';
       const storedTicket = m.internetMessageId ? ticketMap[m.internetMessageId] : undefined;
+      // HELPDESK_TREAT_VENDOR_AS_CLIENT override -- see its own comment
+      // above TREAT_VENDOR_AS_CLIENT_DOMAINS.
+      const fromDomain = fromAddress ? extractDomain(fromAddress) : '';
+      const rawDomainCategory = domainCategoryMap[fromDomain];
+      const effectiveDomainCategory =
+        rawDomainCategory === 'vendor' && TREAT_VENDOR_AS_CLIENT_DOMAINS.has(fromDomain) ? 'client' : rawDomainCategory;
       return {
         id: m.id,
         internetMessageId: m.internetMessageId || null,
@@ -732,8 +747,8 @@ router.get('/messages', async (req, res) => {
         // somewhere, which made the two tabs overlap) -- an internal
         // sender should never also read as "a client"/"a vendor",
         // regardless of what Contacts says.
-        isFromClient: !!(fromAddress && domainCategoryMap[extractDomain(fromAddress)] === 'client' && !fromInternalMap[fromAddress.trim().toLowerCase()]),
-        isFromVendor: !!(fromAddress && domainCategoryMap[extractDomain(fromAddress)] === 'vendor' && !fromInternalMap[fromAddress.trim().toLowerCase()]),
+        isFromClient: !!(fromAddress && effectiveDomainCategory === 'client' && !fromInternalMap[fromAddress.trim().toLowerCase()]),
+        isFromVendor: !!(fromAddress && effectiveDomainCategory === 'vendor' && !fromInternalMap[fromAddress.trim().toLowerCase()]),
         isFromInternal: !!(fromAddress && fromInternalMap[fromAddress.trim().toLowerCase()]),
         hasTicket: subjectHasTicketNumber(subject),
         isMonitoring: isMonitoringMessage(fromAddress, subject) || learnedMonitoringMap.has(m.id),
@@ -1718,6 +1733,17 @@ const TICKET_PRESETS = loadPresets('HELPDESK_TICKET_PRESET_NAMES', 'HELPDESK_TIC
 // supported for now (queue/category/color still parse the same way via
 // parseFieldValueList, but aren't read/applied anywhere yet).
 const APPEND_TICKET_PRESETS = loadPresets('HELPDESK_TICKET_APPEND_PRESET_NAMES', 'HELPDESK_TICKET_APPEND_PRESET_');
+// Issue Type / Sub-Issue Type presets (by request, Dec 2026 -- "a second
+// set of Presets under the existing Ticket Presets ... called Issue Type
+// Presets") -- a THIRD, independent preset system, ONE shared list used
+// by both the Create Ticket and Add to Existing Ticket forms (unlike
+// Create/Append's own separate preset sets above, Issue Type/Sub-Type
+// mean the same thing in either context). View-only by request ("Show
+// the fields as viewable only as set by the Preset button") -- there is
+// no free-text/dropdown editor for these two fields anywhere on this
+// page, only a preset button that sets both at once. Resolved to real
+// Autotask ids in getResolvedIssuePresets() below.
+const ISSUE_PRESETS_RAW = loadPresets('HELPDESK_ISSUE_PRESET_NAMES', 'HELPDESK_ISSUE_PRESET_');
 // `envIntOrNull()` -- NOT `Number(x) || null` -- deliberately, since that
 // pattern treats a genuinely-configured 0 as "unset" (the exact company-
 // id-0 bug fixed elsewhere today, confirmed live: company id 0 is real --
@@ -1974,6 +2000,104 @@ async function getAllTicketPriorityLabels() {
   return cachedAllTicketPriorities;
 }
 
+// Issue Type / Sub-Issue Type picklists -- kept separate from
+// getTicketFieldOptions() above since that one deliberately reduces every
+// picklist value down to {value, label} (active-only). Sub-Issue Type
+// needs its OWN parent Issue Type id kept on every value too -- confirmed
+// live against this tenant's real entityInformation/fields response, Dec
+// 2026: Sub-Issue Type is PARENT-SCOPED (Autotask's own
+// picklistParentValueField), and the same label can exist under more than
+// one parent Issue Type, so matching a preset's Sub-Type label is only
+// ever safe scoped to its own Type, never by label alone. ALL values are
+// kept here (not just active), same reasoning as getAllTicketStatusLabels()
+// above -- showing an EXISTING ticket's CURRENT Issue Type/Sub-Type (by
+// request) needs to recognise a retired value too (confirmed live: real
+// tickets in this tenant still hold several retired pre-2026 Sub-Issue
+// Types). Cached in-process, same "static configuration" reasoning as
+// getTicketFieldOptions().
+let cachedIssueTypePicklists = null;
+async function getIssueTypePicklists() {
+  if (cachedIssueTypePicklists) return cachedIssueTypePicklists;
+  const fields = await getTicketEntityFields();
+  const rawFor = (name) =>
+    (fields.find((f) => f.name === name)?.picklistValues || []).map((pv) => ({
+      value: Number(pv.value),
+      label: pv.label,
+      isActive: !!pv.isActive,
+      parentValue: pv.parentValue !== undefined && pv.parentValue !== null ? Number(pv.parentValue) : null,
+    }));
+  cachedIssueTypePicklists = {
+    issueTypes: rawFor('issueType'),
+    subIssueTypes: rawFor('subIssueType'),
+  };
+  return cachedIssueTypePicklists;
+}
+
+// Resolves every ISSUE_PRESETS_RAW entry's Type/Sub-Type LABELS (from
+// .env, e.g. "Type=User Management; Sub-Type=Remove User") to real,
+// ACTIVE Autotask ids -- confirmed live against this tenant's real
+// picklist, Dec 2026 ("Remove User"/"Permissions"/"New User"/"Licenses"
+// are all real, active Sub-Issue Types under the real "User Management"
+// Issue Type), rather than asking for numeric codes up front. Active-only
+// match (unlike getIssueTypePicklists()'s own all-values list, needed for
+// showing an existing ticket's CURRENT value) -- a preset should never
+// let anyone newly assign a retired Issue/Sub-Issue Type. A preset whose
+// Type/Sub-Type doesn't resolve is returned with an `error` instead of
+// silently dropped or guessed (per this dashboard's own "never ship an
+// unverified guess" convention) -- surfaced as a disabled button in
+// client.js and as its own row in the Autotask Codes page's Ticket
+// Presets tab.
+let cachedResolvedIssuePresets = null;
+async function getResolvedIssuePresets() {
+  if (cachedResolvedIssuePresets) return cachedResolvedIssuePresets;
+  const { issueTypes, subIssueTypes } = await getIssueTypePicklists();
+  const findIssueType = (label) => issueTypes.find((o) => o.isActive && o.label.toLowerCase() === label.toLowerCase());
+  const findSubIssueType = (issueTypeId, label) =>
+    subIssueTypes.find((o) => o.isActive && o.parentValue === issueTypeId && o.label.toLowerCase() === label.toLowerCase());
+
+  cachedResolvedIssuePresets = ISSUE_PRESETS_RAW.map((p) => {
+    const typeLabel = (p.fields.Type || '').trim();
+    const subTypeLabel = (p.fields['Sub-Type'] || '').trim();
+    if (!typeLabel || !subTypeLabel) {
+      console.error(`Helpdesk Inbound: Issue Type preset "${p.name}" is missing Type=.../Sub-Type=... in .env -- skipped.`);
+      return { name: p.name, color: p.color, error: 'Missing Type=.../Sub-Type=... in .env.' };
+    }
+    const issueType = findIssueType(typeLabel);
+    if (!issueType) {
+      console.error(`Helpdesk Inbound: Issue Type preset "${p.name}" -- "${typeLabel}" is not a real, active Issue Type in Autotask.`);
+      return { name: p.name, color: p.color, error: `"${typeLabel}" is not a real, active Issue Type.` };
+    }
+    const subIssueType = findSubIssueType(issueType.value, subTypeLabel);
+    if (!subIssueType) {
+      console.error(`Helpdesk Inbound: Issue Type preset "${p.name}" -- "${subTypeLabel}" is not a real, active Sub-Issue Type under "${issueType.label}".`);
+      return { name: p.name, color: p.color, error: `"${subTypeLabel}" is not a real, active Sub-Issue Type under "${issueType.label}".` };
+    }
+    return {
+      name: p.name,
+      color: p.color,
+      issueTypeId: issueType.value,
+      issueTypeLabel: issueType.label,
+      subIssueTypeId: subIssueType.value,
+      subIssueTypeLabel: subIssueType.label,
+    };
+  });
+  return cachedResolvedIssuePresets;
+}
+
+// Current Issue Type/Sub-Issue Type of an EXISTING ticket (by request --
+// "On the append popup ... show the current values", same convention as
+// Status/Priority/Due Date/Assigned To just above it) -- against every
+// value, active or not (see getIssueTypePicklists()'s own comment).
+async function getIssueTypeSubIssueTypeLabels(issueTypeId, subIssueTypeId) {
+  const { issueTypes, subIssueTypes } = await getIssueTypePicklists();
+  const issueType = issueTypeId ? issueTypes.find((o) => o.value === issueTypeId) : null;
+  const subIssueType = subIssueTypeId ? subIssueTypes.find((o) => o.value === subIssueTypeId) : null;
+  return {
+    issueType: issueType ? issueType.label : issueTypeId ? `Unknown (${issueTypeId})` : null,
+    subIssueType: subIssueType ? subIssueType.label : subIssueTypeId ? `Unknown (${subIssueTypeId})` : null,
+  };
+}
+
 router.get('/ticket-field-options', async (req, res) => {
   try {
     res.json(await getTicketFieldOptions());
@@ -2031,6 +2155,11 @@ router.get('/ticket-status', async (req, res) => {
     const priorityId = ticket.priority ? Number(ticket.priority) : null;
     const assignedResourceId = ticket.assignedResourceID ? Number(ticket.assignedResourceID) : null;
     const assignedResourceName = assignedResourceId ? await getResourceName(client, assignedResourceId) : null;
+    // Current Issue Type/Sub-Type (by request, Dec 2026 -- "show the
+    // current values", same treatment as priority/due date above).
+    const issueTypeId = ticket.issueType ? Number(ticket.issueType) : null;
+    const subIssueTypeId = ticket.subIssueType ? Number(ticket.subIssueType) : null;
+    const issueTypeLabels = await getIssueTypeSubIssueTypeLabels(issueTypeId, subIssueTypeId);
     res.json({
       statusId,
       status: statusLabels.get(statusId) || `Unknown (${statusId})`,
@@ -2040,6 +2169,10 @@ router.get('/ticket-status', async (req, res) => {
       dueDateTime: ticket.dueDateTime || null,
       assignedResourceId,
       assignedResourceName,
+      issueTypeId,
+      issueType: issueTypeLabels.issueType,
+      subIssueTypeId,
+      subIssueType: issueTypeLabels.subIssueType,
     });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to resolve ticket status:', err.message);
@@ -2068,6 +2201,7 @@ router.get('/ticket-config', async (req, res) => {
       sourceId: TICKET_SOURCE_ID,
       presets: TICKET_PRESETS,
       appendPresets: APPEND_TICKET_PRESETS,
+      issuePresets: await getResolvedIssuePresets(),
       myResourceId,
     });
   } catch (err) {
@@ -2377,6 +2511,15 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
       const due = new Date(body.dueDate);
       if (!isNaN(due.getTime())) ticketFields.dueDateTime = due.toISOString();
     }
+    // Issue Type/Sub-Type (by request, Dec 2026) -- only ever set via an
+    // Issue Type preset button (view-only field, never a free dropdown),
+    // so both ids arrive together or not at all; subIssueType is only
+    // ever sent alongside its own parent issueType, never alone (Autotask's
+    // Sub-Issue Type is parent-scoped -- see getIssueTypePicklists()).
+    if (body.issueTypeId) {
+      ticketFields.issueType = Number(body.issueTypeId);
+      if (body.subIssueTypeId) ticketFields.subIssueType = Number(body.subIssueTypeId);
+    }
 
     // Autotask's own create response is just {itemId: <id>} -- NOT the
     // full created entity (confirmed live, Dec 2026, after the first
@@ -2429,15 +2572,17 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
     try {
       const fieldOptions = await getTicketFieldOptions();
       const labelFor = (list, id) => (id ? list.find((o) => o.value === id)?.label || `Unknown (${id})` : null);
-      const [companyName, contactName, assignedResourceName] = await Promise.all([
+      const [companyName, contactName, assignedResourceName, issueTypeLabels] = await Promise.all([
         getCompanyName(client, companyId),
         body.contactId ? getContactName(client, Number(body.contactId)) : Promise.resolve(null),
         ticketFields.assignedResourceID ? getResourceName(client, ticketFields.assignedResourceID) : Promise.resolve(null),
+        getIssueTypeSubIssueTypeLabels(ticketFields.issueType || null, ticketFields.subIssueType || null),
       ]);
       const summaryLines = [
         `Ticket created via Helpdesk Inbound by ${actor.name} (${actor.email}).`,
         '',
         `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        `Issue Type preset used: ${String(body.issuePresetUsed || '').trim() || '(none)'}`,
         '',
         'Fields set:',
         `- Company: ${companyName ? `${companyName} (#${companyId})` : `#${companyId}`}`,
@@ -2448,6 +2593,8 @@ router.post('/messages/:id/create-ticket', express.json({ limit: '15mb' }), asyn
         `- Queue: ${ticketFields.queueID ? labelFor(fieldOptions.queues, ticketFields.queueID) || ticketFields.queueID : '(default)'}`,
         `- Source: ${ticketFields.source ? labelFor(fieldOptions.sources, ticketFields.source) || ticketFields.source : '(default)'}`,
         `- Category: ${ticketFields.ticketCategory ? labelFor(fieldOptions.categories, ticketFields.ticketCategory) || ticketFields.ticketCategory : '(none)'}`,
+        `- Issue Type: ${issueTypeLabels.issueType || '(none)'}`,
+        `- Sub-Type: ${issueTypeLabels.subIssueType || '(none)'}`,
         `- Due Date: ${ticketFields.dueDateTime ? formatDateForNote(ticketFields.dueDateTime) : '(none)'}`,
         `- Assigned To: ${assignedResourceName || '(unassigned)'}`,
         `- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`,
@@ -2606,6 +2753,11 @@ router.post('/my-mail-messages/:id/create-ticket', express.json({ limit: '15mb' 
       const due = new Date(body.dueDate);
       if (!isNaN(due.getTime())) ticketFields.dueDateTime = due.toISOString();
     }
+    // Issue Type/Sub-Type -- see the shared-mailbox route's own comment.
+    if (body.issueTypeId) {
+      ticketFields.issueType = Number(body.issueTypeId);
+      if (body.subIssueTypeId) ticketFields.subIssueType = Number(body.subIssueTypeId);
+    }
 
     const created = await createTicketWithCompleteRaceRetry(client, ticketFields);
     const ticketId = created.data?.itemId;
@@ -2642,15 +2794,17 @@ router.post('/my-mail-messages/:id/create-ticket', express.json({ limit: '15mb' 
     try {
       const fieldOptions = await getTicketFieldOptions();
       const labelFor = (list, id) => (id ? list.find((o) => o.value === id)?.label || `Unknown (${id})` : null);
-      const [companyName, contactName, assignedResourceName] = await Promise.all([
+      const [companyName, contactName, assignedResourceName, issueTypeLabels] = await Promise.all([
         getCompanyName(client, companyId),
         body.contactId ? getContactName(client, Number(body.contactId)) : Promise.resolve(null),
         ticketFields.assignedResourceID ? getResourceName(client, ticketFields.assignedResourceID) : Promise.resolve(null),
+        getIssueTypeSubIssueTypeLabels(ticketFields.issueType || null, ticketFields.subIssueType || null),
       ]);
       const summaryLines = [
         `Ticket created via Helpdesk Inbound (My Mail) by ${actor.name} (${actor.email}).`,
         '',
         `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        `Issue Type preset used: ${String(body.issuePresetUsed || '').trim() || '(none)'}`,
         '',
         'Fields set:',
         `- Company: ${companyName ? `${companyName} (#${companyId})` : `#${companyId}`}`,
@@ -2661,6 +2815,8 @@ router.post('/my-mail-messages/:id/create-ticket', express.json({ limit: '15mb' 
         `- Queue: ${ticketFields.queueID ? labelFor(fieldOptions.queues, ticketFields.queueID) || ticketFields.queueID : '(default)'}`,
         `- Source: ${ticketFields.source ? labelFor(fieldOptions.sources, ticketFields.source) || ticketFields.source : '(default)'}`,
         `- Category: ${ticketFields.ticketCategory ? labelFor(fieldOptions.categories, ticketFields.ticketCategory) || ticketFields.ticketCategory : '(none)'}`,
+        `- Issue Type: ${issueTypeLabels.issueType || '(none)'}`,
+        `- Sub-Type: ${issueTypeLabels.subIssueType || '(none)'}`,
         `- Due Date: ${ticketFields.dueDateTime ? formatDateForNote(ticketFields.dueDateTime) : '(none)'}`,
         `- Assigned To: ${assignedResourceName || '(unassigned)'}`,
         `- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`,
@@ -2784,6 +2940,10 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     const due = new Date(body.dueDate);
     if (!isNaN(due.getTime())) appendDueDateIso = due.toISOString();
   }
+  // Issue Type/Sub-Type -- same view-only, preset-only, parent-scoped
+  // treatment as Create Ticket's own (see that route's own comment).
+  const appendIssueTypeId = body.issueTypeId ? Number(body.issueTypeId) : null;
+  const appendSubIssueTypeId = appendIssueTypeId && body.subIssueTypeId ? Number(body.subIssueTypeId) : null;
 
   try {
     const client = await getClient();
@@ -2827,6 +2987,11 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       hasPatch = true;
     }
     if (appendDueDateIso) { patchFields.dueDateTime = appendDueDateIso; hasPatch = true; }
+    if (appendIssueTypeId) {
+      patchFields.issueType = appendIssueTypeId;
+      if (appendSubIssueTypeId) patchFields.subIssueType = appendSubIssueTypeId;
+      hasPatch = true;
+    }
     // Real fix, not a mitigation (Dec 2026) -- confirmed live, this was
     // never an Autotask-wide outage: autotask-node's own Tickets entity
     // PATCHes to /Tickets/{id}, which this tenant genuinely rejects
@@ -2860,14 +3025,19 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
       const prevPriorityId = matches[0].priority ? Number(matches[0].priority) : null;
       const prevAssignedId = matches[0].assignedResourceID ? Number(matches[0].assignedResourceID) : null;
       const prevDueDate = matches[0].dueDateTime || null;
-      const [prevAssignedName, newAssignedName] = await Promise.all([
+      const prevIssueTypeId = matches[0].issueType ? Number(matches[0].issueType) : null;
+      const prevSubIssueTypeId = matches[0].subIssueType ? Number(matches[0].subIssueType) : null;
+      const [prevAssignedName, newAssignedName, prevIssueLabels, newIssueLabels] = await Promise.all([
         prevAssignedId ? getResourceName(client, prevAssignedId) : Promise.resolve(null),
         appendAssignedResourceId ? getResourceName(client, appendAssignedResourceId) : Promise.resolve(null),
+        getIssueTypeSubIssueTypeLabels(prevIssueTypeId, prevSubIssueTypeId),
+        appendIssueTypeId ? getIssueTypeSubIssueTypeLabels(appendIssueTypeId, appendSubIssueTypeId) : Promise.resolve(null),
       ]);
       const lines = [
         `Email added to ticket ${ticketNumber} via Helpdesk Inbound by ${actor.name} (${actor.email}).`,
         '',
         `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        `Issue Type preset used: ${String(body.issuePresetUsed || '').trim() || '(none)'}`,
         '',
         'Fields:',
       ];
@@ -2890,6 +3060,11 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
         appendDueDateIso
           ? `- Due Date: ${prevDueDate ? formatDateForNote(prevDueDate) : '(none)'} -> ${formatDateForNote(appendDueDateIso)}`
           : `- Due Date: unchanged${prevDueDate ? ` (${formatDateForNote(prevDueDate)})` : ''}`
+      );
+      lines.push(
+        appendIssueTypeId
+          ? `- Issue Type / Sub-Type: ${prevIssueLabels.issueType || '(none)'} / ${prevIssueLabels.subIssueType || '(none)'} -> ${newIssueLabels.issueType || '(none)'} / ${newIssueLabels.subIssueType || '(none)'}`
+          : `- Issue Type / Sub-Type: unchanged${prevIssueLabels.issueType ? ` (${prevIssueLabels.issueType} / ${prevIssueLabels.subIssueType || '(none)'})` : ''}`
       );
       lines.push(`- Note also added to top of Description: ${additionalNote && includeAdditionalNoteInDescription ? 'Yes' : 'No'}`);
       lines.push(`- Note also added to top of Resolution: ${additionalNote && includeAdditionalNoteInResolution ? 'Yes' : 'No'}`);
@@ -2994,6 +3169,9 @@ router.post('/my-mail-messages/:id/add-to-ticket', express.json({ limit: '15mb' 
     const due = new Date(body.dueDate);
     if (!isNaN(due.getTime())) appendDueDateIso = due.toISOString();
   }
+  // Issue Type/Sub-Type -- see the shared-mailbox route's own comment.
+  const appendIssueTypeId = body.issueTypeId ? Number(body.issueTypeId) : null;
+  const appendSubIssueTypeId = appendIssueTypeId && body.subIssueTypeId ? Number(body.subIssueTypeId) : null;
 
   try {
     const client = await getClient();
@@ -3034,6 +3212,11 @@ router.post('/my-mail-messages/:id/add-to-ticket', express.json({ limit: '15mb' 
       hasPatch = true;
     }
     if (appendDueDateIso) { patchFields.dueDateTime = appendDueDateIso; hasPatch = true; }
+    if (appendIssueTypeId) {
+      patchFields.issueType = appendIssueTypeId;
+      if (appendSubIssueTypeId) patchFields.subIssueType = appendSubIssueTypeId;
+      hasPatch = true;
+    }
     let fieldUpdateError = null;
     if (hasPatch) {
       try {
@@ -3050,14 +3233,19 @@ router.post('/my-mail-messages/:id/add-to-ticket', express.json({ limit: '15mb' 
       const prevPriorityId = matches[0].priority ? Number(matches[0].priority) : null;
       const prevAssignedId = matches[0].assignedResourceID ? Number(matches[0].assignedResourceID) : null;
       const prevDueDate = matches[0].dueDateTime || null;
-      const [prevAssignedName, newAssignedName] = await Promise.all([
+      const prevIssueTypeId = matches[0].issueType ? Number(matches[0].issueType) : null;
+      const prevSubIssueTypeId = matches[0].subIssueType ? Number(matches[0].subIssueType) : null;
+      const [prevAssignedName, newAssignedName, prevIssueLabels, newIssueLabels] = await Promise.all([
         prevAssignedId ? getResourceName(client, prevAssignedId) : Promise.resolve(null),
         appendAssignedResourceId ? getResourceName(client, appendAssignedResourceId) : Promise.resolve(null),
+        getIssueTypeSubIssueTypeLabels(prevIssueTypeId, prevSubIssueTypeId),
+        appendIssueTypeId ? getIssueTypeSubIssueTypeLabels(appendIssueTypeId, appendSubIssueTypeId) : Promise.resolve(null),
       ]);
       const lines = [
         `Email added to ticket ${ticketNumber} via Helpdesk Inbound (My Mail) by ${actor.name} (${actor.email}).`,
         '',
         `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        `Issue Type preset used: ${String(body.issuePresetUsed || '').trim() || '(none)'}`,
         '',
         'Fields:',
       ];
@@ -3080,6 +3268,11 @@ router.post('/my-mail-messages/:id/add-to-ticket', express.json({ limit: '15mb' 
         appendDueDateIso
           ? `- Due Date: ${prevDueDate ? formatDateForNote(prevDueDate) : '(none)'} -> ${formatDateForNote(appendDueDateIso)}`
           : `- Due Date: unchanged${prevDueDate ? ` (${formatDateForNote(prevDueDate)})` : ''}`
+      );
+      lines.push(
+        appendIssueTypeId
+          ? `- Issue Type / Sub-Type: ${prevIssueLabels.issueType || '(none)'} / ${prevIssueLabels.subIssueType || '(none)'} -> ${newIssueLabels.issueType || '(none)'} / ${newIssueLabels.subIssueType || '(none)'}`
+          : `- Issue Type / Sub-Type: unchanged${prevIssueLabels.issueType ? ` (${prevIssueLabels.issueType} / ${prevIssueLabels.subIssueType || '(none)'})` : ''}`
       );
       lines.push(`- Note also added to top of Description: ${additionalNote && includeAdditionalNoteInDescription ? 'Yes' : 'No'}`);
       lines.push(`- Note also added to top of Resolution: ${additionalNote && includeAdditionalNoteInResolution ? 'Yes' : 'No'}`);

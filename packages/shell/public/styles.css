@@ -3805,6 +3805,34 @@ table {
 .at-status-inactive-row {
   color: var(--muted);
 }
+/* Issue Types & Sub-Types tab (by request, Dec 2026 -- "Don't make the
+   tables 100% width"), overriding the base table{width:100%} rule --
+   same width:auto/fit-content convention Tracker pages' own .rt-table
+   already uses. Used for both the Issue Types table and the Sub-Issue
+   Types popup table. */
+.at-status-fit-table {
+  width: auto;
+}
+/* Don't wrap the Issue Type/Sub-Type label column (by request, Dec 2026)
+   -- a multi-word label like "Active Directory"/"Group Policy" was
+   wrapping to two lines; the popup already scrolls horizontally when
+   needed (.history-modal-panel's own overflow-y:auto computes its
+   overflow-x to auto too, per the CSS spec's visible/non-visible-axis
+   rule), so one line per row reads better than a wrapped one. */
+.at-status-fit-table td,
+.at-status-fit-table th {
+  white-space: nowrap;
+}
+/* Sub-Issue Types popup (openSubIssueTypesModal() in client.js) -- widened
+   past the shared 30rem default so its 6-column table (ID/Sub-Type/
+   Active?/Default?/System?/Sort Order) fits without the horizontal
+   scrollbar the default width forced (by request, Dec 2026). Compound
+   selector (.history-modal-panel.at-status-subtypes-modal-panel), not a
+   bare single class -- same equal-specificity gotcha documented
+   throughout this file wherever a page widens its own popup. */
+.history-modal-panel.at-status-subtypes-modal-panel {
+  max-width: min(40rem, 90vw);
+}
 /* Headings separating the Create Ticket / Add to Existing Ticket preset
    tables on the "Ticket Presets" tab (by request, Dec 2026 -- two
    independently-configured preset systems shown together). */
@@ -6945,7 +6973,9 @@ tr.row-text-highlight-blue td {
    visual language (this page's own mechanism inspired the shared engine),
    independent implementation, own real data per generated tracker. */
 .rt-table {
-  width: 100%;
+  /* Fit content, not the full page width, by request -- same
+     width: auto convention other dashboard tables default to. */
+  width: auto;
   border-collapse: collapse;
   margin-bottom: 1rem;
 }
@@ -8844,26 +8874,68 @@ tbody tr[draggable="true"] {
 .hdm-ticket-modal-panel {
   max-width: 42rem;
 }
+/* The label and its buttons are two flex columns, NOT one wrapping flex
+   row (by request, Dec 2026 -- "line up with the TOP line of their own
+   group... not line up the top line of both and still have the second
+   line under the bottom"): the label is pulled out of the wrap flow into
+   its own fixed-width column, so when .hdm-ticket-presets-buttons wraps
+   to a second line, that line stays indented under where this group's
+   OWN first line of buttons started, instead of resetting to the left
+   edge under the label. align-items: flex-start (not center) so a
+   multi-line button column doesn't vertically centre the single-line
+   label against it. */
 .hdm-ticket-presets {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.4rem;
   margin-bottom: 0.75rem;
   padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--border);
 }
-/* Flow inline with the preset buttons in the same flex row above, by
-   request ("Presets: " before the buttons, "... you can still edit the
-   details below" after) -- plain text, not another pill, so they read as
-   a label/hint rather than more buttons in the row. */
+/* Fixed width (by request, Dec 2026 -- "have the buttons on the second
+   row line up with the first row where the buttons start") so "Ticket
+   Presets:" and "Issue Type Presets:" occupy the same column across
+   both stacked groups, regardless of which label text is longer. */
 .hdm-ticket-presets-label {
   font-weight: 600;
   white-space: nowrap;
+  display: inline-block;
+  min-width: 10rem;
+  flex-shrink: 0;
+  padding-top: 0.15rem;
+}
+.hdm-ticket-presets-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
 }
 .hdm-ticket-presets-hint {
   color: var(--muted);
   font-size: 0.85rem;
+}
+/* Issue Type Presets (Dec 2026) -- "a second set of Presets under the
+   existing Ticket Presets", same .hdm-ticket-presets row look, just its
+   own border/margin below so the two preset rows read as stacked
+   sections rather than one. No "edit below" hint here (unlike
+   .hdm-ticket-presets-hint above) -- there's nothing below to edit,
+   these two fields are view-only, by request. */
+.hdm-ticket-issue-presets {
+  margin-top: -0.35rem;
+}
+/* View-only Issue Type/Sub-Type display (by request -- "Show the fields
+   as viewable only as set by the Preset button"), sized to match the
+   select/input it sits beside in the same .hdm-ticket-field-grid, but
+   with a muted fill instead of an editable-looking border so it doesn't
+   invite a click. */
+.hdm-ticket-readonly-field {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--row-alt-bg);
+  padding: 0.3rem 0.4rem;
 }
 /* Add to Existing Ticket / Create New Ticket switcher (Dec 2026) -- only
    rendered at all when the Ticket box already has a valid number. */
@@ -14357,6 +14429,23 @@ tr.accrued-time-yellow-row th {
   padding-bottom: 0.4rem;
 }
 .pm-filter-row input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 0.78rem;
+}
+
+/* Find Passwords -- per-column filter row, same convention/markup as
+   Product Mappings' own .pm-filter-row just above. */
+.fp-filter-row th {
+  padding-top: 0.25rem;
+  padding-bottom: 0.4rem;
+}
+.fp-filter-input {
   width: 100%;
   box-sizing: border-box;
   padding: 0.25rem 0.4rem;

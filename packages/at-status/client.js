@@ -18,6 +18,7 @@ let lastStatusesData = null;
 let lastPrioritiesData = null;
 let lastCategoriesData = null;
 let lastPresetsData = null;
+let lastIssueTypesData = null;
 let activeRender = null;
 
 const TABS = [
@@ -25,6 +26,7 @@ const TABS = [
   { key: 'priorities', label: 'Autotask Priority List' },
   { key: 'categories', label: 'Ticket Categories' },
   { key: 'presets', label: 'Ticket Presets' },
+  { key: 'issueTypes', label: 'Issue Types & Sub-Types' },
 ];
 // Same picklist shape (ID/Active/Default/System/Sort Order) for all three --
 // only Ticket Presets is a fixed, small config summary, not a picklist.
@@ -33,7 +35,7 @@ const TAB_META = {
   priorities: { plural: 'ticket priorities', column: 'Priority' },
   categories: { plural: 'ticket categories', column: 'Category' },
 };
-const TABS_WITH_ACTIVE_FILTER = new Set(['statuses', 'priorities', 'categories']);
+const TABS_WITH_ACTIVE_FILTER = new Set(['statuses', 'priorities', 'categories', 'issueTypes']);
 
 export function mount(container) {
   // Newer table format (by request, Dec 2026) -- blue shaded headers
@@ -71,6 +73,7 @@ export function mount(container) {
     if (activeTab === 'statuses') return '/api/at-status';
     if (activeTab === 'priorities') return '/api/at-status/priorities';
     if (activeTab === 'categories') return '/api/at-status/categories';
+    if (activeTab === 'issueTypes') return '/api/at-status/issue-types';
     return '/api/at-status/ticket-presets';
   }
   function currentDataKey() {
@@ -83,12 +86,14 @@ export function mount(container) {
     if (activeTab === 'statuses') return lastStatusesData;
     if (activeTab === 'priorities') return lastPrioritiesData;
     if (activeTab === 'categories') return lastCategoriesData;
+    if (activeTab === 'issueTypes') return lastIssueTypesData;
     return lastPresetsData;
   }
   function setLastData(data) {
     if (activeTab === 'statuses') lastStatusesData = data;
     else if (activeTab === 'priorities') lastPrioritiesData = data;
     else if (activeTab === 'categories') lastCategoriesData = data;
+    else if (activeTab === 'issueTypes') lastIssueTypesData = data;
     else lastPresetsData = data;
   }
 
@@ -146,6 +151,10 @@ export function mount(container) {
     statusEl.hidden = true;
     if (activeTab === 'presets') {
       renderPresets(data);
+      return;
+    }
+    if (activeTab === 'issueTypes') {
+      renderIssueTypes(data);
       return;
     }
 
@@ -217,11 +226,15 @@ export function mount(container) {
         </thead>
         <tbody>
           ${presets
-            .map((p) =>
-              p.missing
-                ? `<tr class="at-status-inactive-row"><td>${escapeHtml(p.name)}</td><td colspan="${columns.length - 1}">Missing -- ${escapeHtml(p.envKey)} is not set in .env</td></tr>`
-                : `<tr>${columns.map((c) => `<td>${escapeHtml(p[c.key] || '—')}</td>`).join('')}</tr>`
-            )
+            .map((p) => {
+              if (p.missing) {
+                return `<tr class="at-status-inactive-row"><td>${escapeHtml(p.name)}</td><td colspan="${columns.length - 1}">Missing -- ${escapeHtml(p.envKey)} is not set in .env</td></tr>`;
+              }
+              if (p.error) {
+                return `<tr class="at-status-inactive-row"><td>${escapeHtml(p.name)}</td><td colspan="${columns.length - 1}">${escapeHtml(p.error)}</td></tr>`;
+              }
+              return `<tr>${columns.map((c) => `<td>${escapeHtml(p[c.key] || '—')}</td>`).join('')}</tr>`;
+            })
             .join('')}
         </tbody>
       </table>
@@ -243,6 +256,11 @@ export function mount(container) {
     { key: 'status', label: 'Status' },
     { key: 'dueDate', label: 'Due Date' },
   ];
+  const ISSUE_PRESET_COLUMNS = [
+    { key: 'name', label: 'Preset' },
+    { key: 'issueTypeLabel', label: 'Issue Type' },
+    { key: 'subIssueTypeLabel', label: 'Sub-Type' },
+  ];
 
   // Read-only summary of Helpdesk Inbound's own HELPDESK_TICKET_PRESET_*
   // AND HELPDESK_TICKET_APPEND_PRESET_* config (by request, Dec 2026) --
@@ -253,15 +271,147 @@ export function mount(container) {
   function renderPresets(data) {
     const presets = data.presets || [];
     const appendPresets = data.appendPresets || [];
+    const issuePresets = data.issuePresets || [];
     summaryEl.hidden = false;
-    summaryEl.textContent = `${presets.length} Create Ticket preset${presets.length === 1 ? '' : 's'}, ${appendPresets.length} Add to Existing Ticket preset${appendPresets.length === 1 ? '' : 's'}.`;
+    summaryEl.textContent = `${presets.length} Create Ticket preset${presets.length === 1 ? '' : 's'}, ${appendPresets.length} Add to Existing Ticket preset${appendPresets.length === 1 ? '' : 's'}, ${issuePresets.length} Issue Type preset${issuePresets.length === 1 ? '' : 's'}.`;
 
     resultsEl.innerHTML = `
       <h3 class="at-status-presets-heading">Create Ticket presets <span class="hdm-ticket-optional-hint">(HELPDESK_TICKET_PRESET_NAMES)</span></h3>
       ${presetTableHtml(presets, CREATE_PRESET_COLUMNS)}
       <h3 class="at-status-presets-heading">Add to Existing Ticket presets <span class="hdm-ticket-optional-hint">(HELPDESK_TICKET_APPEND_PRESET_NAMES)</span></h3>
       ${presetTableHtml(appendPresets, APPEND_PRESET_COLUMNS)}
+      <h3 class="at-status-presets-heading">Issue Type presets <span class="hdm-ticket-optional-hint">(HELPDESK_ISSUE_PRESET_NAMES)</span></h3>
+      ${presetTableHtml(issuePresets, ISSUE_PRESET_COLUMNS)}
     `;
+  }
+
+  // "Issue Types & Sub-Types" tab (by request, Dec 2026). Only ONE table
+  // shown -- Issue Types -- fit-width like every other table on this page
+  // (by request: "Don't make the tables 100% width"); Sub-Issue Type is
+  // parent-scoped (see server.js's own comment), so rather than a second,
+  // always-shown table of all 280+ of them, each Issue Type row gets a
+  // "View" button that pops up just ITS OWN sub-types (by request: "show
+  // the Sub-Issue Types as a pop up when selecting the Issue Type"). The
+  // shared Active?/No/All filter applies to both the Issue Types table
+  // AND which sub-types count/appear in the popup.
+  function renderIssueTypes(data) {
+    const allIssueTypes = [...(data.issueTypes || [])].sort((a, b) => a.value - b.value);
+    const allSubIssueTypes = data.subIssueTypes || [];
+    const filter = activeFilterEl.value; // 'yes' | 'no' | 'all'
+    const issueTypes = filter === 'all' ? allIssueTypes : allIssueTypes.filter((o) => o.isActive === (filter === 'yes'));
+    const subIssueTypes = filter === 'all' ? allSubIssueTypes : allSubIssueTypes.filter((o) => o.isActive === (filter === 'yes'));
+
+    summaryEl.hidden = false;
+    summaryEl.textContent =
+      filter === 'all'
+        ? `${allIssueTypes.length} issue types, ${allSubIssueTypes.length} sub-issue types (click View on a row for its own sub-types).`
+        : `${issueTypes.length} of ${allIssueTypes.length} issue types shown (Active? = ${filter === 'yes' ? 'Yes' : 'No'}; Sub-Types popup uses the same filter).`;
+
+    if (issueTypes.length === 0) {
+      resultsEl.innerHTML = '<p class="status">No items match this filter.</p>';
+      return;
+    }
+
+    resultsEl.innerHTML = `
+      <table class="at-status-fit-table">
+        <thead>
+          <tr class="shaded-row">
+            <th>ID</th>
+            <th>Issue Type</th>
+            <th>Active?</th>
+            <th>Default?</th>
+            <th>System?</th>
+            <th>Sort Order</th>
+            <th>Sub-Types</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${issueTypes
+            .map((o) => {
+              const subCount = subIssueTypes.filter((s) => s.parentValue === o.value).length;
+              return `
+            <tr${o.isActive ? '' : ' class="at-status-inactive-row"'}>
+              <td>${o.value}</td>
+              <td>${escapeHtml(o.label)}</td>
+              <td>${o.isActive ? 'Yes' : 'No'}</td>
+              <td>${o.isDefaultValue ? 'Yes' : ''}</td>
+              <td>${o.isSystem ? 'Yes' : ''}</td>
+              <td>${o.sortOrder ?? ''}</td>
+              <td>${
+                subCount > 0
+                  ? `<button type="button" class="button-link button-link--small at-status-view-subtypes-btn" data-issue-type-value="${o.value}">View (${subCount})</button>`
+                  : '<span class="hdm-ticket-optional-hint">None</span>'
+              }</td>
+            </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    `;
+
+    resultsEl.querySelectorAll('.at-status-view-subtypes-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const value = Number(btn.dataset.issueTypeValue);
+        const issueType = allIssueTypes.find((o) => o.value === value);
+        const subTypes = subIssueTypes.filter((s) => s.parentValue === value).sort((a, b) => a.value - b.value);
+        openSubIssueTypesModal(issueType, subTypes);
+      });
+    });
+  }
+
+  function openSubIssueTypesModal(issueType, subTypes) {
+    const overlay = document.createElement('div');
+    overlay.className = 'history-modal-overlay';
+    overlay.innerHTML = `
+      <div class="history-modal-panel at-status-subtypes-modal-panel">
+        <div class="history-modal-panel-header">
+          <span>Sub-Issue Types -- ${escapeHtml(issueType ? issueType.label : '')}</span>
+          <button type="button" class="history-modal-close" aria-label="Close">✕</button>
+        </div>
+        <div class="history-modal-body">
+          <table class="at-status-fit-table">
+            <thead>
+              <tr class="shaded-row">
+                <th>ID</th>
+                <th>Sub-Type</th>
+                <th>Active?</th>
+                <th>Default?</th>
+                <th>System?</th>
+                <th>Sort Order</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${subTypes
+                .map(
+                  (o) => `
+                <tr${o.isActive ? '' : ' class="at-status-inactive-row"'}>
+                  <td>${o.value}</td>
+                  <td>${escapeHtml(o.label)}</td>
+                  <td>${o.isActive ? 'Yes' : 'No'}</td>
+                  <td>${o.isDefaultValue ? 'Yes' : ''}</td>
+                  <td>${o.isSystem ? 'Yes' : ''}</td>
+                  <td>${o.sortOrder ?? ''}</td>
+                </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKeydown);
+    };
+    function onKeydown(e) {
+      if (e.key === 'Escape') close();
+    }
+    document.addEventListener('keydown', onKeydown);
+    overlay.querySelector('.history-modal-close').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
   }
 
   activeRender = render;

@@ -3568,6 +3568,24 @@ export function mount(container) {
       // is still true even if it was then tweaked.
       presetUsed: null,
       appendPresetUsed: null,
+      // Issue Type Presets (by request, Dec 2026 -- "a second set of
+      // Presets under the existing Ticket Presets ... Issue Type
+      // Presets") -- a SEPARATE preset system from the status/priority
+      // ones above: these two fields are view-only, by request, and only
+      // ever change via one of these preset buttons (never a free
+      // dropdown/typed value anywhere on this page). null means "not
+      // set" -- never sent to the server unless a preset button has
+      // actually been clicked.
+      issueTypeId: null,
+      issueTypeLabel: null,
+      subIssueTypeId: null,
+      subIssueTypeLabel: null,
+      issuePresetUsed: null,
+      appendIssueTypeId: null,
+      appendIssueTypeLabel: null,
+      appendSubIssueTypeId: null,
+      appendSubIssueTypeLabel: null,
+      appendIssuePresetUsed: null,
       // "Allocate to Me"/dropdown (by request, Dec 2026). null means
       // unassigned for Create New, or "no change" for Add to Existing --
       // same semantics as appendStatus/appendPriority below.
@@ -3721,6 +3739,60 @@ export function mount(container) {
       renderForm();
     }
 
+    // Issue Type Presets (by request, Dec 2026) -- a separate, simpler
+    // preset system from applyPreset()/applyAppendPreset() above: there's
+    // no dropdown these two fields could otherwise hold (view-only, by
+    // request), so there's nothing to "revert to" first -- clicking a
+    // preset just sets both ids/labels directly, straight from the
+    // already-resolved config.issuePresets entry (server-resolved against
+    // the live Autotask picklist -- see ticket-config's own comment).
+    // Disabled/unresolved presets (preset.error) never reach here --
+    // their buttons carry no data-preset and are rendered `disabled`.
+    function applyIssuePreset(preset) {
+      state.issueTypeId = preset.issueTypeId;
+      state.issueTypeLabel = preset.issueTypeLabel;
+      state.subIssueTypeId = preset.subIssueTypeId;
+      state.subIssueTypeLabel = preset.subIssueTypeLabel;
+      state.issuePresetUsed = preset.name;
+      renderForm();
+    }
+    function applyAppendIssuePreset(preset) {
+      state.appendIssueTypeId = preset.issueTypeId;
+      state.appendIssueTypeLabel = preset.issueTypeLabel;
+      state.appendSubIssueTypeId = preset.subIssueTypeId;
+      state.appendSubIssueTypeLabel = preset.subIssueTypeLabel;
+      state.appendIssuePresetUsed = preset.name;
+      renderForm();
+    }
+
+    // Shared markup for the Issue Type Presets row, used by both
+    // renderCreateNewForm() and renderAddToExistingForm() below (by
+    // request, "a second set of Presets under the existing Ticket
+    // Presets" -- ONE shared list, same buttons either way). A preset
+    // the server couldn't resolve against the live Autotask picklist
+    // (preset.error -- see getResolvedIssuePresets() server-side) renders
+    // disabled with its error as a tooltip, instead of silently doing
+    // nothing or guessing -- it carries no data-preset, so the click
+    // wiring below can never apply it even if a browser somehow fires a
+    // click on a disabled button.
+    function issuePresetButtonsHtml(presets, btnClass) {
+      if (!presets || presets.length === 0) return '';
+      return `<div class="hdm-ticket-presets hdm-ticket-issue-presets">
+                <span class="hdm-ticket-presets-label">Issue Type Presets:</span>
+                <div class="hdm-ticket-presets-buttons">
+                  ${presets
+                    .map((p) => {
+                      if (p.error) {
+                        return `<button type="button" class="button-link button-link--small ${btnClass}" disabled title="${escapeHtml(p.error)}">${escapeHtml(p.name)}</button>`;
+                      }
+                      const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
+                      return `<button type="button" class="button-link button-link--small ${btnClass}" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
+                    })
+                    .join('')}
+                </div>
+              </div>`;
+    }
+
     // "Allocate to Me" (by request, Dec 2026) -- one click sets the
     // dropdown to the logged-in user's own Autotask Resource (resolved by
     // email, same shared helper @dashboard/about-me's own resource picker
@@ -3810,17 +3882,20 @@ export function mount(container) {
         ${
           config.appendPresets.length
             ? `<div class="hdm-ticket-presets">
-                <span class="hdm-ticket-presets-label">Presets:</span>
-                ${config.appendPresets
-                  .map((p) => {
-                    const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
-                    return `<button type="button" class="button-link button-link--small hdm-ticket-append-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
-                  })
-                  .join('')}
-                <span class="hdm-ticket-presets-hint">... You can still edit the details below</span>
+                <span class="hdm-ticket-presets-label">Ticket Presets:</span>
+                <div class="hdm-ticket-presets-buttons">
+                  ${config.appendPresets
+                    .map((p) => {
+                      const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
+                      return `<button type="button" class="button-link button-link--small hdm-ticket-append-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
+                    })
+                    .join('')}
+                  <span class="hdm-ticket-presets-hint">... You can still edit the details below</span>
+                </div>
               </div>`
             : ''
         }
+        ${issuePresetButtonsHtml(config.issuePresets, 'hdm-ticket-append-issue-preset-btn')}
         <p class="hdm-ticket-search-context">Adding this email as a note (plus the original email and its attachments) to <strong>Ticket #${escapeHtml(m.ticket)}</strong>.</p>
         <label class="hdm-ticket-field-label">Note</label>
         <textarea class="hdm-ticket-description-input" rows="10">${escapeHtml(state.note)}</textarea>
@@ -3849,6 +3924,11 @@ export function mount(container) {
               <button type="button" class="button-link button-link--small hdm-ticket-allocate-me-btn"${config.myResourceId ? '' : ' disabled title="Your account isn\'t linked to an Autotask Resource"'}>Allocate to Me</button>
             </div>
           </label>
+          <label>Issue Type/Sub-Type: <span class="hdm-ticket-optional-hint">(currently: ${escapeHtml(state.currentStatus?.issueType || 'unknown')} + ${escapeHtml(state.currentStatus?.subIssueType || 'unknown')}; set via preset above)</span>
+            <span class="hdm-ticket-readonly-field">${
+              state.appendIssueTypeLabel ? `${escapeHtml(state.appendIssueTypeLabel)} + ${escapeHtml(state.appendSubIssueTypeLabel || '(none)')}` : '(no change)'
+            }</span>
+          </label>
         </div>
         <label class="hdm-ticket-field-label">Additional Note <span class="hdm-ticket-optional-hint">(optional -- added after the note above)</span></label>
         <textarea class="hdm-ticket-additional-note-input" rows="4">${escapeHtml(state.additionalNote)}</textarea>
@@ -3876,6 +3956,12 @@ export function mount(container) {
         btn.addEventListener('click', () => {
           const preset = config.appendPresets.find((p) => p.name === btn.dataset.preset);
           if (preset) applyAppendPreset(preset);
+        });
+      });
+      body.querySelectorAll('.hdm-ticket-append-issue-preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = config.issuePresets.find((p) => p.name === btn.dataset.preset);
+          if (preset) applyAppendIssuePreset(preset);
         });
       });
       body.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
@@ -3957,24 +4043,27 @@ export function mount(container) {
         ${
           config.presets.length
             ? `<div class="hdm-ticket-presets">
-                <span class="hdm-ticket-presets-label">Presets:</span>
-                ${config.presets
-                  .map((p) => {
-                    // The real dashboard-wide "faded pill" convention (by
-                    // request -- these looked like the Move buttons' solid
-                    // fill before, not like Contract Checks' own buttons):
-                    // color-mix 15% tint as background, the colour itself as
-                    // text -- the exact formula .cc-subs-expiring-btn--alert
-                    // and every other .text-highlight-* pill on this dashboard
-                    // already uses, not a fresh one-off look.
-                    const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
-                    return `<button type="button" class="button-link button-link--small hdm-ticket-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
-                  })
-                  .join('')}
-                <span class="hdm-ticket-presets-hint">... You can still edit the details below</span>
+                <span class="hdm-ticket-presets-label">Ticket Presets:</span>
+                <div class="hdm-ticket-presets-buttons">
+                  ${config.presets
+                    .map((p) => {
+                      // The real dashboard-wide "faded pill" convention (by
+                      // request -- these looked like the Move buttons' solid
+                      // fill before, not like Contract Checks' own buttons):
+                      // color-mix 15% tint as background, the colour itself as
+                      // text -- the exact formula .cc-subs-expiring-btn--alert
+                      // and every other .text-highlight-* pill on this dashboard
+                      // already uses, not a fresh one-off look.
+                      const style = p.color ? ` style="background:color-mix(in srgb, ${escapeHtml(p.color)} 15%, transparent);color:${escapeHtml(p.color)}"` : '';
+                      return `<button type="button" class="button-link button-link--small hdm-ticket-preset-btn" data-preset="${escapeHtml(p.name)}"${style}>${escapeHtml(p.name)}</button>`;
+                    })
+                    .join('')}
+                  <span class="hdm-ticket-presets-hint">... You can still edit the details below</span>
+                </div>
               </div>`
             : ''
         }
+        ${issuePresetButtonsHtml(config.issuePresets, 'hdm-ticket-issue-preset-btn')}
         <div class="hdm-ticket-form">
           <div class="hdm-ticket-form-row">
             <span class="hdm-ticket-company-line">${companyLine}</span>
@@ -4030,6 +4119,11 @@ export function mount(container) {
             <label class="hdm-ticket-checkbox-label">
               <input type="checkbox" class="hdm-ticket-include-attachments"${state.includeAttachments ? ' checked' : ''} /> Include attachments
             </label>
+            <label>Issue Type/Sub-Type: <span class="hdm-ticket-optional-hint">(set via preset above)</span>
+              <span class="hdm-ticket-readonly-field">${
+                state.issueTypeLabel ? `${escapeHtml(state.issueTypeLabel)} + ${escapeHtml(state.subIssueTypeLabel || '(none)')}` : '(none)'
+              }</span>
+            </label>
           </div>
           <label class="hdm-ticket-field-label">Additional Note <span class="hdm-ticket-optional-hint">(optional -- added after the note above)</span></label>
           <textarea class="hdm-ticket-additional-note-input" rows="4">${escapeHtml(state.additionalNote)}</textarea>
@@ -4055,6 +4149,12 @@ export function mount(container) {
         btn.addEventListener('click', () => {
           const preset = config.presets.find((p) => p.name === btn.dataset.preset);
           if (preset) applyPreset(preset);
+        });
+      });
+      body.querySelectorAll('.hdm-ticket-issue-preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = config.issuePresets.find((p) => p.name === btn.dataset.preset);
+          if (preset) applyIssuePreset(preset);
         });
       });
       body.querySelector('.hdm-ticket-title-input').addEventListener('input', (e) => {
@@ -4255,6 +4355,9 @@ export function mount(container) {
               dueDate: state.appendDueDate || null,
               includeAttachments: state.includeAttachments,
               presetUsed: state.appendPresetUsed,
+              issueTypeId: state.appendIssueTypeId,
+              subIssueTypeId: state.appendSubIssueTypeId,
+              issuePresetUsed: state.appendIssuePresetUsed,
               internetMessageId: m.internetMessageId || null,
               subject: m.subject || null,
               fromAddress: m.fromAddress || null,
@@ -4277,6 +4380,9 @@ export function mount(container) {
               dueDate: state.dueDate || null,
               includeAttachments: state.includeAttachments,
               presetUsed: state.presetUsed,
+              issueTypeId: state.issueTypeId,
+              subIssueTypeId: state.subIssueTypeId,
+              issuePresetUsed: state.issuePresetUsed,
               internetMessageId: m.internetMessageId || null,
               subject: m.subject || null,
               fromAddress: m.fromAddress || null,
