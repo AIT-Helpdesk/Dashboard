@@ -1100,6 +1100,7 @@ export function mount(container) {
         <td class="hdm-col-center">${whoButtonHtml(m)}</td>
         <td class="hdm-ticket-cell">
           <input type="text" class="hdm-ticket-input hdm-filing-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create/Add to Ticket">+</button>
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
@@ -1561,6 +1562,26 @@ export function mount(container) {
       input.addEventListener('blur', saveTicket);
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') input.blur();
+      });
+    });
+
+    // Create/Add to Ticket "+" (by request -- Filing's own Send to Ticket
+    // above only ever attaches to an ALREADY-typed, already-existing
+    // ticket number; this opens the same Create/Append Ticket window the
+    // main Inbox/My Mail tabs use, so a brand-new ticket can be created
+    // straight from Filing too. routePrefix points it at Filing's own
+    // create-ticket/add-to-ticket routes (server.js), which attach
+    // against AUTO_ATTACH_MAILBOX and move the email the same way
+    // Send to Ticket above does.
+    group.querySelectorAll('.hdm-filing-create-ticket-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = messages.find((x) => x.id === btn.dataset.id);
+        if (m) {
+          openCreateTicketModal(m, {
+            routePrefix: '/api/helpdesk-mailbox/filing-messages',
+            getBodyPreview: getFilingBodyPreviewText,
+          });
+        }
       });
     });
 

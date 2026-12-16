@@ -1163,6 +1163,428 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
   }
 });
 
+// Filing's own Create Ticket (by request -- Send to Ticket above only
+// ever attaches to an already-existing ticket number; this is the same
+// Create/Append Ticket window the main Inbox/My Mail tabs use, so a
+// brand-new ticket can be created straight from Filing too). Same
+// ticket-creation logic as /messages/:id/create-ticket and My Mail's own
+// version above (shares every Autotask-side helper), the only real
+// difference again being WHICH mailbox the email lives in: AUTO_ATTACH_MAILBOX
+// via the signed-in technician's own delegated token (same as Filing's
+// Send to Ticket/list routes above), not the shared Helpdesk mailbox's
+// app-only access or My Mail's /me -- so it needs its own
+// getAutoAttachMessage* Graph fetchers and moves the email the same way
+// Send to Ticket above does (moveAutoAttachMessageToSentFolder, to
+// AUTO_ATTACH_MOVE_AFTER_SEND). No category tagging, same simplification
+// as My Mail's own version.
+router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }), async (req, res) => {
+  if (!autoAttachMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
+  const messageId = req.params.id;
+  const body = req.body || {};
+  const companyId = body.companyId !== null && body.companyId !== undefined && body.companyId !== '' ? Number(body.companyId) : TICKET_FALLBACK_COMPANY_ID;
+  if (companyId === null || companyId === undefined || Number.isNaN(companyId)) {
+    return res.status(400).json({ error: 'No company resolved/picked, and HELPDESK_TICKET_FALLBACK_COMPANY_ID is not configured.' });
+  }
+  const title = String(body.title || '').trim().slice(0, 255);
+  if (!title) return res.status(400).json({ error: 'Title is required.' });
+  const priority = Number(body.priority);
+  const status = Number(body.status);
+  if (!priority || !status) return res.status(400).json({ error: 'Priority and status are required.' });
+  const note = truncateForAutotask(String(body.note || ''));
+  const additionalNote = truncateForAutotask(String(body.additionalNote || ''));
+  const includeAdditionalNoteInDescription = body.includeAdditionalNoteInDescription === true;
+  const includeAdditionalNoteInResolution = body.includeAdditionalNoteInResolution === true;
+  const description = truncateForAutotask(includeAdditionalNoteInDescription && additionalNote ? `${boldDividerBlock(additionalNote, actorFrom(req))}\n\n${note}` : note, 8000);
+
+  try {
+    const client = await getClient();
+    const actor = actorFrom(req);
+    const queueId = body.queue !== undefined && body.queue !== null && body.queue !== '' ? Number(body.queue) : TICKET_QUEUE_ID;
+    const sourceId = body.source !== undefined && body.source !== null && body.source !== '' ? Number(body.source) : TICKET_SOURCE_ID;
+    const requestedStatus = status;
+    const createStatus = requestedStatus === TICKET_COMPLETE_STATUS_ID ? TICKET_SAFE_INTERIM_STATUS_ID : requestedStatus;
+    const ticketFields = {
+      companyID: companyId,
+      title,
+      description,
+      'Process/Instructions': note || title,
+      priority,
+      status: createStatus,
+    };
+    if (includeAdditionalNoteInResolution && additionalNote) ticketFields.resolution = truncateForAutotask(boldDividerBlock(additionalNote, actor), 32000);
+    if (body.contactId) ticketFields.contactID = Number(body.contactId);
+    if (queueId) ticketFields.queueID = queueId;
+    if (sourceId) ticketFields.source = sourceId;
+    if (body.category) ticketFields.ticketCategory = Number(body.category);
+    if (body.assignedResourceId) {
+      ticketFields.assignedResourceID = Number(body.assignedResourceId);
+      ticketFields.assignedResourceRoleID = TICKET_ASSIGNED_RESOURCE_ROLE_ID;
+    }
+    if (body.dueDate) {
+      const due = new Date(body.dueDate);
+      if (!isNaN(due.getTime())) ticketFields.dueDateTime = due.toISOString();
+    }
+    // Issue Type/Sub-Type -- see the shared-mailbox route's own comment.
+    if (body.issueTypeId) {
+      ticketFields.issueType = Number(body.issueTypeId);
+      if (body.subIssueTypeId) ticketFields.subIssueType = Number(body.subIssueTypeId);
+    }
+
+    const created = await createTicketWithCompleteRaceRetry(client, ticketFields);
+    const ticketId = created.data?.itemId;
+    if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
+
+    let statusCorrectionError = null;
+    if (createStatus !== requestedStatus) {
+      try {
+        await client.axios.patch('/Tickets', { id: ticketId, status: requestedStatus });
+      } catch (err) {
+        console.error(`Helpdesk Inbound: ticket ${ticketId} created but failed to correct its status to ${requestedStatus}:`, err.response?.data || err.message);
+        statusCorrectionError = err.response?.data?.error?.message || err.message || 'Failed to set the ticket to the requested status.';
+      }
+    }
+
+    const ticketRes = await client.tickets.get(ticketId);
+    const ticketNumber = ticketRes.data?.ticketNumber || null;
+
+    let emailNoteId = null;
+    if (note) {
+      try {
+        const emailNoteResult = await client.ticketNotes.create(ticketId, {
+          title: `Email added via Helpdesk Inbound`,
+          description: note,
+          noteType: TICKET_NOTE_TYPE_ID,
+          publish: TICKET_ATTACHMENT_PUBLISH_ID,
+        });
+        emailNoteId = emailNoteResult.data?.itemId || null;
+      } catch (err) {
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to add the note:`, err.response?.data || err.message);
+      }
+    }
+
+    try {
+      const fieldOptions = await getTicketFieldOptions();
+      const labelFor = (list, id) => (id ? list.find((o) => o.value === id)?.label || `Unknown (${id})` : null);
+      const [companyName, contactName, assignedResourceName, issueTypeLabels] = await Promise.all([
+        getCompanyName(client, companyId),
+        body.contactId ? getContactName(client, Number(body.contactId)) : Promise.resolve(null),
+        ticketFields.assignedResourceID ? getResourceName(client, ticketFields.assignedResourceID) : Promise.resolve(null),
+        getIssueTypeSubIssueTypeLabels(ticketFields.issueType || null, ticketFields.subIssueType || null),
+      ]);
+      const summaryLines = [
+        `Ticket created via Helpdesk Inbound (Filing) by ${actor.name} (${actor.email}).`,
+        '',
+        `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        `Issue Type preset used: ${String(body.issuePresetUsed || '').trim() || '(none)'}`,
+        '',
+        'Fields set:',
+        `- Company: ${companyName ? `${companyName} (#${companyId})` : `#${companyId}`}`,
+        `- Contact: ${contactName ? `${contactName} (#${ticketFields.contactID})` : '(none selected)'}`,
+        `- Title: ${title}`,
+        `- Priority: ${labelFor(fieldOptions.priorities, priority) || priority}`,
+        `- Status: ${labelFor(fieldOptions.statuses, status) || status}`,
+        `- Queue: ${ticketFields.queueID ? labelFor(fieldOptions.queues, ticketFields.queueID) || ticketFields.queueID : '(default)'}`,
+        `- Source: ${ticketFields.source ? labelFor(fieldOptions.sources, ticketFields.source) || ticketFields.source : '(default)'}`,
+        `- Category: ${ticketFields.ticketCategory ? labelFor(fieldOptions.categories, ticketFields.ticketCategory) || ticketFields.ticketCategory : '(none)'}`,
+        `- Issue Type: ${issueTypeLabels.issueType || '(none)'}`,
+        `- Sub-Type: ${issueTypeLabels.subIssueType || '(none)'}`,
+        `- Due Date: ${ticketFields.dueDateTime ? formatDateForNote(ticketFields.dueDateTime) : '(none)'}`,
+        `- Assigned To: ${assignedResourceName || '(unassigned)'}`,
+        `- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`,
+        `- Additional Note added to top of Description: ${includeAdditionalNoteInDescription && additionalNote ? 'Yes' : 'No'}`,
+        `- Additional Note added to top of Resolution: ${includeAdditionalNoteInResolution && additionalNote ? 'Yes' : 'No'}`,
+      ];
+      db.recordTicketAction({
+        userEmail: actor.email,
+        userName: actor.name,
+        messageId,
+        internetMessageId: body.internetMessageId || null,
+        subject: body.subject || null,
+        fromAddress: body.fromAddress || null,
+        action: 'create-ticket',
+        ticketNumber,
+        detail: summaryLines.join('\n'),
+        categories: [],
+      });
+      await client.ticketNotes.create(ticketId, {
+        title: `Ticket Created via Helpdesk Inbound`,
+        description: summaryLines.join('\n'),
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    } catch (err) {
+      console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to add the operator audit note:`, err.response?.data || err.message);
+    }
+
+    if (additionalNote) {
+      await client.ticketNotes.create(ticketId, {
+        title: `Additional Note - Helpdesk Inbound`,
+        description: additionalNote,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      }).catch((err) => {
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created but failed to add the additional note:`, err.response?.data || err.message);
+      });
+    }
+
+    const attachmentResults = await uploadEmailAttachmentsToTicket(
+      client,
+      ticketId,
+      messageId,
+      { title, ticketNumber, includeAttachments: body.includeAttachments, noteId: emailNoteId },
+      {
+        getRawMime: (id) => getAutoAttachMessageRawMime(id, delegatedToken),
+        getAttachments: (id) => getAutoAttachMessageAttachments(id, delegatedToken),
+        getAttachmentContent: (id, attId) => getAutoAttachMessageAttachmentContent(id, attId, delegatedToken),
+      }
+    );
+
+    if (ticketNumber) {
+      const ticketColumnKey = body.internetMessageId || messageId;
+      db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
+    } else {
+      console.error(`Helpdesk Inbound: ticket ${ticketId} created but no ticketNumber came back -- Ticket column left untouched.`);
+    }
+
+    // Same reasoning as the shared-mailbox route's own fix -- never move
+    // the email when the status correction above failed, so a ticket
+    // stuck at the interim status doesn't also vanish from Filing.
+    let moved = true;
+    if (statusCorrectionError) {
+      moved = false;
+    } else {
+      try {
+        await moveAutoAttachMessageToSentFolder(messageId, delegatedToken);
+      } catch (err) {
+        moved = false;
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created (Filing) but failed to move the email to AUTO_ATTACH_MOVE_AFTER_SEND:`, err.message);
+      }
+    }
+
+    const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to create ticket (Filing):', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
+  }
+});
+
+// Filing's own Add to Existing Ticket -- same reasoning/simplification
+// as My Mail's own version above (no category tagging; move-after-
+// ticket DOES apply here too, to AUTO_ATTACH_MOVE_AFTER_SEND, same as
+// Filing's own Create Ticket/Send to Ticket above).
+router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }), async (req, res) => {
+  if (!autoAttachMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
+  const messageId = req.params.id;
+  const body = req.body || {};
+  const ticketNumber = String(body.ticketNumber || '').trim();
+  if (!TICKET_NUMBER_EXACT_PATTERN.test(ticketNumber)) {
+    return res.status(400).json({ error: 'Not a validly formatted ticket number.' });
+  }
+  const note = truncateForAutotask(String(body.note || ''));
+  const additionalNote = truncateForAutotask(String(body.additionalNote || ''));
+  const includeAdditionalNoteInDescription = body.includeAdditionalNoteInDescription === true;
+  const includeAdditionalNoteInResolution = body.includeAdditionalNoteInResolution === true;
+  const appendStatus = body.status ? Number(body.status) : null;
+  const appendPriority = body.priority ? Number(body.priority) : null;
+  const appendAssignedResourceId = body.assignedResourceId ? Number(body.assignedResourceId) : null;
+  let appendDueDateIso = null;
+  if (body.dueDate) {
+    const due = new Date(body.dueDate);
+    if (!isNaN(due.getTime())) appendDueDateIso = due.toISOString();
+  }
+  // Issue Type/Sub-Type -- see the shared-mailbox route's own comment.
+  const appendIssueTypeId = body.issueTypeId ? Number(body.issueTypeId) : null;
+  const appendSubIssueTypeId = appendIssueTypeId && body.subIssueTypeId ? Number(body.subIssueTypeId) : null;
+
+  try {
+    const client = await getClient();
+    const actor = actorFrom(req);
+    const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: ticketNumber }]);
+    if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
+    const ticketId = matches[0].id;
+
+    let emailNoteId = null;
+    if (note) {
+      const emailNoteResult = await client.ticketNotes.create(ticketId, {
+        title: `Email added via Helpdesk Inbound`,
+        description: note,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+      emailNoteId = emailNoteResult.data?.itemId || null;
+    }
+    const patchFields = { id: ticketId };
+    let hasPatch = false;
+    if (additionalNote && includeAdditionalNoteInDescription) {
+      const current = String(matches[0].description || '').trim();
+      const block = boldDividerBlock(additionalNote, actor);
+      patchFields.description = truncateForAutotask(current ? `${block}\n\n${current}` : block, 8000);
+      hasPatch = true;
+    }
+    if (additionalNote && includeAdditionalNoteInResolution) {
+      const current = String(matches[0].resolution || '').trim();
+      const block = boldDividerBlock(additionalNote, actor);
+      patchFields.resolution = truncateForAutotask(current ? `${block}\n\n${current}` : block, 32000);
+      hasPatch = true;
+    }
+    if (appendStatus) { patchFields.status = appendStatus; hasPatch = true; }
+    if (appendPriority) { patchFields.priority = appendPriority; hasPatch = true; }
+    if (appendAssignedResourceId) {
+      patchFields.assignedResourceID = appendAssignedResourceId;
+      patchFields.assignedResourceRoleID = TICKET_ASSIGNED_RESOURCE_ROLE_ID;
+      hasPatch = true;
+    }
+    if (appendDueDateIso) { patchFields.dueDateTime = appendDueDateIso; hasPatch = true; }
+    if (appendIssueTypeId) {
+      patchFields.issueType = appendIssueTypeId;
+      if (appendSubIssueTypeId) patchFields.subIssueType = appendSubIssueTypeId;
+      hasPatch = true;
+    }
+    let fieldUpdateError = null;
+    if (hasPatch) {
+      try {
+        await client.axios.patch('/Tickets', patchFields);
+      } catch (err) {
+        console.error(`Helpdesk Inbound: added note to ticket ${ticketNumber} but failed to update it:`, err.response?.data || err.message);
+        fieldUpdateError = err.response?.data?.error?.message || err.message || 'Failed to update the ticket.';
+      }
+    }
+
+    try {
+      const [statusLabels, priorityLabels] = await Promise.all([getAllTicketStatusLabels(), getAllTicketPriorityLabels()]);
+      const prevStatusId = Number(matches[0].status);
+      const prevPriorityId = matches[0].priority ? Number(matches[0].priority) : null;
+      const prevAssignedId = matches[0].assignedResourceID ? Number(matches[0].assignedResourceID) : null;
+      const prevDueDate = matches[0].dueDateTime || null;
+      const prevIssueTypeId = matches[0].issueType ? Number(matches[0].issueType) : null;
+      const prevSubIssueTypeId = matches[0].subIssueType ? Number(matches[0].subIssueType) : null;
+      const [prevAssignedName, newAssignedName, prevIssueLabels, newIssueLabels] = await Promise.all([
+        prevAssignedId ? getResourceName(client, prevAssignedId) : Promise.resolve(null),
+        appendAssignedResourceId ? getResourceName(client, appendAssignedResourceId) : Promise.resolve(null),
+        getIssueTypeSubIssueTypeLabels(prevIssueTypeId, prevSubIssueTypeId),
+        appendIssueTypeId ? getIssueTypeSubIssueTypeLabels(appendIssueTypeId, appendSubIssueTypeId) : Promise.resolve(null),
+      ]);
+      const lines = [
+        `Email added to ticket ${ticketNumber} via Helpdesk Inbound (Filing) by ${actor.name} (${actor.email}).`,
+        '',
+        `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
+        `Issue Type preset used: ${String(body.issuePresetUsed || '').trim() || '(none)'}`,
+        '',
+        'Fields:',
+      ];
+      lines.push(
+        appendStatus
+          ? `- Status: ${statusLabels.get(prevStatusId) || prevStatusId} -> ${statusLabels.get(appendStatus) || appendStatus}`
+          : `- Status: unchanged (${statusLabels.get(prevStatusId) || prevStatusId})`
+      );
+      lines.push(
+        appendPriority
+          ? `- Priority: ${prevPriorityId ? priorityLabels.get(prevPriorityId) || prevPriorityId : '(none)'} -> ${priorityLabels.get(appendPriority) || appendPriority}`
+          : `- Priority: unchanged${prevPriorityId ? ` (${priorityLabels.get(prevPriorityId) || prevPriorityId})` : ''}`
+      );
+      lines.push(
+        appendAssignedResourceId
+          ? `- Assigned To: ${prevAssignedName || '(unassigned)'} -> ${newAssignedName || appendAssignedResourceId}`
+          : `- Assigned To: unchanged${prevAssignedName ? ` (${prevAssignedName})` : ''}`
+      );
+      lines.push(
+        appendDueDateIso
+          ? `- Due Date: ${prevDueDate ? formatDateForNote(prevDueDate) : '(none)'} -> ${formatDateForNote(appendDueDateIso)}`
+          : `- Due Date: unchanged${prevDueDate ? ` (${formatDateForNote(prevDueDate)})` : ''}`
+      );
+      lines.push(
+        appendIssueTypeId
+          ? `- Issue Type / Sub-Type: ${prevIssueLabels.issueType || '(none)'} / ${prevIssueLabels.subIssueType || '(none)'} -> ${newIssueLabels.issueType || '(none)'} / ${newIssueLabels.subIssueType || '(none)'}`
+          : `- Issue Type / Sub-Type: unchanged${prevIssueLabels.issueType ? ` (${prevIssueLabels.issueType} / ${prevIssueLabels.subIssueType || '(none)'})` : ''}`
+      );
+      lines.push(`- Note also added to top of Description: ${additionalNote && includeAdditionalNoteInDescription ? 'Yes' : 'No'}`);
+      lines.push(`- Note also added to top of Resolution: ${additionalNote && includeAdditionalNoteInResolution ? 'Yes' : 'No'}`);
+      lines.push(`- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`);
+      db.recordTicketAction({
+        userEmail: actor.email,
+        userName: actor.name,
+        messageId,
+        internetMessageId: body.internetMessageId || null,
+        subject: body.subject || null,
+        fromAddress: body.fromAddress || null,
+        action: 'add-to-ticket',
+        ticketNumber,
+        detail: lines.join('\n'),
+        categories: [],
+      });
+      await client.ticketNotes.create(ticketId, {
+        title: `Added to Ticket via Helpdesk Inbound`,
+        description: lines.join('\n'),
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    } catch (err) {
+      console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} but failed to add the operator audit note:`, err.response?.data || err.message);
+    }
+
+    if (additionalNote) {
+      await client.ticketNotes.create(ticketId, {
+        title: `Additional Note - Helpdesk Inbound`,
+        description: additionalNote,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    }
+
+    const attachmentResults = await uploadEmailAttachmentsToTicket(
+      client,
+      ticketId,
+      messageId,
+      { title: ticketNumber, ticketNumber, includeAttachments: body.includeAttachments, noteId: emailNoteId },
+      {
+        getRawMime: (id) => getAutoAttachMessageRawMime(id, delegatedToken),
+        getAttachments: (id) => getAutoAttachMessageAttachments(id, delegatedToken),
+        getAttachmentContent: (id, attId) => getAutoAttachMessageAttachmentContent(id, attId, delegatedToken),
+      }
+    );
+
+    const ticketColumnKey = body.internetMessageId || messageId;
+    db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
+
+    // Never move the email when the requested field update failed, same
+    // reasoning as the shared-mailbox route's own fix.
+    let moved = true;
+    if (fieldUpdateError) {
+      moved = false;
+    } else {
+      try {
+        await moveAutoAttachMessageToSentFolder(messageId, delegatedToken);
+      } catch (err) {
+        moved = false;
+        console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} (Filing) but failed to move the email to AUTO_ATTACH_MOVE_AFTER_SEND:`, err.message);
+      }
+    }
+
+    const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, fieldUpdateError });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to add to existing ticket (Filing):', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.' });
+  }
+});
+
 // The light half of the refresh above: Who/Categories/Flag/Ticket only,
 // for the exact rows already on screen -- NOT a re-run of the full
 // /messages route (no re-paging the whole Inbox, no From Client/From
