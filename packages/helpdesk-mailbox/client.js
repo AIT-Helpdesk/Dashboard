@@ -1580,6 +1580,12 @@ export function mount(container) {
           openCreateTicketModal(m, {
             routePrefix: '/api/helpdesk-mailbox/filing-messages',
             getBodyPreview: getFilingBodyPreviewText,
+            // Same reasoning as My Mail's own call site above -- Filing's
+            // sender is sometimes an internal @ambientit.com.au address
+            // too (e.g. a colleague forwarding something in for auto-
+            // filing), so fall through to the "to" recipients for a
+            // client match the same way.
+            checkToRecipients: true,
           });
         }
       });
