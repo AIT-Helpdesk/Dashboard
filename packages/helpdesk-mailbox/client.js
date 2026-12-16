@@ -1111,7 +1111,7 @@ export function mount(container) {
   }
 
   function filingMessageRowHtml(m) {
-    const createBtnLabel = m.isCloseSource ? '+ Close Ticket' : '+';
+    const createBtnLabel = m.isCloseSource ? '+ Close' : '+';
     const sendBtnLabel = m.isCloseSource ? 'Send & Close' : 'Send to Ticket';
     return `
       <tr>
@@ -3086,8 +3086,27 @@ export function mount(container) {
     'create-ticket': 'Created Ticket',
     'add-to-ticket': 'Added to Ticket',
     'send-to-ticket': 'Filed to Ticket',
-    'auto-send-to-ticket': 'Autofiled to Ticket',
   };
+  // Autofiled's own label names which mailbox it came from (by request,
+  // Dec 2026 -- "Autofiled via AT.Close"/"Autofiled via AT.Ticket")
+  // instead of one generic label, read off the composite Filing id's own
+  // "source::rawId" prefix already stored in e.messageId. A pre-multi-
+  // mailbox log row has no "::" (it predates at.close entirely) --
+  // defaults to AT.Ticket, since that was the only Filing mailbox then.
+  function activityActionLabel(e) {
+    if (e.action === 'auto-send-to-ticket') {
+      const sep = (e.messageId || '').indexOf('::');
+      const sourceKey = sep === -1 ? 'at.ticket' : e.messageId.slice(0, sep);
+      return sourceKey === 'at.close' ? 'Autofiled via AT.Close' : 'Autofiled via AT.Ticket';
+    }
+    // "Created Ticket" only gets a mailbox-specific label for AT.Close
+    // (by request, Dec 2026) -- every other create-ticket (AT.Ticket,
+    // main Inbox, My Mail) keeps the plain label as-is.
+    if (e.action === 'create-ticket' && (e.messageId || '').startsWith('at.close::')) {
+      return 'Created Ticket via AT.Close';
+    }
+    return ACTIVITY_ACTION_LABELS[e.action] || e.action;
+  }
   // Which of the merged log's own `action` values count as "Tickets" for
   // the Tickets/Filing/Other Activities tab split below -- the same two
   // values server.js's own create-ticket/add-to-ticket routes write via
@@ -3172,7 +3191,7 @@ export function mount(container) {
     const SORT_GETTERS = {
       at: (e) => e.at,
       who: (e) => e.userName || e.userEmail || '',
-      action: (e) => ACTIVITY_ACTION_LABELS[e.action] || e.action,
+      action: (e) => activityActionLabel(e),
       subject: (e) => e.subject || '',
       from: (e) => e.fromAddress || '',
       detail: (e) => e.detail || '',
@@ -3183,7 +3202,7 @@ export function mount(container) {
     // so their filter searches both.
     const COLUMN_FILTER_VALUES = {
       at: (e) => formatReceived(e.at),
-      who: (e) => [e.userName, e.userEmail, ACTIVITY_ACTION_LABELS[e.action] || e.action, e.ticketNumber].filter(Boolean).join(' '),
+      who: (e) => [e.userName, e.userEmail, activityActionLabel(e), e.ticketNumber].filter(Boolean).join(' '),
       from: (e) => [e.fromAddress, e.subject].filter(Boolean).join(' '),
       detail: (e) => e.detail || '',
       categories: (e) => (e.categories || []).join(', '),
@@ -3197,7 +3216,7 @@ export function mount(container) {
       const needle = filterText.trim().toLowerCase();
       if (needle) {
         list = list.filter((e) =>
-          [e.userName, e.userEmail, ACTIVITY_ACTION_LABELS[e.action] || e.action, e.subject, e.fromAddress, e.detail, e.ticketNumber, ...(e.categories || [])]
+          [e.userName, e.userEmail, activityActionLabel(e), e.subject, e.fromAddress, e.detail, e.ticketNumber, ...(e.categories || [])]
             .filter(Boolean)
             .some((v) => String(v).toLowerCase().includes(needle))
         );
@@ -3279,7 +3298,7 @@ export function mount(container) {
                 <td class="hdm-nowrap">${escapeHtml(formatReceived(e.at))}</td>
                 <td class="hdm-nowrap">
                   <strong>${escapeHtml(e.userName || e.userEmail || '—')}</strong>
-                  <div class="hdm-activity-action hdm-activity-action--${escapeHtml(e.action)}">${escapeHtml(ACTIVITY_ACTION_LABELS[e.action] || e.action)}</div>
+                  <div class="hdm-activity-action hdm-activity-action--${escapeHtml(e.action)}">${escapeHtml(activityActionLabel(e))}</div>
                   ${
                     e.ticketNumber
                       ? `<div class="hdm-activity-ticket">${escapeHtml(e.ticketNumber)} <button type="button" class="button-link button-link--small hdm-activity-open-ticket-btn" data-ticket="${escapeHtml(e.ticketNumber)}" title="Open Ticket in Autotask">&#8599;</button></div>`
@@ -3540,6 +3559,24 @@ export function mount(container) {
   // fetch supplies the description text. Both default to the original
   // shared-mailbox versions, so every existing call site (the main Inbox
   // table) needs no changes.
+  // Pulls To:/Cc: addresses out of the quoted reply history Outlook
+  // inserts into a message's own body on every reply (by request, Dec
+  // 2026 -- "just the content of the current email when there's old
+  // emails below", not a new Graph lookup). Matches the quoted header
+  // block's own "To: ..."/"Cc: ..." lines, same labels regardless of
+  // date-format locale.
+  function extractQuotedHeaderAddresses(bodyText) {
+    if (!bodyText) return [];
+    const addresses = [];
+    for (const line of bodyText.split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:To|Cc)\s*:\s*(.+)$/i);
+      if (!m) continue;
+      const found = m[1].match(/[\w.+-]+@[\w-]+\.[\w.-]+/g);
+      if (found) addresses.push(...found.map((a) => a.toLowerCase()));
+    }
+    return [...new Set(addresses)];
+  }
+
   async function openCreateTicketModal(m, opts = {}) {
     const routePrefix = opts.routePrefix || '/api/helpdesk-mailbox/messages';
     const getBodyPreview = opts.getBodyPreview || getBodyPreviewText;
@@ -3548,6 +3585,14 @@ export function mount(container) {
     // (ticket field options), which would otherwise shadow this `opts`
     // parameter before it's used.
     const checkToRecipients = opts.checkToRecipients === true;
+    // "Old emails below" company-resolution fallback (by request, Dec
+    // 2026: "if the only recipient... is at.close or at.ticket... can
+    // you use the recipient of the previous message... just the
+    // content of the current email when there's old emails below") --
+    // Filing only (My Mail's own mailbox is the technician's personal
+    // inbox, never a Bcc-only shared one), and only for a brand-new
+    // ticket -- an existing ticket's company is already fixed.
+    const isFilingSource = opts.routePrefix === '/api/helpdesk-mailbox/filing-messages';
     // Computed up front (not down with the rest of state) so the window's
     // own header can reflect it immediately, by request ("Create/Append
     // to Ticket..." rather than always just "Create Ticket" when a
@@ -3616,6 +3661,11 @@ export function mount(container) {
       contactId: null,
       contactName: null,
       title: (m.subject || '').slice(0, 255),
+      // Add to Existing's own Title field (by request, Dec 2026 -- "like
+      // the Create Ticket has") -- the EXISTING ticket's real title, not
+      // the email's subject above, so this starts blank until the
+      // ticket-status lookup below resolves it.
+      appendTitle: '',
       note: '',
       priority: null,
       status: null,
@@ -3709,12 +3759,29 @@ export function mount(container) {
       fieldOptions = opts;
       assignableResources = resourcesRes.resources || [];
       state.note = bodyText;
-      if (statusRes && !statusRes.error) state.currentStatus = statusRes;
+      if (statusRes && !statusRes.error) {
+        state.currentStatus = statusRes;
+        state.appendTitle = statusRes.title || '';
+      }
       const standardPreset = config.presets[0];
       state.priority = Number(standardPreset?.fields.priority) || fieldOptions.priorities[0]?.value || null;
       state.status = Number(standardPreset?.fields.status) || fieldOptions.statuses[0]?.value || null;
       state.queue = config.queueId;
       state.source = config.sourceId;
+      let resolved = resolveRes.resolved;
+      // "Old emails below" fallback (see extractQuotedHeaderAddresses
+      // above) -- only when the normal from/to check above found
+      // nothing, e.g. every real recipient was Bcc'd and the only
+      // visible "to" is the Filing source mailbox itself.
+      if (!resolved && isFilingSource && !hasExistingTicket) {
+        const quotedAddresses = extractQuotedHeaderAddresses(bodyText);
+        if (quotedAddresses.length > 0) {
+          const fallbackRes = await fetch(`/api/helpdesk-mailbox/resolve-contact?${quotedAddresses.map((a) => `to=${encodeURIComponent(a)}`).join('&')}`)
+            .then((r) => r.json())
+            .catch(() => null);
+          resolved = fallbackRes?.resolved || null;
+        }
+      }
       // Never auto-resolve to the MSP's own internal company (by request,
       // Dec 2026, after a real email auto-resolved to a real "Helpdesk IT
       // Ambient IT" contact under Ambient IT itself) -- every OTHER auto-
@@ -3722,11 +3789,11 @@ export function mount(container) {
       // here means the same company-choice prompt an unresolved sender
       // already gets (fallback / Ambient iT / search) shows instead of
       // silently pre-filling the internal company.
-      if (resolveRes.resolved && resolveRes.resolved.companyId !== config.internalCompanyId) {
-        state.companyId = resolveRes.resolved.companyId;
-        state.companyName = resolveRes.resolved.companyName;
-        state.contactId = resolveRes.resolved.contactId;
-        state.contactName = resolveRes.resolved.contactName;
+      if (resolved && resolved.companyId !== config.internalCompanyId) {
+        state.companyId = resolved.companyId;
+        state.companyName = resolved.companyName;
+        state.contactId = resolved.contactId;
+        state.contactName = resolved.contactName;
       }
       renderForm();
     } catch (err) {
@@ -3974,6 +4041,7 @@ export function mount(container) {
             : ''
         }
         <p class="hdm-ticket-search-context">Adding this email as a note (plus the original email and its attachments) to <strong>Ticket #${escapeHtml(m.ticket)}</strong>.</p>
+        <input type="text" class="hdm-ticket-title-input hdm-ticket-append-title-input" value="${escapeHtml(state.appendTitle)}" maxlength="255" />
         <label class="hdm-ticket-field-label">Note</label>
         <textarea class="hdm-ticket-description-input" rows="10">${escapeHtml(state.note)}</textarea>
         <div class="hdm-ticket-field-grid">
@@ -4042,6 +4110,9 @@ export function mount(container) {
         });
       });
       body.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
+      body.querySelector('.hdm-ticket-append-title-input').addEventListener('input', (e) => {
+        state.appendTitle = e.target.value;
+      });
       body.querySelector('.hdm-ticket-description-input').addEventListener('input', (e) => {
         state.note = e.target.value;
       });
@@ -4107,7 +4178,84 @@ export function mount(container) {
       body.querySelector('.hdm-ticket-choice-search-btn').addEventListener('click', () => renderCompanySearch());
     }
 
+    // AT.Close's own stripped-down Create Ticket form (by request, Dec
+    // 2026: "doesn't need any of the Presets (either type). Allow the
+    // Title change and the Note... and all other fields below that can
+    // go" -- Company/Contact and their Search buttons stay, "below that"
+    // means below Note: priority/status/queue/source/category/due date/
+    // assigned resource/issue type/additional note all go). Those still
+    // get SENT on submit using whatever was already auto-resolved or
+    // defaulted when the modal opened (submitTicket() reads state.*,
+    // never these fields' own inputs) -- there's just no UI here for a
+    // technician to fuss with them for this source.
+    function renderCreateNewFormForClose() {
+      const companyLine = state.companyId !== null
+        ? `Resolved: <strong>${escapeHtml(state.companyName || `Company #${state.companyId}`)}</strong>`
+        : `<span class="hdm-ticket-unresolved">Not resolved -- you'll be asked to pick a company when you create the ticket.</span>`;
+      const contactLine = state.contactId
+        ? `Contact: <strong>${escapeHtml(state.contactName || `Contact #${state.contactId}`)}</strong>`
+        : `<span class="hdm-ticket-unresolved">No contact selected.</span>`;
+      body.innerHTML = `
+        ${modeSwitcherHtml()}
+        <div class="hdm-ticket-form">
+          <div class="hdm-ticket-form-row">
+            <span class="hdm-ticket-company-line">${companyLine}</span>
+            <button type="button" class="button-link button-link--small hdm-ticket-search-company-btn">Search company...</button>
+          </div>
+          <div class="hdm-ticket-form-row">
+            <span class="hdm-ticket-contact-line">${contactLine}</span>
+            <button type="button" class="button-link button-link--small hdm-ticket-search-contact-btn"${state.companyId ? '' : ' disabled'}>Search contact...</button>
+          </div>
+          <label class="hdm-ticket-field-label hdm-ticket-title-label">Write a Better Title here ... </label>
+          <input type="text" class="hdm-ticket-title-input" value="${escapeHtml(state.title)}" maxlength="255" />
+          <label class="hdm-ticket-field-label">Note</label>
+          <textarea class="hdm-ticket-description-input" rows="8">${escapeHtml(state.note)}</textarea>
+          <label class="hdm-ticket-field-label">Additional Note <span class="hdm-ticket-optional-hint">(optional -- added after the note above)</span></label>
+          <textarea class="hdm-ticket-additional-note-input" rows="4">${escapeHtml(state.additionalNote)}</textarea>
+          <div class="hdm-ticket-note-checkboxes">
+            <label class="hdm-ticket-checkbox-label">
+              <input type="checkbox" class="hdm-ticket-note-in-description"${state.includeAdditionalNoteInDescription ? ' checked' : ''} /> Also add to top of Description
+            </label>
+            <label class="hdm-ticket-checkbox-label">
+              <input type="checkbox" class="hdm-ticket-note-in-resolution"${state.includeAdditionalNoteInResolution ? ' checked' : ''} /> Also add to top of Resolution
+            </label>
+          </div>
+        </div>
+        <p class="status error hdm-ticket-error" hidden></p>
+        <div class="hdm-category-modal-actions hdm-category-modal-actions--end">
+          <button type="button" class="button-link refresh-button--emphasis hdm-ticket-create-btn">Create Ticket</button>
+          <button type="button" class="hdm-category-cancel-btn">Cancel</button>
+        </div>
+      `;
+      wireModeSwitcher();
+      body.querySelector('.hdm-category-cancel-btn').addEventListener('click', close);
+      body.querySelector('.hdm-ticket-title-input').addEventListener('input', (e) => {
+        state.title = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-description-input').addEventListener('input', (e) => {
+        state.note = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-additional-note-input').addEventListener('input', (e) => {
+        state.additionalNote = e.target.value;
+      });
+      body.querySelector('.hdm-ticket-note-in-description').addEventListener('change', (e) => {
+        state.includeAdditionalNoteInDescription = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-note-in-resolution').addEventListener('change', (e) => {
+        state.includeAdditionalNoteInResolution = e.target.checked;
+      });
+      body.querySelector('.hdm-ticket-search-company-btn').addEventListener('click', () => renderCompanySearch());
+      body.querySelector('.hdm-ticket-search-contact-btn').addEventListener('click', () => {
+        if (state.companyId) renderContactSearch();
+      });
+      body.querySelector('.hdm-ticket-create-btn').addEventListener('click', submitTicket);
+    }
+
     function renderCreateNewForm() {
+      if (m.isCloseSource) {
+        renderCreateNewFormForClose();
+        return;
+      }
       const companyLine = state.companyId !== null
         ? `Resolved: <strong>${escapeHtml(state.companyName || `Company #${state.companyId}`)}</strong>`
         : `<span class="hdm-ticket-unresolved">Not resolved -- you'll be asked to pick a company when you create the ticket.</span>`;
@@ -4422,6 +4570,7 @@ export function mount(container) {
         const requestBody = isAddToExisting
           ? {
               ticketNumber: m.ticket,
+              title: state.appendTitle,
               note: state.note,
               additionalNote: state.additionalNote,
               includeAdditionalNoteInDescription: state.includeAdditionalNoteInDescription,

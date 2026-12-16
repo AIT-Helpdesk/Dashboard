@@ -196,9 +196,29 @@ async function maybePrune() {
   console.log(`SaaS Alerts Smart View: pruned ${result.lowDeleted} low-severity + ${result.otherDeleted} medium/critical events past retention.`);
 }
 
+// Kill switch (by request, Dec 2026 -- "I need to be able to control
+// whether the SaaS Alerts Backload is allowed to run") for the backfill
+// specifically, not the whole sync job: a stuck/erroring backfill
+// restarts its ENTIRE 30-day range from scratch on every retry (no
+// checkpointing within one run yet -- see runBackfill()'s own comment),
+// so this lets production pause that repeated full-range churn without
+// a code rollback, while incremental sync/pruning stay untouched once
+// backfill_complete is already true. Defaults to ON (today's behaviour)
+// so leaving it unset changes nothing. Like every other .env value in
+// this app, process.env is only read at process startup -- flipping
+// this still needs a server restart to take effect, it's just not
+// cached a second time in a module-level constant on top of that.
+function backloadEnabled() {
+  return (process.env.SAASALERTS_BACKLOAD || 'ON').trim().toUpperCase() !== 'OFF';
+}
+
 async function runOnce() {
   try {
     if (db.getSyncState('backfill_complete') !== 'true') {
+      if (!backloadEnabled()) {
+        console.log('SaaS Alerts Smart View: backfill skipped (SAASALERTS_BACKLOAD=OFF).');
+        return;
+      }
       await runBackfill();
     } else {
       const count = await runIncrementalSync();

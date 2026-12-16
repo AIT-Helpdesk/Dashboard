@@ -1345,7 +1345,14 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
     const queueId = body.queue !== undefined && body.queue !== null && body.queue !== '' ? Number(body.queue) : TICKET_QUEUE_ID;
     const sourceId = body.source !== undefined && body.source !== null && body.source !== '' ? Number(body.source) : TICKET_SOURCE_ID;
     const requestedStatus = status;
-    const createStatus = requestedStatus === TICKET_COMPLETE_STATUS_ID ? TICKET_SAFE_INTERIM_STATUS_ID : requestedStatus;
+    // at.close's own close (by request, Dec 2026 -- Create Ticket closes
+    // too, same as Send to Ticket/Add to Ticket) -- same CHECK-constraint
+    // race as the "Close" ticket preset elsewhere in this file, so it
+    // always creates at a safe interim status first regardless of the
+    // requested status, then PATCHes to AT_CLOSE_PATCH_FIELDS right after.
+    const closeEligible = source.isCloseSource && !!body.fromAddress && extractDomain(body.fromAddress) === INTERNAL_MAIL_DOMAIN;
+    const closeSkippedReason = source.isCloseSource && !closeEligible ? 'external_sender' : null;
+    const createStatus = closeEligible || requestedStatus === TICKET_COMPLETE_STATUS_ID ? TICKET_SAFE_INTERIM_STATUS_ID : requestedStatus;
     const ticketFields = {
       companyID: companyId,
       title,
@@ -1377,8 +1384,21 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
     const ticketId = created.data?.itemId;
     if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
 
+    // Same "created at a safe interim status first" race as every other
+    // close call in this file -- apply the real close fields now, or (if
+    // not close-eligible) just correct back to whatever status was
+    // actually requested.
     let statusCorrectionError = null;
-    if (createStatus !== requestedStatus) {
+    let closed = false;
+    if (closeEligible) {
+      try {
+        await client.axios.patch('/Tickets', { id: ticketId, ...AT_CLOSE_PATCH_FIELDS });
+        closed = true;
+      } catch (err) {
+        console.error(`Helpdesk Inbound: ticket ${ticketId} created via ${source.label} but failed to close it:`, err.response?.data || err.message);
+        statusCorrectionError = err.response?.data?.error?.message || err.message || 'Failed to close the ticket.';
+      }
+    } else if (createStatus !== requestedStatus) {
       try {
         await client.axios.patch('/Tickets', { id: ticketId, status: requestedStatus });
       } catch (err) {
@@ -1436,6 +1456,8 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
         `- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`,
         `- Additional Note added to top of Description: ${includeAdditionalNoteInDescription && additionalNote ? 'Yes' : 'No'}`,
         `- Additional Note added to top of Resolution: ${includeAdditionalNoteInResolution && additionalNote ? 'Yes' : 'No'}`,
+        ...(closeEligible ? [`- Closed automatically (received via ${source.label} from an internal sender).`] : []),
+        ...(closeSkippedReason === 'external_sender' ? [`- NOTE: Sent via the ${source.label} address but NOT from an internal (@${INTERNAL_MAIL_DOMAIN}) sender, so NOT automatically closed.`] : []),
       ];
       db.recordTicketAction({
         userEmail: actor.email,
@@ -1505,7 +1527,7 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
     }
 
     const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
-    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError });
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError, closed, closeSkippedReason });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to create ticket (Filing):', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
@@ -1573,6 +1595,14 @@ router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }
     }
     const patchFields = { id: ticketId };
     let hasPatch = false;
+    // Ticket Title (by request, Dec 2026 -- "like the Create Ticket has")
+    // -- renames the EXISTING ticket, so only patched when actually
+    // changed from what's already there.
+    const newTitle = String(body.title || '').trim().slice(0, 255);
+    if (newTitle && newTitle !== String(matches[0].title || '').trim()) {
+      patchFields.title = newTitle;
+      hasPatch = true;
+    }
     if (additionalNote && includeAdditionalNoteInDescription) {
       const current = String(matches[0].description || '').trim();
       const block = boldDividerBlock(additionalNote, actor);
@@ -2808,6 +2838,7 @@ router.get('/ticket-status', async (req, res) => {
       subIssueType: issueTypeLabels.subIssueType,
       companyName,
       contactName,
+      title: ticket.title || '',
     });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to resolve ticket status:', err.message);
@@ -2891,6 +2922,15 @@ async function resolveContactForAddresses(addresses) {
   return null;
 }
 
+// "Old emails below" fallback (by request, Dec 2026: "if the only
+// recipient... is at.close or at.ticket or at.whatever the recipient
+// mailbox is... can you use the recipient of the previous message...
+// Don't search the mailbox, the emails won't be there -- I'm referring
+// just to the content of the current email when there's old emails
+// below"). client.js extracts addresses from the quoted reply history
+// already inside the CURRENT message's own body (no new Graph call) and
+// passes them here as more `to` candidates -- this route stays a plain
+// address resolver, same as before.
 router.get('/resolve-contact', async (req, res) => {
   const address = req.query.address || '';
   const toAddresses = [].concat(req.query.to || []);
@@ -3622,6 +3662,14 @@ router.post('/messages/:id/add-to-ticket', express.json({ limit: '15mb' }), asyn
     }
     const patchFields = { id: ticketId };
     let hasPatch = false;
+    // Ticket Title (by request, Dec 2026 -- "like the Create Ticket has")
+    // -- renames the EXISTING ticket, so only patched when actually
+    // changed from what's already there.
+    const newTitle = String(body.title || '').trim().slice(0, 255);
+    if (newTitle && newTitle !== String(matches[0].title || '').trim()) {
+      patchFields.title = newTitle;
+      hasPatch = true;
+    }
     if (additionalNote && includeAdditionalNoteInDescription) {
       const current = String(matches[0].description || '').trim();
       const block = boldDividerBlock(additionalNote, actor);
@@ -3847,6 +3895,14 @@ router.post('/my-mail-messages/:id/add-to-ticket', express.json({ limit: '15mb' 
     }
     const patchFields = { id: ticketId };
     let hasPatch = false;
+    // Ticket Title (by request, Dec 2026 -- "like the Create Ticket has")
+    // -- renames the EXISTING ticket, so only patched when actually
+    // changed from what's already there.
+    const newTitle = String(body.title || '').trim().slice(0, 255);
+    if (newTitle && newTitle !== String(matches[0].title || '').trim()) {
+      patchFields.title = newTitle;
+      hasPatch = true;
+    }
     if (additionalNote && includeAdditionalNoteInDescription) {
       const current = String(matches[0].description || '').trim();
       const block = boldDividerBlock(additionalNote, actor);
@@ -4103,6 +4159,7 @@ router.get('/activity-log', (req, res) => {
       action: r.action,
       ticketNumber: r.ticket_number,
       detail: r.detail,
+      messageId: r.message_id,
       // Restore button offered here too -- a create-ticket/add-to-ticket
       // row ALWAYS attempts the move to HELPDESK_MOVE_AFTER_TICKET, but
       // whether it actually succeeded isn't recorded (this log entry is
