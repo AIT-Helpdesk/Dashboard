@@ -885,21 +885,21 @@ function emailDomainProtectionCardHtml(state) {
     </div>`;
 }
 
-function vendorSummariesHtml(vendors, mdpState, isTcElite) {
+function vendorSummariesHtml(vendors) {
   if (!vendors) return '';
   // "Cybersecurity Systems" heading restored, by request (removed earlier
   // this session, now wanted back) -- same name as the PDF's own section
   // (pdf-template.js's drawCybersecurityLayers(), renamed from
   // "Cybersecurity Layers" at the same time) so the two surfaces read as
-  // the same section. Mail Domain Protection (the live DNS one, its own
-  // placeholder slot filled in once loadEmailDomainProtection() below has
-  // run) and Mail Domain Protection Monitoring (the manual-entry one,
-  // mdpCardHtml() below) sit together inside their own light-red
-  // surrounding box, on screen only, by request -- both commonly need
-  // manual attention (an unresolved IT Glue domain; the EasyDMARC values
-  // themselves), so the shared box is a visual flag for that, not a PDF
-  // concept (pdf-template.js's own drawCybersecurityLayers() just packs
-  // them as 2 plain cards like everything else there).
+  // the same section. Mail Domain Protection DNS Check and Mail Domain
+  // Protection Monitoring (both live now -- loadEmailDomainProtection()/
+  // loadMailDomainProtection() below each fill in their own placeholder
+  // slot once their own fetch resolves) sit together inside their own
+  // light-red surrounding box, on screen only, by request -- both commonly
+  // need manual attention (an unresolved IT Glue domain; a domain
+  // EasyDMARC doesn't track yet), so the shared box is a visual flag for
+  // that, not a PDF concept (pdf-template.js's own drawCybersecurityLayers()
+  // just packs them as 2 plain cards like everything else there).
   // id/class repeated here (not just on the loading placeholder in the main
   // template) because loadVendorSummaries() below replaces that placeholder
   // WHOLESALE (vendorEl.outerHTML = ...), so this returned string is the
@@ -907,7 +907,14 @@ function vendorSummariesHtml(vendors, mdpState, isTcElite) {
   // without its own id="vendor-summaries" class="lr-section-box" here, the
   // border box (and the ability to find this element again) would vanish
   // the moment this replaces the loading placeholder.
-  return `<div class="lr-section-box" id="vendor-summaries"><h2 class="client-summary-section-heading">Cybersecurity Systems ${sectionToggleHtml('cybersecurity', 'Cybersecurity Systems')}</h2><div class="mtg-widget-grid live-reports-other-systems">${vendorWidgetsHtml(vendors)}<div class="live-reports-domain-protection-alert"><div id="edp-card-slot">${emailDomainProtectionCardHtml({ status: 'loading' })}</div>${mdpCardHtml(mdpState, isTcElite)}</div></div></div>`;
+  // mdp-stats-card-slot sits OUTSIDE the red alert box, by design -- unlike
+  // EDP/MDP, it's purely informational (no "needs manual attention" case of
+  // its own), so it shouldn't borrow their alert-box styling. It's still a
+  // sibling flex item in the same live-reports-other-systems row, so it
+  // lands immediately to the right of the alert box (which ends with the
+  // Mail Domain Protection Monitoring card) -- by request ("same size and
+  // to the right of the MDPM section").
+  return `<div class="lr-section-box" id="vendor-summaries"><h2 class="client-summary-section-heading">Cybersecurity Systems ${sectionToggleHtml('cybersecurity', 'Cybersecurity Systems')}</h2><div class="mtg-widget-grid live-reports-other-systems">${vendorWidgetsHtml(vendors)}<div class="live-reports-domain-protection-alert"><div id="edp-card-slot">${emailDomainProtectionCardHtml({ status: 'loading' })}</div><div id="mdp-card-slot">${mdpCardHtml({ status: 'loading' })}</div></div><div id="mdp-stats-card-slot"></div><div id="mdp-trend-card-slot"></div><div id="mdp-reporters-card-slot"></div></div></div>`;
 }
 
 // Generate Summary / edit-before-PDF, by request -- see server.js's own
@@ -1014,172 +1021,259 @@ function readCommentaryFromEditor(root) {
   };
 }
 
-// Mail Domain Protection -- same look as EasyDMARC's own per-domain
-// dashboard (score + DMARC/SPF/DKIM status + enforcement policy), by
-// request, but there's no EasyDMARC API connected to this dashboard yet.
-// These values are looked up manually in EasyDMARC for whichever client
-// is loaded and typed in here -- never fabricated -- and Create PDF sends
-// exactly what's currently set here through to the PDF (mdpState, tracked
-// live by mount()'s own wireMdpWidget() below, the same way
-// currentReportData/currentVendorsData are tracked). Reset to
-// mdpDefaults() on every new client search (load() below), same reasoning
-// resetCommentaryEditor() already has -- a previous client's
-// manually-entered numbers must never silently end up in a different
-// client's PDF. Card joins the SAME Cybersecurity Systems grid as the
-// vendor widgets now, by request ("put it in the Cybersecurity section" /
-// "size more like the other Cybersecurity items") -- see
-// vendorSummariesHtml() below, which appends mdpCardHtml() into the same
-// .mtg-widget-grid.
-//
-// Score and the 3 dot levels are picked by hand, by request ("I want to
-// choose the X of 10, light green, medium green, dark green dots ...
-// these aren't related to the Pass Rates") -- NOT derived from
-// spfPassRate/dkimPassRate/dmarcPolicy any more. Those 2 rate numbers and
-// the policy stay in the form purely as their own separate display fields
-// (EasyDMARC data worth showing), with zero effect on score/dots. Same 3
-// named levels/colours as pdf-template.js's own MDP_LEVELS -- kept in sync
-// by hand (small enough, and one's browser JS/the other's Node, so
-// there's no single module both could import from without a bigger
-// refactor than this feature needs).
-const MDP_LEVELS = {
-  light: { label: 'Light Green', dots: 1, color: '#86efac' },
-  medium: { label: 'Medium Green', dots: 2, color: '#4ade80' },
-  dark: { label: 'Dark Green', dots: 3, color: '#16a34a' },
-};
-// Defaults are 10/10, Dark Green across the board, 100% -- "best case", by
-// request -- rather than a lower starting point that would otherwise read
-// as a real finding before anyone's actually looked anything up.
-function mdpDefaults() {
-  return { score: 10, dmarcPolicy: 'reject', dmarcLevel: 'dark', spfLevel: 'dark', dkimLevel: 'dark', spfPassRate: 100, dkimPassRate: 100 };
-}
-function mdpScoreTier(score) {
-  if (score >= 8) return 'good';
-  if (score >= 5) return 'warn';
-  return 'bad';
-}
-// Each dot has its OWN fixed shade at its position (1st = light, 2nd =
-// medium, 3rd = dark) when lit, regardless of which level is picked --
-// only how many are lit changes, same "signal strength" shorthand the
-// pdf-template.js side draws.
-function mdpDotsHtml(levelKey) {
-  const level = MDP_LEVELS[levelKey] || MDP_LEVELS.dark;
-  const shades = [MDP_LEVELS.light.color, MDP_LEVELS.medium.color, MDP_LEVELS.dark.color];
-  return Array.from({ length: 3 }, (_, i) => `<span class="mdp-dot" style="background:${i < level.dots ? shades[i] : '#e5e7eb'}"></span>`).join('');
-}
-function mdpLevelSelectHtml(id, selected) {
-  return `<select id="${id}" class="live-reports-mdp-level-select live-reports-mdp-edit-only" disabled>
-    ${Object.entries(MDP_LEVELS)
-      .map(([key, l]) => `<option value="${key}" ${selected === key ? 'selected' : ''}>${l.label}</option>`)
-      .join('')}
-  </select>`;
-}
-
-// DMARC Policy as a pill-styled <select> (reuses .mtg-score-badge--good/
-// warn/bad's own tint, same as the score badge above), by request ("put
-// the Dmarc policy in a pill next to the Dmarc row") -- no longer its own
-// line underneath the card.
+// Mail Domain Protection Monitoring -- live EasyDMARC pull, by request
+// ("get more interesting information for the client's Live Reports Mail
+// Domain Protection Monitoring section ... from the EasyDMARC api"). Was a
+// fully manual-entry card (score/dots/pass-rates looked up in EasyDMARC by
+// hand and typed in on screen) -- now fetched via server.js's own
+// /mail-domain-protection route (mail-domain-protection.js,
+// @dashboard/easydmarc-client) for whichever domain Mail Domain Protection
+// DNS Check has currently resolved/overridden (edpDomain above) -- see
+// loadMailDomainProtection() below. The two cards always report on the
+// exact same domain, never two independently-resolved ones. Card joins the
+// SAME Cybersecurity Systems grid as the vendor widgets, by request ("put
+// it in the Cybersecurity section" / "size more like the other
+// Cybersecurity items") -- see vendorSummariesHtml() above.
+const MDP_STATUS_ICON = { valid: 'pass', warning: 'unknown', 'no-record': 'fail', missing: 'fail', invalid: 'fail' };
+// BIMI gets its OWN icon map, deliberately less alarming than the one
+// above -- unlike a missing DMARC/SPF/DKIM record, a missing BIMI record
+// (the common case: it's an opt-in branding feature, not a security
+// control) isn't a real gap worth a red X, so "missing"/"no-record" falls
+// through to checkIconSvg()'s own default (a plain grey dot, "not
+// applicable") rather than 'fail'.
+const MDP_BIMI_STATUS_ICON = { valid: 'pass', warning: 'unknown' };
 const MDP_POLICY_TIERS = { reject: 'good', quarantine: 'warn', none: 'bad' };
-function mdpPolicySelectHtml(selected) {
-  return `<select id="mdp-dmarc-policy" class="live-reports-mdp-policy-select mtg-score-badge--${MDP_POLICY_TIERS[selected] || 'bad'}" disabled>
-    <option value="none" ${selected === 'none' ? 'selected' : ''}>None</option>
-    <option value="quarantine" ${selected === 'quarantine' ? 'selected' : ''}>Quarantine</option>
-    <option value="reject" ${selected === 'reject' ? 'selected' : ''}>Reject</option>
-  </select>`;
-}
-// 2 segments (score-coloured + a light grey remainder) so donutSvg() draws
-// a ring filled score/10 -- centerLabel passed as '' since the number sits
-// in its own overlay <input> instead (see mdpCardHtml() below), not
-// donutSvg()'s own plain SVG <text>, so it stays editable.
-function mdpScoreSegments(score) {
-  const color = mdpScoreTier(score) === 'good' ? '#16a34a' : mdpScoreTier(score) === 'warn' ? '#f59e0b' : '#dc2626';
+const MDP_POLICY_LABELS = { reject: 'Reject', quarantine: 'Quarantine', none: 'None' };
+const MDP_TREND_ARROW = { increased: '↑', decreased: '↓', unchanged: '→' };
+// 2 segments (compliance-coloured + a light grey remainder) so donutSvg()
+// draws a ring filled overallCompliance/100, with the rounded percentage
+// itself as the centre label -- same ring widget AutoElevate's own card
+// uses (donutSvg(), same size/geometry), just a 0-100 EasyDMARC score now
+// instead of a hand-picked 0-10 one.
+function mdpComplianceSegments(percent) {
+  const color = percent >= 80 ? '#16a34a' : percent >= 50 ? '#f59e0b' : '#dc2626';
   return [
-    { label: 'Score', value: score, color },
-    { label: 'Remaining', value: Math.max(0, 10 - score), color: '#e5e7eb' },
+    { label: 'Compliant', value: percent, color },
+    { label: 'Remaining', value: Math.max(0, 100 - percent), color: '#e5e7eb' },
   ];
 }
-
-// Card-sized like the other Cybersecurity Systems widgets (.mtg-widget),
-// by request -- same ring widget AutoElevate's own card uses (donutSvg(),
-// same size/geometry) on the left, DMARC/SPF/DKIM as 3 rows (dots right
-// next to the name, by request), vertically centred next to the ring, by
-// request. A cog in the corner (not "Manual Entry Required" text, by
-// request) flags that there's no EasyDMARC API connected yet -- these
-// values are typed in by hand; see pdf-template.js's own drawMdpCard() for
-// why the PDF itself shows no such flag at all.
-// Every editable control here starts `disabled`, by request ("enable the
-// edit capability of Mail Domain Protection Monitoring only after the cog
-// is clicked") -- clicking the cog (wireMdpWidget() below) is what enables
-// them, guarding against an accidental edit while just reading the card.
-// The DMARC/SPF/DKIM level dropdowns and the SPF/DKIM rate inputs
-// (.live-reports-mdp-edit-only, CSS-hidden by default) go further and
-// stay HIDDEN until then too, by request ("hidden, not just disabled" --
-// a disabled <select>/<input> still rendered as a grey box, redundant
-// with the dots already showing the same level). The score input and the
-// DMARC policy pill stay visible either way -- they're each the only
-// place their own value is shown at all (the ring's own centerLabel is
-// deliberately blank; the policy pill already reads as a plain colored
-// label, not a boxy control), so hiding them would hide real information,
-// not just an edit affordance.
+// Small white-tick-in-a-green-circle, same shape checkIconSvg('pass')
+// draws at the start of each row, just shrunk down to fit inside the
+// policy pill itself -- by request ("put the tick in the green circle in
+// the green pill as well ... so it's more obvious that Reject is good").
+// Only the DMARC policy pill's own "Reject" case uses this.
+function mdpPillCheckIconHtml() {
+  return `<svg class="live-reports-mdp-pill-check" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="#16a34a"/><path d="M6 10.5l2.5 2.5 6-6" stroke="white" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
 // `isTcElite` (server.js's own resolveCyberServiceTierColumn() result on
 // the main report) defaults this card's own "include in PDF" tick to
-// UNTICKED for anyone who isn't TC Elite, by request -- every other card
-// here still starts ticked regardless of tier.
+// UNTICKED for anyone who isn't TC Elite, same as the old manual card, by
+// request -- every other card here still starts ticked regardless of tier.
+// Also defaults unticked whenever there's nothing real to show (no
+// resolved domain, or EasyDMARC doesn't track it) -- same "nothing to
+// show -> default unticked" reasoning emailDomainProtectionCardHtml()'s
+// own unresolved states already use.
 function mdpCardHtml(state, isTcElite) {
+  if (state.status === 'loading') {
+    return `
+      <div class="mtg-widget live-reports-mdp-widget live-reports-cyber-card" id="mdp-widget">
+        ${cyberCardToggleHtml('mailDomainProtection', false)}
+        <p class="mtg-widget-title">Mail Domain Protection Monitoring</p>
+        <p class="inline-subtext live-reports-loading-text">Loading...</p>
+      </div>`;
+  }
+  if (state.status !== 'ok') {
+    const reason =
+      state.status === 'not-tracked'
+        ? `${escapeHtml(state.domain || '')} isn't tracked in EasyDMARC yet.`
+        : state.status === 'no-domain'
+          ? 'No resolved domain yet -- see Mail Domain Protection DNS Check above.'
+          : 'Could not load Mail Domain Protection Monitoring.';
+    return `
+      <div class="mtg-widget live-reports-mdp-widget live-reports-cyber-card" id="mdp-widget">
+        ${cyberCardToggleHtml('mailDomainProtection', false)}
+        <p class="mtg-widget-title">Mail Domain Protection Monitoring</p>
+        <p class="live-reports-edp-reason">${reason}</p>
+      </div>`;
+  }
+  const overallCompliance = state.compliance?.overallCompliance ?? 0;
+  const policyLabel = MDP_POLICY_LABELS[state.policy] || 'None';
+  const rows = [
+    { status: state.dmarc, icon: MDP_STATUS_ICON, name: 'DMARC', pill: { label: policyLabel, tier: MDP_POLICY_TIERS[state.policy] || 'bad' } },
+    { status: state.spf, icon: MDP_STATUS_ICON, name: 'SPF', suffix: state.spfPassRate != null ? `${state.spfPassRate.toFixed(1)}%` : null },
+    { status: state.dkim, icon: MDP_STATUS_ICON, name: 'DKIM', suffix: state.dkimPassRate != null ? `${state.dkimPassRate.toFixed(1)}%` : null },
+    // BIMI -- the richer EasyDMARC field the old Mail Domain Protection
+    // DNS Check card never had (plain DNS lookups don't cover it), by
+    // request ("what was that additional info and stats ... let's
+    // proceed with that instead of the DNS Check"). Own icon map (see
+    // MDP_BIMI_STATUS_ICON above) since "missing" isn't a real gap here.
+    { status: state.bimi, icon: MDP_BIMI_STATUS_ICON, name: 'BIMI' },
+  ];
+  const rowsHtml = rows
+    .map(
+      (r) => `
+        <div class="live-reports-mdp-row">
+          <span class="live-reports-mdp-dots">${checkIconSvg(r.icon[r.status] || 'na')}</span>
+          <span class="live-reports-mdp-row-name">${r.name}</span>
+          ${
+            r.pill
+              ? `<span class="mtg-score-badge mtg-score-badge--${r.pill.tier}">${escapeHtml(r.pill.label)}${r.pill.tier === 'good' ? mdpPillCheckIconHtml() : ''}</span>`
+              : r.suffix
+                ? `<span class="live-reports-mdp-rate-display">${escapeHtml(r.suffix)}</span>`
+                : ''
+          }
+        </div>`
+    )
+    .join('');
+  // Message volume + the compliant-mail trend over the same 30-day
+  // window, by request -- another EasyDMARC field the old DNS Check card
+  // never had (that was DNS-only, no actual mail-flow visibility at all).
+  // Shown exactly as EasyDMARC reports it (trend direction + the
+  // percentage it gave, not a derived/invented relationship between
+  // volume and the compliance numbers above).
+  const volumeHtml =
+    state.volume != null && state.compliance?.compliant
+      ? `<p class="live-reports-mdp-volume">${state.volume.toLocaleString()} messages checked in the last 30 days -- compliant mail ${escapeHtml(state.compliance.compliant.trend || 'unchanged')} ${Math.abs(state.compliance.compliant.percentage || 0).toFixed(1)}% ${MDP_TREND_ARROW[state.compliance.compliant.trend] || ''}</p>`
+      : '';
   return `
     <div class="mtg-widget live-reports-mdp-widget live-reports-cyber-card" id="mdp-widget">
       ${cyberCardToggleHtml('mailDomainProtection', isTcElite)}
-      <button type="button" id="mdp-cog" class="live-reports-mdp-cog" title="Manual entry -- EasyDMARC isn't connected yet, these values are looked up and typed in by hand. Click to edit.">⚙</button>
       <p class="mtg-widget-title">Mail Domain Protection Monitoring</p>
+      <p class="live-reports-edp-domain">Domain: ${escapeHtml(state.domain)}</p>
       <div class="live-reports-mdp-body">
-        <div class="live-reports-mdp-score-wrap">
-          <span id="mdp-score-svg">${donutSvg(mdpScoreSegments(state.score), '')}</span>
-          <input type="number" id="mdp-score" class="live-reports-mdp-score-overlay" min="0" max="10" step="1" value="${state.score}" disabled />
-        </div>
-        <div class="live-reports-mdp-rows">
-          <div class="live-reports-mdp-row">
-            <span id="mdp-dmarc-dots" class="live-reports-mdp-dots">${mdpDotsHtml(state.dmarcLevel)}</span>
-            <span class="live-reports-mdp-row-name">DMARC</span>
-            ${mdpLevelSelectHtml('mdp-dmarc-level', state.dmarcLevel)}
-            ${mdpPolicySelectHtml(state.dmarcPolicy)}
-          </div>
-          <div class="live-reports-mdp-row">
-            <span id="mdp-spf-dots" class="live-reports-mdp-dots">${mdpDotsHtml(state.spfLevel)}</span>
-            <span class="live-reports-mdp-row-name">SPF</span>
-            ${mdpLevelSelectHtml('mdp-spf-level', state.spfLevel)}
-            <span class="live-reports-mdp-edit-only"><input type="number" id="mdp-spf-rate" class="live-reports-mdp-rate-input" min="0" max="100" step="0.01" value="${state.spfPassRate}" disabled />%</span>
-          </div>
-          <div class="live-reports-mdp-row">
-            <span id="mdp-dkim-dots" class="live-reports-mdp-dots">${mdpDotsHtml(state.dkimLevel)}</span>
-            <span class="live-reports-mdp-row-name">DKIM</span>
-            ${mdpLevelSelectHtml('mdp-dkim-level', state.dkimLevel)}
-            <span class="live-reports-mdp-edit-only"><input type="number" id="mdp-dkim-rate" class="live-reports-mdp-rate-input" min="0" max="100" step="0.01" value="${state.dkimPassRate}" disabled />%</span>
-          </div>
-        </div>
+        <div class="live-reports-mdp-score-wrap">${donutSvg(mdpComplianceSegments(overallCompliance), `${Math.round(overallCompliance)}%`)}</div>
+        <div class="live-reports-mdp-rows">${rowsHtml}</div>
+      </div>
+      ${volumeHtml}
+    </div>
+  `;
+}
+
+// Second, purely graphical companion card sitting to the right of Mail
+// Domain Protection Monitoring, by request ("something more graphical...
+// don't want lists of things, just statistical stuff") -- same already-
+// fetched EasyDMARC fields (compliance.compliant/nonCompliant volumes +
+// trends, same single fetch loadMailDomainProtection() below makes, no
+// second request), just a different visual treatment: a donut split of
+// actual message volume + big-number KPI tiles, instead of more status
+// rows. Renders nothing (returned '') whenever those fields aren't
+// present, same "nothing to show -> no card" reasoning mdpCardHtml()'s
+// own not-ok states already follow.
+function mdpStatsCardHtml(state, isTcElite) {
+  const compliant = state.compliance?.compliant;
+  const nonCompliant = state.compliance?.nonCompliant;
+  if (state.status !== 'ok' || !compliant || !nonCompliant) return '';
+  const segments = [
+    { label: 'Compliant', value: compliant.value || 0, color: '#16a34a' },
+    { label: 'Non-Compliant', value: nonCompliant.value || 0, color: '#dc2626' },
+  ];
+  const centerLabel = state.volume != null ? state.volume.toLocaleString() : '';
+  // Non-compliant mail going UP is the bad direction (opposite of every
+  // other trend on this page), so its own tile tier is flipped accordingly.
+  const nonCompliantTier = nonCompliant.trend === 'increased' ? 'bad' : nonCompliant.trend === 'decreased' ? 'good' : undefined;
+  const tiles = kpiTileRow([
+    {
+      value: compliant.value.toLocaleString(),
+      label: 'Compliant Mail',
+      tier: 'good',
+      sub: `${MDP_TREND_ARROW[compliant.trend] || ''} ${Math.abs(compliant.percentage || 0).toFixed(1)}%`,
+    },
+    {
+      value: nonCompliant.value.toLocaleString(),
+      label: 'Non-Compliant Mail',
+      tier: nonCompliantTier,
+      sub: `${MDP_TREND_ARROW[nonCompliant.trend] || ''} ${Math.abs(nonCompliant.percentage || 0).toFixed(1)}%`,
+    },
+  ]);
+  return `
+    <div class="mtg-widget live-reports-mdp-stats-widget live-reports-cyber-card" id="mdp-stats-widget">
+      ${cyberCardToggleHtml('mailDomainProtectionStats', isTcElite)}
+      <p class="mtg-widget-title">Mail Compliance Breakdown</p>
+      <div class="live-reports-mdp-stats-body">
+        <div class="live-reports-mdp-score-wrap">${donutSvg(segments, centerLabel)}</div>
+        <div class="live-reports-mdp-stats-kpis">${tiles}</div>
       </div>
     </div>
   `;
 }
 
-// Reads whatever's CURRENTLY in the form (not a copy kept in sync on every
-// keystroke), same "the DOM is the one source of truth" convention
-// readCommentaryFromEditor() above already follows. Takes the #mdp-widget
-// element itself (not a container to query into) -- mount()'s own
-// wireMdpWidget() below is the only caller, and it always has the widget
-// element in hand already (outerHTML replaces during a vendor-data
-// refresh mean the ORIGINAL container reference goes stale, so re-querying
-// from resultsEl there each time is what actually stays correct).
-function readMdpStateFromWidget(widget) {
-  if (!widget) return mdpDefaults();
-  const score = Math.max(0, Math.min(10, Math.round(Number(widget.querySelector('#mdp-score').value) || 0)));
-  return {
-    score,
-    dmarcPolicy: widget.querySelector('#mdp-dmarc-policy').value,
-    dmarcLevel: widget.querySelector('#mdp-dmarc-level').value,
-    spfLevel: widget.querySelector('#mdp-spf-level').value,
-    dkimLevel: widget.querySelector('#mdp-dkim-level').value,
-    spfPassRate: Number(widget.querySelector('#mdp-spf-rate').value) || 0,
-    dkimPassRate: Number(widget.querySelector('#mdp-dkim-rate').value) || 0,
-  };
+// 30-Day Volume Trend -- a hand-rolled SVG bar chart (no chart library is
+// loaded anywhere in this shell), by request ("Volume trend over time",
+// chosen over a subdomain breakdown and over leaving the page as it was).
+// Full width (flex: 1 1 100% below, styles.css) since 30-31 daily bars
+// need more horizontal room than the narrow cards beside it. Bars colour
+// red on any day with non-compliant mail present -- a second series
+// stacked/overlaid would be harder to read at this bar width, so the
+// colour itself carries that signal instead.
+function mdpTrendChartSvg(volumeByDay) {
+  const width = 600;
+  const height = 70;
+  const gap = 2;
+  const n = volumeByDay.length;
+  const barW = (width - gap * (n - 1)) / n;
+  const max = Math.max(1, ...volumeByDay.map((d) => d.dmarcCapable));
+  const bars = volumeByDay
+    .map((d, i) => {
+      const h = Math.max(1, (d.dmarcCapable / max) * (height - 4));
+      const x = i * (barW + gap);
+      const y = height - h;
+      const color = d.nonCompliant > 0 ? '#dc2626' : '#2563eb';
+      return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barW.toFixed(2)}" height="${h.toFixed(2)}" rx="1" fill="${color}"><title>${escapeHtml(d.date)}: ${d.dmarcCapable} messages${d.nonCompliant ? `, ${d.nonCompliant} non-compliant` : ''}</title></rect>`;
+    })
+    .join('');
+  return `<svg class="live-reports-mdp-trend-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${bars}</svg>`;
+}
+function mdpTrendCardHtml(state, isTcElite) {
+  const volumeByDay = state.volumeByDay;
+  if (state.status !== 'ok' || !volumeByDay?.length) return '';
+  // Forwarded/threat-unknown mail totalled as a one-line caption rather
+  // than a second chart series -- both are typically near-zero counts
+  // (confirmed live), so a dedicated chart for them would mostly be empty.
+  const forwardedTotal = volumeByDay.reduce((sum, d) => sum + (d.forwarded || 0), 0);
+  const threatTotal = volumeByDay.reduce((sum, d) => sum + (d.threatUnknown || 0), 0);
+  const extra = [forwardedTotal ? `${forwardedTotal} forwarded` : '', threatTotal ? `${threatTotal} threat/unknown` : ''].filter(Boolean).join(', ');
+  return `
+    <div class="mtg-widget live-reports-mdp-trend-widget live-reports-cyber-card" id="mdp-trend-widget">
+      ${cyberCardToggleHtml('mailDomainProtectionTrend', isTcElite)}
+      <p class="mtg-widget-title">30-Day Volume Trend</p>
+      ${mdpTrendChartSvg(volumeByDay)}
+      <p class="live-reports-mdp-trend-caption">Daily DMARC-capable mail volume -- red marks a day with non-compliant mail${extra ? ` -- ${extra} over the period` : ''}.</p>
+    </div>
+  `;
+}
+
+// Top Mail Reporters -- which mail providers sent DMARC aggregate reports
+// back for this domain, by request ("Top reporters"). Reuses the exact
+// same .mtg-bar-row/.mtg-bar-track/.mtg-bar-fill classes
+// compareBarsWidget()/barWidget() already use elsewhere (report-widgets.js)
+// rather than importing that function's own full-card wrapper, since this
+// card needs its own cyber-card toggle/title treatment like every other
+// card here, and nesting one .mtg-widget inside another would double up
+// the border/padding.
+const REPORTER_BAR_COLORS = ['#2563eb', '#7c3aed', '#0891b2', '#ca8a04', '#be185d', '#4d7c0f'];
+function mdpReportersCardHtml(state, isTcElite) {
+  const reporters = state.reporters;
+  if (state.status !== 'ok' || !reporters?.length) return '';
+  const top = reporters.slice(0, 6);
+  const max = Math.max(1, ...top.map((r) => r.count));
+  const rows = top
+    .map((r, i) => {
+      const color = REPORTER_BAR_COLORS[i % REPORTER_BAR_COLORS.length];
+      return `
+      <div class="mtg-bar-row">
+        <span class="mtg-bar-label">${escapeHtml(r.name)}</span>
+        <div class="mtg-bar-track"><div class="mtg-bar-fill" style="width:${(r.count / max) * 100}%; background:${color}"></div></div>
+        <span class="mtg-bar-pct" style="color:${color}">${r.count.toLocaleString()}</span>
+      </div>`;
+    })
+    .join('');
+  return `
+    <div class="mtg-widget live-reports-mdp-reporters-widget live-reports-cyber-card" id="mdp-reporters-widget">
+      ${cyberCardToggleHtml('mailDomainProtectionReporters', isTcElite)}
+      <p class="mtg-widget-title">Top Mail Reporters</p>
+      ${rows}
+    </div>
+  `;
 }
 
 export function mount(container) {
@@ -1238,24 +1332,14 @@ export function mount(container) {
   let resolvedCompanyName = null;
   let resolvedCompanyId = null;
   let resolvedDattoSite = null;
-  // Mail Domain Protection's own tracked state -- kept in sync on every
-  // keystroke/select by wireMdpWidget() below, rather than read fresh from
-  // the DOM at Create PDF time, because its card lives inside the
-  // Cybersecurity Systems grid, which loadVendorSummaries() below replaces
-  // wholesale (vendorEl.outerHTML = ...) once vendor data loads -- this is
-  // what survives that replace instead of needing to re-derive "what was
-  // on screen" from a DOM node that may already be gone.
-  let mdpState = mdpDefaults();
 
   // "Include in PDF" tick boxes -- every key defaults true (ticked), only
   // ever flipped false by an explicit untick (see the delegated listener
   // below). Delegated on `container` itself (not resultsEl/vendorEl,
   // which get destroyed and rebuilt by render()/loadVendorSummaries()) so
-  // it keeps working across every re-render without needing to be rewired
-  // -- the SAME reason mdpState above is tracked in a variable rather than
-  // read from the DOM at Create PDF time, just via delegation instead of
-  // per-field listeners since there are a couple dozen of these checkboxes
-  // scattered across the page.
+  // it keeps working across every re-render without needing to be rewired,
+  // via delegation instead of per-field listeners since there are a
+  // couple dozen of these checkboxes scattered across the page.
   let sectionToggles = {};
   let cyberCardToggles = {};
   let deviceHealthItemToggles = {};
@@ -1282,43 +1366,44 @@ export function mount(container) {
     if (itemInput) deviceHealthItemToggles[itemInput.dataset.deviceHealthItem] = itemInput.checked;
   });
 
-  // Re-reads the #mdp-widget inside resultsEl (NOT a stale element
-  // reference -- loadVendorSummaries() below replaces it via outerHTML,
-  // which detaches any previously queried node) and wires its inputs to
-  // keep mdpState in sync, patching just the derived bits (score badge
-  // tint, dots) in place rather than a full re-render that would blow away
-  // focus/cursor position in whichever field is being edited.
-  function wireMdpWidget() {
-    const widget = resultsEl.querySelector('#mdp-widget');
-    if (!widget) return;
-    const editableFields = ['#mdp-score', '#mdp-dmarc-policy', '#mdp-dmarc-level', '#mdp-spf-level', '#mdp-dkim-level', '#mdp-spf-rate', '#mdp-dkim-rate'];
-    // Locked until the cog's clicked, by request -- mdpCardHtml() above
-    // renders every one of these `disabled`; this is the only thing that
-    // turns editing on, one-way for as long as this card stays rendered
-    // (a fresh Search re-renders it locked again).
-    widget.querySelector('#mdp-cog').addEventListener('click', () => {
-      editableFields.forEach((sel) => {
-        widget.querySelector(sel).disabled = false;
-      });
-      // Reveals .live-reports-mdp-edit-only (the level dropdowns + rate
-      // inputs, CSS-hidden by default), by request.
-      widget.classList.add('live-reports-mdp-unlocked');
-    });
-    const onChange = () => {
-      mdpState = readMdpStateFromWidget(widget);
-      // Only the SVG inside #mdp-score-svg is replaced -- never the
-      // sibling <input> itself, which is what keeps focus/cursor position
-      // intact while actively typing a score.
-      widget.querySelector('#mdp-score-svg').innerHTML = donutSvg(mdpScoreSegments(mdpState.score), '');
-      widget.querySelector('#mdp-dmarc-dots').innerHTML = mdpDotsHtml(mdpState.dmarcLevel);
-      widget.querySelector('#mdp-spf-dots').innerHTML = mdpDotsHtml(mdpState.spfLevel);
-      widget.querySelector('#mdp-dkim-dots').innerHTML = mdpDotsHtml(mdpState.dkimLevel);
-      widget.querySelector('#mdp-dmarc-policy').className = `live-reports-mdp-policy-select mtg-score-badge--${MDP_POLICY_TIERS[mdpState.dmarcPolicy] || 'bad'}`;
-    };
-    editableFields.forEach((sel) => {
-      const el = widget.querySelector(sel);
-      el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', onChange);
-    });
+  // Mail Domain Protection Monitoring -- fills #mdp-card-slot (created by
+  // vendorSummariesHtml() above) once the live EasyDMARC status is known.
+  // Takes the domain explicitly (not read from edpDomain itself) since the
+  // only caller, loadVendorSummaries() below, always calls this right
+  // after loadEmailDomainProtection() has just set edpDomain -- passing it
+  // through makes that ordering dependency visible at the call site
+  // instead of an implicit shared-variable read.
+  async function loadMailDomainProtection(domain, isTcElite) {
+    const slot = resultsEl.querySelector('#mdp-card-slot');
+    if (!slot) return null;
+    let state;
+    try {
+      const res = await fetch(`/api/live-reports/mail-domain-protection?domain=${encodeURIComponent(domain || '')}`, { cache: 'no-store' });
+      state = await res.json();
+      if (!res.ok) throw new Error(state.error || `Request failed (${res.status})`);
+    } catch (err) {
+      console.error('Live Reports: Mail Domain Protection Monitoring load failed:', err);
+      state = { status: 'error' };
+    }
+    // Real resolved value, overwriting the placeholder's own unticked
+    // default set in loadVendorSummaries() above -- same tick-tracking
+    // convention renderEmailDomainProtection() below uses for
+    // cyberCardToggles.emailDomainProtection.
+    cyberCardToggles.mailDomainProtection = isTcElite && state.status === 'ok';
+    if (slot.isConnected) slot.innerHTML = mdpCardHtml(state, isTcElite);
+    const statsSlot = resultsEl.querySelector('#mdp-stats-card-slot');
+    const statsHtml = mdpStatsCardHtml(state, isTcElite);
+    cyberCardToggles.mailDomainProtectionStats = isTcElite && !!statsHtml;
+    if (statsSlot && statsSlot.isConnected) statsSlot.innerHTML = statsHtml;
+    const trendSlot = resultsEl.querySelector('#mdp-trend-card-slot');
+    const trendHtml = mdpTrendCardHtml(state, isTcElite);
+    cyberCardToggles.mailDomainProtectionTrend = isTcElite && !!trendHtml;
+    if (trendSlot && trendSlot.isConnected) trendSlot.innerHTML = trendHtml;
+    const reportersSlot = resultsEl.querySelector('#mdp-reporters-card-slot');
+    const reportersHtml = mdpReportersCardHtml(state, isTcElite);
+    cyberCardToggles.mailDomainProtectionReporters = isTcElite && !!reportersHtml;
+    if (reportersSlot && reportersSlot.isConnected) reportersSlot.innerHTML = reportersHtml;
+    return state;
   }
 
   // Email Domain Protection -- fills #edp-card-slot (created by
@@ -1327,7 +1412,7 @@ export function mount(container) {
   // genuinely doesn't exist until AFTER that vendors HTML lands, so this
   // can't start any earlier anyway, unlike the independent-for-speed
   // split that reasoning above describes for Other Systems/M365 itself.
-  async function loadEmailDomainProtection(siteName) {
+  async function loadEmailDomainProtection(siteName, isTcElite) {
     const slot = resultsEl.querySelector('#edp-card-slot');
     if (!slot) return;
     let state;
@@ -1339,7 +1424,7 @@ export function mount(container) {
       console.error('Live Reports: Email Domain Protection load failed:', err);
       state = { status: 'error' };
     }
-    if (slot.isConnected) renderEmailDomainProtection(slot, siteName, state);
+    if (slot.isConnected) renderEmailDomainProtection(slot, siteName, state, isTcElite);
   }
 
   // Renders the card for whatever state was just fetched/checked, and
@@ -1348,14 +1433,32 @@ export function mount(container) {
   // emailDomainProtection (Create PDF's own "include in PDF" source of
   // truth -- see this file's own sectionToggles/cyberCardToggles comment)
   // and edpDomain (the domain name Create PDF sends through for the PDF's
-  // own fresh re-check -- see createPdf() below). Wires the picker's own
-  // "Use this domain" button always now, by request -- the 'ok' card's
-  // own picker is always visible now too (no longer gated behind
-  // unticking "include in PDF"), so this is just one listener either way.
-  function renderEmailDomainProtection(slot, siteName, state) {
+  // own fresh re-check -- see createPdf() below). Mail Domain Protection
+  // Monitoring is reloaded for this SAME domain right here too, by
+  // request -- it must never show stale data for a domain Email Domain
+  // Protection has since moved on from, whether that's the very first
+  // automatic resolution or a later manual "Use this domain" override
+  // (the recursive call inside the saveButton listener below hits this
+  // same path). Wires the picker's own "Use this domain" button always
+  // now, by request -- the 'ok' card's own picker is always visible now
+  // too (no longer gated behind unticking "include in PDF"), so this is
+  // just one listener either way.
+  function renderEmailDomainProtection(slot, siteName, state, isTcElite) {
     slot.innerHTML = emailDomainProtectionCardHtml(state);
     cyberCardToggles.emailDomainProtection = state.status === 'ok';
     edpDomain = state.status === 'ok' ? state.domain : null;
+    // Visible again by default (a previous resolution may have hidden it
+    // below) while the fresh Mail Domain Protection Monitoring check for
+    // THIS domain is in flight.
+    slot.hidden = false;
+    loadMailDomainProtection(edpDomain, isTcElite).then((mdpState) => {
+      // Mail Domain Protection Monitoring supersedes this card once it has
+      // real EasyDMARC data for the same domain, by request ("leave out
+      // the Mail Domain Protection DNS Check panel" when EasyDMARC has
+      // info) -- DMARC/SPF/DKIM presence is already covered there, with
+      // real pass-rate/compliance numbers plain DNS lookups can't show.
+      if (slot.isConnected) slot.hidden = mdpState?.status === 'ok';
+    });
     const card = slot.querySelector('#edp-card');
 
     const select = card.querySelector('#edp-domain-select');
@@ -1392,7 +1495,7 @@ export function mount(container) {
         // out after the first one.
         if (!newState.domains) newState.domains = state.domains || [];
         if (slot.isConnected) {
-          renderEmailDomainProtection(slot, siteName, newState);
+          renderEmailDomainProtection(slot, siteName, newState, isTcElite);
           // "Set this Domain as Primary" is a deliberately separate,
           // non-fatal write from the DNS check itself -- a failure here
           // (e.g. a brand-new typed-in domain not yet in IT Glue's Domain
@@ -1494,7 +1597,6 @@ export function mount(container) {
     // calls the AI itself either, by request -- the PDF just ships with
     // placeholder space in those sections instead.
     const editedCommentary = readCommentaryFromEditor(commentaryEditorContainer);
-    const mailDomainProtection = mdpState;
     const sections = { ...sectionToggles, cyberCards: cyberCardToggles, deviceHealthItems: deviceHealthItemToggles };
     try {
       const res = await fetch('/api/live-reports/pdf', {
@@ -1503,7 +1605,12 @@ export function mount(container) {
         body: JSON.stringify({
           report: currentReportData,
           vendors: currentVendorsData,
-          mailDomainProtection,
+          // server.js's own /pdf route re-fetches live EasyDMARC data for
+          // this exact domain itself (mail-domain-protection.js), same "the
+          // real check happens server-side at PDF time" principle
+          // emailDomainProtectionDomain already follows -- Mail Domain
+          // Protection Monitoring reports on this SAME resolved domain, so
+          // there's no separate manual payload to send any more.
           emailDomainProtectionDomain: edpDomain,
           sections,
           ...(editedCommentary ? { commentary: editedCommentary } : {}),
@@ -1641,9 +1748,6 @@ export function mount(container) {
     // currentVendorsData themselves get reset below, so a stale edited
     // paragraph can never silently end up in a different client's PDF.
     resetCommentaryEditor();
-    // Same reasoning for Mail Domain Protection -- back to the defaults,
-    // not whatever the previous client's manually-looked-up numbers were.
-    mdpState = mdpDefaults();
     // Same for every "include in PDF" tick box -- back to all-ticked.
     // Every one of these checkboxes lives inside either resultsEl/the
     // Cybersecurity grid (rebuilt fresh by load()/loadVendorSummaries()
@@ -1776,14 +1880,19 @@ export function mount(container) {
       // the browser console now, so a real bug shows up there instead of
       // just reading as "nothing happened".
       try {
-        vendorEl.outerHTML = vendorSummariesHtml(data.vendors, mdpState, isTcElite);
-        // Matches the checkbox's own rendered default -- see mdpCardHtml()'s
-        // own comment -- rather than leaving this key absent, which
-        // pdf-template.js treats as "shown" regardless of what's actually
-        // ticked on screen.
-        cyberCardToggles.mailDomainProtection = isTcElite;
-        wireMdpWidget();
-        loadEmailDomainProtection(siteName);
+        vendorEl.outerHTML = vendorSummariesHtml(data.vendors);
+        // Matches the loading card's own rendered default (mdpCardHtml()'s
+        // 'loading' branch always renders unticked) rather than leaving
+        // this key absent, which pdf-template.js treats as "shown"
+        // regardless of what's actually ticked on screen -- updated again
+        // to its real value once loadMailDomainProtection() below resolves
+        // (renderMailDomainProtection-equivalent inline there).
+        cyberCardToggles.mailDomainProtection = false;
+        // renderEmailDomainProtection() (called once this resolves) is
+        // what actually triggers Mail Domain Protection Monitoring's own
+        // load, for whichever domain Email Domain Protection just
+        // resolved -- see its own comment.
+        loadEmailDomainProtection(siteName, isTcElite);
       } catch (err) {
         console.error('Live Reports: failed to render Other Systems:', err);
         if (vendorEl.isConnected) vendorEl.innerHTML = `<p class="inline-subtext">Could not render Other Systems: ${escapeHtml(err.message)}</p>`;

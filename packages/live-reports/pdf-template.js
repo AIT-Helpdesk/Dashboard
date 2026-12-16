@@ -74,29 +74,11 @@ function statusForScore(score) {
   return { label: 'Action needed', color: RED };
 }
 
-// Mail Domain Protection -- DMARC/SPF/DKIM status for the client's own
-// mail domain, by request (EasyDMARC's own per-domain dashboard is the
-// visual model). There's no EasyDMARC API connected to this dashboard
-// yet, so these values are looked up manually and typed into client.js's
-// own editable widget -- never fabricated server-side (see server.js's own
-// parseMailDomainProtection(), which returns null rather than a guessed
-// default on anything malformed/missing). The overall score and each of
-// the 3 dot levels are picked by hand there too, by request ("I want to
-// choose the X of 10, light green, medium green, dark green dots ...
-// these aren't related to the Pass Rates") -- spfPassRate/dkimPassRate are
-// shown here purely as their own display numbers, with no effect on the
-// score or dots. Same 3 named levels/colours as client.js's own
-// MDP_LEVELS -- kept in sync by hand (small enough, and one's browser JS/
-// the other's Node, so there's no single module both could import from
-// without a bigger refactor than this feature needs).
-const MDP_LEVELS = {
-  light: { dots: 1, color: '#86efac' },
-  medium: { dots: 2, color: '#4ade80' },
-  dark: { dots: 3, color: '#16a34a' },
-};
-function mdpLevel(key) {
-  return MDP_LEVELS[key] || MDP_LEVELS.dark;
-}
+// Mail Domain Protection Monitoring -- DMARC/SPF/DKIM status for the
+// client's own mail domain, by request (EasyDMARC's own per-domain
+// dashboard is the visual model). Was a fully manual-entry card (looked up
+// in EasyDMARC and typed into client.js's own editable widget); now a live
+// pull via @dashboard/easydmarc-client -- see drawMdpCard() below.
 
 function contentWidth(doc) {
   return doc.page.width - doc.page.margins.left - doc.page.margins.right;
@@ -297,12 +279,24 @@ function drawDonutRow(doc, y, w, leftSpec, rightSpec) {
   return y + rowH;
 }
 
-function drawPill(doc, x, y, label, color) {
+// `withCheck` draws a small white checkmark inside the pill, AFTER the
+// label, by request ("put the tick in the green circle in the green pill
+// as well ... so that it's more obvious that Reject is good", then "put
+// the extra green tick AFTER the word REJECT") -- only the DMARC policy
+// pill's own "Reject" case uses this (drawMdpCard() below).
+function drawPill(doc, x, y, label, color, withCheck = false) {
   doc.font('Helvetica-Bold').fontSize(8);
-  const w = doc.widthOfString(label) + 16;
+  const checkW = withCheck ? 11 : 0;
+  const w = doc.widthOfString(label) + 16 + checkW;
   doc.roundedRect(x, y, w, 14, 7).fill(color);
-  doc.fillColor('#ffffff').text(label, x, y + 3.5, { width: w, align: 'center' });
-  doc.fillColor(INK);
+  doc.fillColor('#ffffff').text(label, x, y + 3.5, { width: w - checkW, align: 'center' });
+  if (withCheck) {
+    const cx = x + w - 10;
+    const cy = y + 7;
+    doc.lineWidth(1.4).strokeColor('#ffffff');
+    doc.moveTo(cx - 3, cy).lineTo(cx - 1, cy + 2.2).lineTo(cx + 3.2, cy - 2.8).stroke();
+  }
+  doc.fillColor(INK).lineWidth(1);
   return w;
 }
 
@@ -327,17 +321,6 @@ function drawScoreDonut(doc, x, y, score, color) {
   doc.fillColor(INK).font('Helvetica-Bold').fontSize(11).text(String(score), x, cy - 5, { width: diameter, align: 'center' });
   doc.fillColor(INK).lineWidth(1);
   return diameter;
-}
-
-// 3 small dots, left-to-right, the first `tier.dots` of them filled in
-// `tier.color` -- the same "how many lit" shorthand EasyDMARC's own
-// DMARC/SPF/DKIM cards use for their status at a glance.
-function drawMdpDots(doc, x, y, level) {
-  const shades = [MDP_LEVELS.light.color, MDP_LEVELS.medium.color, MDP_LEVELS.dark.color];
-  for (let i = 0; i < 3; i++) {
-    doc.circle(x + i * 11, y, 4).fillColor(i < level.dots ? shades[i] : '#e5e7eb').fill();
-  }
-  doc.fillColor(INK);
 }
 
 // `h` varies a lot by caller (a tall single score tile vs. 4 small tiles
@@ -392,7 +375,7 @@ function drawTile(doc, x, y, w, h, label, value, color) {
 // solving "both runs' own (topY + size*ASCENT_RATIO) are equal" gives
 // each run's top y from one shared baseline.
 const SMALL_CAPS_ASCENT_RATIO = 0.718;
-function drawSmallCapsText(doc, text, x, y, { font, capSize, smallSize, color }) {
+function smallCapsRuns(text) {
   const runs = [];
   for (const ch of text) {
     const isLower = ch >= 'a' && ch <= 'z';
@@ -402,16 +385,57 @@ function drawSmallCapsText(doc, text, x, y, { font, capSize, smallSize, color })
     if (last && last.kind === kind) last.text += chText;
     else runs.push({ kind, text: chText });
   }
+  return runs;
+}
+function smallCapsWidth(doc, text, font, capSize, smallSize) {
+  return smallCapsRuns(text).reduce((sum, run) => {
+    doc.font(font).fontSize(run.kind === 'cap' ? capSize : smallSize);
+    return sum + doc.widthOfString(run.text);
+  }, 0);
+}
+function drawSmallCapsLine(doc, text, x, y, { font, capSize, smallSize, color }) {
   const baseline = y + capSize * SMALL_CAPS_ASCENT_RATIO;
   doc.fillColor(color);
   let cx = x;
-  runs.forEach((run) => {
+  smallCapsRuns(text).forEach((run) => {
     const size = run.kind === 'cap' ? capSize : smallSize;
     doc.font(font).fontSize(size);
     doc.text(run.text, cx, baseline - size * SMALL_CAPS_ASCENT_RATIO, { lineBreak: false });
     cx += doc.widthOfString(run.text);
   });
   doc.fillColor(INK);
+}
+// Greedy word wrap to however many lines are needed -- by request ("might
+// need to wrap this client name if it gets that long... this will be
+// rare"). Splits only on whitespace, same as every other wrapped text on
+// this page; a single word wider than maxWidth on its own is left to
+// overflow rather than broken mid-word. Previously drawSmallCapsText()
+// always drew one unbounded line (lineBreak: false per run), which for an
+// unusually long name ran straight past leftColW and under the logo
+// (confirmed on a real PDF: "Aspley Australian Football and Sporting
+// Club"). Returns an array of lines (just [text] when it already fits) so
+// callers can size their own layout to the REAL line count before drawing.
+function wrapSmallCapsLines(doc, text, font, capSize, smallSize, maxWidth) {
+  if (smallCapsWidth(doc, text, font, capSize, smallSize) <= maxWidth) return [text];
+  const words = text.split(/\s+/).filter(Boolean);
+  const spaceW = smallCapsWidth(doc, ' ', font, capSize, smallSize);
+  const lines = [];
+  let current = '';
+  let currentW = 0;
+  words.forEach((word) => {
+    const wordW = smallCapsWidth(doc, word, font, capSize, smallSize);
+    const nextW = current ? currentW + spaceW + wordW : wordW;
+    if (current && nextW > maxWidth) {
+      lines.push(current);
+      current = word;
+      currentW = wordW;
+    } else {
+      current = current ? `${current} ${word}` : word;
+      currentW = nextW;
+    }
+  });
+  if (current) lines.push(current);
+  return lines;
 }
 
 function drawCoverHeader(doc, report) {
@@ -448,14 +472,16 @@ function drawCoverHeader(doc, report) {
   // whichever is the tighter constraint, so it's always exactly as big as
   // it can be without ever touching the text.
   // A little smaller than before (20 -> 18), by request, plus the small
-  // caps treatment below -- measured off the CAP size against the
-  // all-uppercase form of the name, a safe upper-bound height estimate
-  // since small-caps' own lowercase-origin runs are always drawn smaller,
-  // never taller, than that.
+  // caps treatment below.
   const titleCapSize = 18;
   const titleSmallSize = 13;
-  doc.font('Helvetica-Bold').fontSize(titleCapSize);
-  const titleH = doc.heightOfString(report.siteName.toUpperCase(), { width: leftColW });
+  // Wrapped to however many lines the name actually needs at this width
+  // (see wrapSmallCapsLines()'s own comment) -- almost always just 1, but
+  // sized correctly up front rather than guessed via heightOfString()
+  // against a draw call that never actually wrapped.
+  const titleLines = wrapSmallCapsLines(doc, report.siteName, 'Helvetica-Bold', titleCapSize, titleSmallSize, leftColW);
+  const titleLineH = titleCapSize * 1.2;
+  const titleH = titleLines.length * titleLineH;
   const leftTextH = titleH + 6 + 14; // title + gap + subtitle line
   const rightContentH = logoH + 8 + 12; // logo height + gap + date line
   const boxH = Math.max(leftTextH, rightContentH, 70) + pad * 2;
@@ -480,17 +506,17 @@ function drawCoverHeader(doc, report) {
   // Not bold, and the 3-char month (formatDateCover()), both by request.
   doc.fillColor(MUTED).font('Helvetica').fontSize(9.5).text(formatDateCover(report.asOf), rightX, boxY + pad + logoH + 8, { width: rightColW, align: 'right' });
 
-  // Single line, no wrapping -- drawSmallCapsText() positions each run by
-  // hand (see its own comment) rather than through pdfkit's width-wrapped
-  // text flow, so an unusually long name runs past leftColW rather than
-  // wrapping; every real client name seen on this dashboard so far fits
-  // comfortably on one line at this width.
+  // Wraps across titleLines.length lines (almost always 1) -- see
+  // wrapSmallCapsLines()'s own comment for why this no longer always
+  // draws a single unbounded line.
   const leftStartY = boxY + boxH - pad - leftTextH;
-  drawSmallCapsText(doc, report.siteName, boxX + pad, leftStartY, {
-    font: 'Helvetica-Bold',
-    capSize: titleCapSize,
-    smallSize: titleSmallSize,
-    color: BRAND_PURPLE,
+  titleLines.forEach((line, i) => {
+    drawSmallCapsLine(doc, line, boxX + pad, leftStartY + i * titleLineH, {
+      font: 'Helvetica-Bold',
+      capSize: titleCapSize,
+      smallSize: titleSmallSize,
+      color: BRAND_PURPLE,
+    });
   });
   doc.fillColor(MUTED).font('Helvetica').fontSize(12).text('Managed Services Report', boxX + pad, leftStartY + titleH + 6, { width: leftColW });
 
@@ -1762,94 +1788,317 @@ function drawEmailDomainCard(doc, x, y, w, data) {
   return h;
 }
 
-// `mdp` is null whenever the 3 values weren't sent (or didn't parse) --
-// skips the section entirely rather than ever drawing invented numbers,
-// same "null means omit, not guess" reasoning server.js's own
-// parseMailDomainProtection() already documents.
-// DMARC Policy pill colour -- its own small map, independent of the dot
-// levels above (the enforcement policy and the picked dot level are 2
-// separate manual fields now, not derived from one another).
+// `data` is null whenever there's no resolved domain, EasyDMARC doesn't
+// track it, or the live pull failed -- skips the section entirely rather
+// than ever drawing invented numbers, same "null means omit, not guess"
+// reasoning the old manual card's own server.js parseMailDomainProtection()
+// used to document (see server.js's own mail-domain-protection.js).
+const EASYDMARC_STATUS_COLOR = { valid: BRAND_GREEN, warning: AMBER, 'no-record': RED, missing: RED, invalid: RED };
+// BIMI gets its own, deliberately less alarming colour map -- unlike a
+// missing DMARC/SPF/DKIM record, a missing BIMI record (the common case:
+// it's an opt-in branding feature, not a security control) isn't a real
+// gap worth drawing in red, same reasoning client.js's own
+// MDP_BIMI_STATUS_ICON documents.
+const EASYDMARC_BIMI_STATUS_COLOR = { valid: BRAND_GREEN, warning: AMBER };
 const MDP_POLICY_COLORS = { reject: BRAND_GREEN, quarantine: AMBER, none: RED };
 const MDP_POLICY_LABELS = { reject: 'Reject', quarantine: 'Quarantine', none: 'None' };
+const MDP_TREND_ARROW = { increased: '↑', decreased: '↓', unchanged: '→' };
+
+// Same ring geometry/placement as drawScoreDonut() above, just filled by a
+// 0-100 percentage (EasyDMARC's own dmarcCompliance.overallCompliance)
+// rather than a 0-10 score, with the percentage itself as the centre label.
+function drawCompliancePercentDonut(doc, x, y, percent, color) {
+  const diameter = 64;
+  const strokeW = 13;
+  const cx = x + diameter / 2;
+  const cy = y + diameter / 2;
+  const r = diameter / 2 - strokeW / 2;
+  doc.lineWidth(strokeW).strokeColor(BORDER);
+  doc.circle(cx, cy, r).stroke();
+  if (percent > 0) drawDonutArcSegment(doc, cx, cy, r, 0, Math.min(1, percent / 100), strokeW, color);
+  doc.fillColor(INK).font('Helvetica-Bold').fontSize(10).text(`${Math.round(percent)}%`, x, cy - 5, { width: diameter, align: 'center' });
+  doc.fillColor(INK).lineWidth(1);
+  return diameter;
+}
+
+// Same ring geometry again, this time split into N colour segments by raw
+// value (not a single 0-100 score) -- used by drawMdpStatsCard() below for
+// the compliant/non-compliant message-volume split, with the total volume
+// itself (not a percentage) as the centre label.
+function drawVolumeSplitDonut(doc, x, y, segments, centerLabel) {
+  const diameter = 64;
+  const strokeW = 13;
+  const cx = x + diameter / 2;
+  const cy = y + diameter / 2;
+  const r = diameter / 2 - strokeW / 2;
+  const total = segments.reduce((sum, s) => sum + s.value, 0);
+  doc.lineWidth(strokeW).strokeColor(BORDER);
+  doc.circle(cx, cy, r).stroke();
+  let offset = 0;
+  segments.forEach((s) => {
+    if (s.value <= 0 || total <= 0) return;
+    const frac = s.value / total;
+    drawDonutArcSegment(doc, cx, cy, r, offset, offset + frac, strokeW, s.color);
+    offset += frac;
+  });
+  doc.fillColor(INK).font('Helvetica-Bold').fontSize(8.5).text(centerLabel, x, cy - 5, { width: diameter, align: 'center' });
+  doc.fillColor(INK).lineWidth(1);
+  return diameter;
+}
 
 // Card-sized to match the other Cybersecurity Systems cards, by request --
 // this joins the SAME 2-column packed grid as vendorCardSpecs()' own cards
-// (drawCybersecurityLayers() below), not a separate full-width section, so
-// it's the shortest-column-first packing + shared purple background that
-// actually makes it "sized like the other items", not just a similar
-// width. Score ring on the left, DMARC/SPF/DKIM as 3 rows (dots + name,
-// by request -- "put the name of the widget next to the green dots") down
-// the right. No "Manual Entry Required" label in the PDF itself, by
-// request -- that's only an on-screen cue now (client.js's own
-// .live-reports-mdp-cog), not something a client reading the finished
-// report needs to see.
+// (drawCybersecurityLayers() below), not a separate full-width section.
+// Compliance ring on the left (overallCompliance, EasyDMARC's own 0-100
+// score), DMARC/SPF/DKIM/BIMI as 4 rows (a status dot + name, same "name
+// next to the dot" layout the old manual card used) down the right, a
+// domain line under the title and a message-volume/compliance-trend
+// footer -- the richer EasyDMARC fields the old Mail Domain Protection
+// DNS Check card never had, by request ("what was that additional info
+// and stats ... let's proceed with that instead of the DNS Check").
+const MDP_DOMAIN_LINE_H = 13;
+const MDP_VOLUME_LINE_H = 11;
 function measureMdpCardHeight() {
   const pad = 10;
   const titleH = 16;
   const ringD = 64; // same ring diameter drawDonut() uses (AutoElevate's own card)
   const rowH = 16;
-  const bodyH = Math.max(ringD, rowH * 3);
-  return pad + titleH + bodyH + pad;
+  const bodyH = Math.max(ringD, rowH * 4);
+  return pad + titleH + MDP_DOMAIN_LINE_H + bodyH + MDP_VOLUME_LINE_H + pad;
 }
-function drawMdpCard(doc, x, y, w, mdp) {
+function drawMdpCard(doc, x, y, w, data) {
   const h = measureMdpCardHeight();
   doc.roundedRect(x, y, w, h, 4).lineWidth(1).fillAndStroke('#ffffff', BORDER);
 
-  doc.fillColor(BRAND_PURPLE).font('Helvetica-Bold').fontSize(9.5).text('Mail Domain Protection Monitoring', x + 10, y + 8, { width: w - 20 });
-  doc.fillColor(INK);
-
-  const score = Math.max(0, Math.min(10, Math.round(mdp.score)));
-  const scoreColor = score >= 8 ? BRAND_GREEN : score >= 5 ? AMBER : RED;
-  const dmarcLevel = mdpLevel(mdp.dmarcLevel);
-  const spfLevel = mdpLevel(mdp.spfLevel);
-  const dkimLevel = mdpLevel(mdp.dkimLevel);
-
   const pad = 10;
   const titleH = 16;
+  doc.fillColor(BRAND_PURPLE).font('Helvetica-Bold').fontSize(9.5).text('Mail Domain Protection Monitoring', x + pad, y + 8, { width: w - 20 });
+  doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(`Domain: ${data.domain}`, x + pad, y + 8 + titleH, { width: w - pad * 2 });
+  doc.fillColor(INK);
+
+  const overallCompliance = data.compliance?.overallCompliance ?? 0;
+  const scoreColor = overallCompliance >= 80 ? BRAND_GREEN : overallCompliance >= 50 ? AMBER : RED;
+
   const ringD = 64;
   const rowH = 16;
-  const rowsBlockH = rowH * 3;
-  const bodyY = y + pad + titleH;
+  const rowsBlockH = rowH * 4;
+  const bodyY = y + pad + titleH + MDP_DOMAIN_LINE_H;
 
-  drawScoreDonut(doc, x + pad, bodyY, score, scoreColor);
+  drawCompliancePercentDonut(doc, x + pad, bodyY, overallCompliance, scoreColor);
 
-  // Rows vertically centred next to the ring, by request ("centre the
-  // dmarc, spf & dkim vertically next to the widget") -- the 3-row block
-  // (48px) is shorter than the ring (64px), so it's offset down to sit in
-  // the middle rather than flush with the ring's own top edge.
+  // Rows vertically centred next to the ring -- same height now (4 rows x
+  // 16px = 64px = the ring's own diameter), so this offset is 0 in
+  // practice, but kept generic rather than hardcoded flush-top.
   const rowsX = x + pad + ringD + 14;
   const rowsW = w - pad * 2 - ringD - 14;
   const rowsStartY = bodyY + (ringD - rowsBlockH) / 2;
 
-  // DMARC Policy as a pill on the DMARC row itself now, by request ("put
-  // the Dmarc policy in a pill next to the Dmarc row") -- no longer its
-  // own line underneath.
-  const policyLabel = MDP_POLICY_LABELS[mdp.dmarcPolicy] || 'None';
+  // DMARC Policy as a pill on the DMARC row itself, same placement the old
+  // manual card used. withCheck (a checkmark inside the pill, only when
+  // the policy is 'reject') is factored into pillW up front so the
+  // right-aligned position/reserved-space math below already accounts
+  // for its extra width -- drawPill() itself recomputes the identical
+  // width internally, it's never drawn from this value.
+  const policyLabel = MDP_POLICY_LABELS[data.policy] || 'None';
+  const policyWithCheck = data.policy === 'reject';
   doc.font('Helvetica-Bold').fontSize(8);
-  const pillW = doc.widthOfString(policyLabel) + 16;
+  const pillW = doc.widthOfString(policyLabel) + 16 + (policyWithCheck ? 11 : 0);
 
   const rows = [
-    { level: dmarcLevel, name: 'DMARC', pill: { label: policyLabel, color: MDP_POLICY_COLORS[mdp.dmarcPolicy] || RED, w: pillW } },
-    { level: spfLevel, name: 'SPF', suffix: `${mdp.spfPassRate}%` },
-    { level: dkimLevel, name: 'DKIM', suffix: `${mdp.dkimPassRate}%` },
+    { status: data.dmarc, colors: EASYDMARC_STATUS_COLOR, name: 'DMARC', pill: { label: policyLabel, color: MDP_POLICY_COLORS[data.policy] || RED, w: pillW, withCheck: policyWithCheck } },
+    { status: data.spf, colors: EASYDMARC_STATUS_COLOR, name: 'SPF', suffix: data.spfPassRate != null ? `${data.spfPassRate.toFixed(1)}%` : null },
+    { status: data.dkim, colors: EASYDMARC_STATUS_COLOR, name: 'DKIM', suffix: data.dkimPassRate != null ? `${data.dkimPassRate.toFixed(1)}%` : null },
+    // BIMI -- the richer field itself; its OWN colour map (see
+    // EASYDMARC_BIMI_STATUS_COLOR above) falls through to MUTED rather
+    // than RED for the common "missing" case, since that isn't a real gap.
+    { status: data.bimi, colors: EASYDMARC_BIMI_STATUS_COLOR, name: 'BIMI' },
   ];
   rows.forEach((r, i) => {
     const ry = rowsStartY + i * rowH + 4;
-    drawMdpDots(doc, rowsX, ry, r.level);
+    doc.circle(rowsX + 4, ry, 4).fillColor(r.colors[r.status] || MUTED).fill();
+    doc.fillColor(INK);
     const reserved = r.pill ? r.pill.w + 6 : 30;
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(INK).text(r.name, rowsX + 36, ry - 4, { width: rowsW - 36 - reserved });
+    doc.font('Helvetica-Bold').fontSize(8).fillColor(INK).text(r.name, rowsX + 14, ry - 4, { width: rowsW - 14 - reserved });
     if (r.pill) {
-      drawPill(doc, rowsX + rowsW - r.pill.w, ry - 7, r.pill.label, r.pill.color);
+      drawPill(doc, rowsX + rowsW - r.pill.w, ry - 7, r.pill.label, r.pill.color, r.pill.withCheck);
     } else if (r.suffix) {
       doc.font('Helvetica').fontSize(7).fillColor(MUTED).text(r.suffix, rowsX + rowsW - 30, ry - 4, { width: 30, align: 'right' });
     }
+  });
+
+  // Message volume + the compliant-mail trend over the same 30-day
+  // window, by request -- shown exactly as EasyDMARC reports it (trend
+  // direction + the percentage it gave), never a derived/invented
+  // relationship between volume and the compliance numbers above.
+  if (data.volume != null && data.compliance?.compliant) {
+    const trend = data.compliance.compliant.trend || 'unchanged';
+    const pct = Math.abs(data.compliance.compliant.percentage || 0).toFixed(1);
+    const volumeText = `${data.volume.toLocaleString()} messages checked in the last 30 days -- compliant mail ${trend} ${pct}% ${MDP_TREND_ARROW[trend] || ''}`;
+    doc.font('Helvetica').fontSize(7).fillColor(MUTED).text(volumeText, x + pad, bodyY + rowsBlockH + 4, { width: w - pad * 2 });
+  }
+
+  doc.fillColor(INK);
+  return h;
+}
+
+// Second, purely graphical companion card -- by request ("something more
+// graphical ... don't want lists of things, just statistical stuff"),
+// same already-fetched EasyDMARC fields as drawMdpCard() above
+// (compliance.compliant/nonCompliant), just a donut volume-split + 2
+// KPI tiles instead of more status rows. Only pushed to the grid when
+// both fields are present (drawCybersecurityLayers() below).
+function measureMdpStatsCardHeight() {
+  const pad = 10;
+  const titleH = 16;
+  const ringD = 64;
+  const tileH = 28;
+  const tileGap = 6;
+  const bodyH = Math.max(ringD, tileH * 2 + tileGap);
+  return pad + titleH + bodyH + pad;
+}
+function drawMdpStatsCard(doc, x, y, w, data) {
+  const h = measureMdpStatsCardHeight();
+  doc.roundedRect(x, y, w, h, 4).lineWidth(1).fillAndStroke('#ffffff', BORDER);
+
+  const pad = 10;
+  const titleH = 16;
+  doc.fillColor(BRAND_PURPLE).font('Helvetica-Bold').fontSize(9.5).text('Mail Compliance Breakdown', x + pad, y + 8, { width: w - 20 });
+  doc.fillColor(INK);
+
+  const compliant = data.compliance?.compliant;
+  const nonCompliant = data.compliance?.nonCompliant;
+  const ringD = 64;
+  const bodyY = y + pad + titleH;
+  const centerLabel = data.volume != null ? data.volume.toLocaleString() : '';
+  drawVolumeSplitDonut(
+    doc,
+    x + pad,
+    bodyY,
+    [
+      { value: compliant.value || 0, color: BRAND_GREEN },
+      { value: nonCompliant.value || 0, color: RED },
+    ],
+    centerLabel
+  );
+
+  const tilesX = x + pad + ringD + 14;
+  const tilesW = w - pad * 2 - ringD - 14;
+  const tileH = 28;
+  const tileGap = 6;
+  const tilesBlockH = tileH * 2 + tileGap;
+  const tilesStartY = bodyY + (ringD - tilesBlockH) / 2;
+
+  // Non-compliant mail going UP is the bad direction (opposite of every
+  // other trend on this page), so its own tile tier is flipped accordingly.
+  const nonCompliantTier = nonCompliant.trend === 'increased' ? 'bad' : nonCompliant.trend === 'decreased' ? 'good' : undefined;
+  const tiles = [
+    {
+      label: `Compliant Mail (${MDP_TREND_ARROW[compliant.trend] || ''} ${Math.abs(compliant.percentage || 0).toFixed(1)}%)`,
+      value: compliant.value.toLocaleString(),
+      tier: 'good',
+    },
+    {
+      label: `Non-Compliant Mail (${MDP_TREND_ARROW[nonCompliant.trend] || ''} ${Math.abs(nonCompliant.percentage || 0).toFixed(1)}%)`,
+      value: nonCompliant.value.toLocaleString(),
+      tier: nonCompliantTier,
+    },
+  ];
+  drawKpiTileRow(doc, tilesX, tilesStartY, tilesW, tiles, 1, tileH);
+
+  doc.fillColor(INK);
+  return h;
+}
+
+// 30-Day Volume Trend -- a hand-drawn PDFKit bar chart, same data/colour
+// logic as mdpTrendChartSvg() in client.js (red = a day with non-compliant
+// mail present), by request ("Volume trend over time"). Drawn at the SAME
+// single-column width every other card in this grid uses -- unlike the
+// web page, this grid has no "full width" card concept, and adding one
+// just for this chart isn't worth the packing-algorithm rework; 30-31 bars
+// read tighter here than on screen but stay legible.
+function measureMdpTrendCardHeight() {
+  const pad = 10;
+  const titleH = 16;
+  const chartH = 50;
+  const captionH = 20;
+  return pad + titleH + chartH + captionH + pad;
+}
+function drawMdpTrendCard(doc, x, y, w, data) {
+  const h = measureMdpTrendCardHeight();
+  doc.roundedRect(x, y, w, h, 4).lineWidth(1).fillAndStroke('#ffffff', BORDER);
+
+  const pad = 10;
+  const titleH = 16;
+  doc.fillColor(BRAND_PURPLE).font('Helvetica-Bold').fontSize(9.5).text('30-Day Volume Trend', x + pad, y + 8, { width: w - 20 });
+  doc.fillColor(INK);
+
+  const volumeByDay = data.volumeByDay;
+  const chartX = x + pad;
+  const chartY = y + pad + titleH;
+  const chartW = w - pad * 2;
+  const chartH = 50;
+  const gap = 1;
+  const n = volumeByDay.length;
+  const barW = (chartW - gap * (n - 1)) / n;
+  const max = Math.max(1, ...volumeByDay.map((d) => d.dmarcCapable));
+  volumeByDay.forEach((d, i) => {
+    const barH = Math.max(1, (d.dmarcCapable / max) * (chartH - 2));
+    const bx = chartX + i * (barW + gap);
+    const by = chartY + chartH - barH;
+    doc.rect(bx, by, Math.max(0.5, barW), barH).fill(d.nonCompliant > 0 ? RED : '#2563eb');
+  });
+  doc.fillColor(INK);
+
+  const forwardedTotal = volumeByDay.reduce((sum, d) => sum + (d.forwarded || 0), 0);
+  const threatTotal = volumeByDay.reduce((sum, d) => sum + (d.threatUnknown || 0), 0);
+  const extra = [forwardedTotal ? `${forwardedTotal} forwarded` : '', threatTotal ? `${threatTotal} threat/unknown` : ''].filter(Boolean).join(', ');
+  const caption = `Daily DMARC-capable mail volume -- red marks a day with non-compliant mail${extra ? ` -- ${extra} over the period` : ''}.`;
+  doc.font('Helvetica').fontSize(6.5).fillColor(MUTED).text(caption, x + pad, chartY + chartH + 4, { width: w - pad * 2 });
+  doc.fillColor(INK);
+  return h;
+}
+
+// Top Mail Reporters -- a hand-drawn PDFKit bar-row list, same data as
+// mdpReportersCardHtml() in client.js, by request ("Top reporters").
+function measureMdpReportersCardHeight(data) {
+  const pad = 10;
+  const titleH = 16;
+  const rowH = 16;
+  const rows = Math.min(6, data.reporters.length);
+  return pad + titleH + rows * rowH + pad;
+}
+function drawMdpReportersCard(doc, x, y, w, data) {
+  const h = measureMdpReportersCardHeight(data);
+  doc.roundedRect(x, y, w, h, 4).lineWidth(1).fillAndStroke('#ffffff', BORDER);
+
+  const pad = 10;
+  const titleH = 16;
+  doc.fillColor(BRAND_PURPLE).font('Helvetica-Bold').fontSize(9.5).text('Top Mail Reporters', x + pad, y + 8, { width: w - 20 });
+  doc.fillColor(INK);
+
+  const top = data.reporters.slice(0, 6);
+  const max = Math.max(1, ...top.map((r) => r.count));
+  const rowH = 16;
+  const labelW = 90;
+  const countW = 40;
+  const trackX = x + pad + labelW + 4;
+  const trackW = w - pad * 2 - labelW - 4 - countW - 4;
+  const colors = ['#2563eb', '#7c3aed', '#0891b2', '#ca8a04', '#be185d', '#4d7c0f'];
+  top.forEach((r, i) => {
+    const ry = y + pad + titleH + i * rowH;
+    const color = colors[i % colors.length];
+    doc.font('Helvetica').fontSize(7).fillColor(INK).text(r.name, x + pad, ry + 3, { width: labelW, ellipsis: true });
+    const fillW = Math.max(2, (r.count / max) * trackW);
+    doc.roundedRect(trackX, ry + 5, trackW, 5, 2.5).fillColor(BORDER).fill();
+    doc.roundedRect(trackX, ry + 5, fillW, 5, 2.5).fillColor(color).fill();
+    doc.font('Helvetica-Bold').fontSize(7).fillColor(color).text(r.count.toLocaleString(), trackX + trackW + 4, ry + 3, { width: countW, align: 'right' });
   });
 
   doc.fillColor(INK);
   return h;
 }
 
-function drawCybersecurityLayers(doc, y, vendors, mailDomainProtection, cyberCards, emailDomainProtectionData) {
+function drawCybersecurityLayers(doc, y, vendors, mailDomainProtectionData, cyberCards, emailDomainProtectionData) {
   // Always its own fresh page now, by request -- the earlier "continues
   // straight on from Device Health when it fits" behaviour is gone.
   doc.addPage();
@@ -1889,16 +2138,50 @@ function drawCybersecurityLayers(doc, y, vendors, mailDomainProtection, cyberCar
   // Monitoring, by request ("Put it before the ... Monitoring section") --
   // gridItems' own insertion order, same "earlier means it's offered to
   // the packing loop first" convention every card here already follows.
-  if (emailDomainProtectionData && cards.emailDomainProtection !== false) {
+  // Left out entirely once Mail Domain Protection Monitoring has real
+  // EasyDMARC data for this same domain, by request ("leave out the Mail
+  // Domain Protection DNS Check panel" when EasyDMARC has info) -- its own
+  // DMARC/SPF/DKIM presence check is already covered there, with real
+  // pass-rate/compliance numbers plain DNS lookups can't show.
+  if (emailDomainProtectionData && !mailDomainProtectionData && cards.emailDomainProtection !== false) {
     gridItems.push({
       measure: () => measureEmailDomainCardHeight(),
       draw: (x, y_) => drawEmailDomainCard(doc, x, y_, colW, emailDomainProtectionData),
     });
   }
-  if (mailDomainProtection && cards.mailDomainProtection !== false) {
+  if (mailDomainProtectionData && cards.mailDomainProtection !== false) {
     gridItems.push({
       measure: () => measureMdpCardHeight(),
-      draw: (x, y_) => drawMdpCard(doc, x, y_, colW, mailDomainProtection),
+      draw: (x, y_) => drawMdpCard(doc, x, y_, colW, mailDomainProtectionData),
+    });
+  }
+  // Mail Compliance Breakdown -- the graphical companion card, by request
+  // ("something more graphical ... just statistical stuff"). Only pushed
+  // when both fields it needs are actually present, same "nothing to
+  // show -> no card" reasoning every other optional card here follows.
+  if (
+    mailDomainProtectionData?.compliance?.compliant &&
+    mailDomainProtectionData?.compliance?.nonCompliant &&
+    cards.mailDomainProtectionStats !== false
+  ) {
+    gridItems.push({
+      measure: () => measureMdpStatsCardHeight(),
+      draw: (x, y_) => drawMdpStatsCard(doc, x, y_, colW, mailDomainProtectionData),
+    });
+  }
+  // 30-Day Volume Trend + Top Mail Reporters -- by request ("Volume trend
+  // over time" / "Top reporters"), each only pushed when its own field is
+  // actually present.
+  if (mailDomainProtectionData?.volumeByDay?.length && cards.mailDomainProtectionTrend !== false) {
+    gridItems.push({
+      measure: () => measureMdpTrendCardHeight(),
+      draw: (x, y_) => drawMdpTrendCard(doc, x, y_, colW, mailDomainProtectionData),
+    });
+  }
+  if (mailDomainProtectionData?.reporters?.length && cards.mailDomainProtectionReporters !== false) {
+    gridItems.push({
+      measure: () => measureMdpReportersCardHeight(mailDomainProtectionData),
+      draw: (x, y_) => drawMdpReportersCard(doc, x, y_, colW, mailDomainProtectionData),
     });
   }
 
@@ -2176,7 +2459,7 @@ function addFootersAndPageNumbers(doc, footerText) {
   }
 }
 
-function buildReportPdf({ report, vendors, commentary, mailDomainProtection, sections, cyberServiceItems, emailDomainProtectionData }) {
+function buildReportPdf({ report, vendors, commentary, mailDomainProtectionData, sections, cyberServiceItems, emailDomainProtectionData }) {
   // Per-section "include in PDF" tick boxes, by request -- explicitly
   // false is the only thing that hides a section; missing/undefined (an
   // older client, or server.js's own parseSections() default) still
@@ -2269,7 +2552,7 @@ function buildReportPdf({ report, vendors, commentary, mailDomainProtection, sec
         // so `y` going in here doesn't matter. Mail Domain Protection is
         // just one more card in this same grid now, by request -- see its
         // own comment above gridItems inside drawCybersecurityLayers().
-        y = drawCybersecurityLayers(doc, y, vendors, mailDomainProtection, s.cyberCards, emailDomainProtectionData);
+        y = drawCybersecurityLayers(doc, y, vendors, mailDomainProtectionData, s.cyberCards, emailDomainProtectionData);
 
         // A bit more breathing room than the standard inter-section gap, by
         // request -- Cybersecurity Systems' own purple background card ends

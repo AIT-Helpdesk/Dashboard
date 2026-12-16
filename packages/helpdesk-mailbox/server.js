@@ -187,6 +187,16 @@ async function resolveDomainCategoryFlags(senderAddresses) {
 // targeted `IN` query against Resources' `email` field for whatever's
 // missing from that cache, never a full-table fetch.
 const HELPDESK_MAILBOX_ADDRESS = (MAILBOX || '').trim().toLowerCase();
+// The MSP's own mail domain (e.g. "ambientit.com.au") -- derived from the
+// helpdesk mailbox's own address rather than a separate env var, since
+// it's always the same domain the helpdesk mailbox itself lives on. Used
+// by resolveContactForAddresses below to recognise a sender address as
+// "ours", not a client's, by domain alone -- My Mail's own Create Ticket
+// flow (by request, Dec 2026 -- a colleague's @ambientit.com.au address
+// is near-guaranteed to resolve to SOME real Autotask Contact, so domain
+// alone, not just "did it fail to match a Contact", is what has to rule
+// the sender out before falling through to the "to" recipients).
+const INTERNAL_MAIL_DOMAIN = extractDomain(HELPDESK_MAILBOX_ADDRESS);
 async function resolveFromInternalFlags(senderAddresses) {
   const normalized = [...new Set(senderAddresses.filter(Boolean).map((a) => a.trim().toLowerCase()))];
   const toCheck = normalized.filter((a) => a !== HELPDESK_MAILBOX_ADDRESS);
@@ -2226,27 +2236,46 @@ router.get('/ticket-config', async (req, res) => {
 });
 
 // One-off (not cached/bulk the way From Client/From Vendor's own
-// tab-support lookup is) resolution of a sender address to a real
-// Contact + its Company -- this only ever runs at the moment of opening
-// the Create Ticket form, not on every Inbox load. Same 3-email-field
-// check as From Client/From Vendor (see resolveDomainCategoryFlags
-// above), confirmed: "Set contact on ticket if the email address of the
-// sender is found in Contacts for the client."
-async function resolveContactForAddress(address) {
-  const normalized = (address || '').trim().toLowerCase();
-  if (!normalized) return null;
+// tab-support lookup is) resolution of a sender (and, for My Mail's own
+// Create Ticket flow, optionally recipient) address to a real Contact +
+// its Company -- this only ever runs at the moment of opening the Create
+// Ticket form, not on every Inbox load. Same 3-email-field check as From
+// Client/From Vendor (see resolveDomainCategoryFlags above), confirmed:
+// "Set contact on ticket if the email address of the sender is found in
+// Contacts for the client." Candidates are tried in order (the sender
+// first, then any "to" recipients passed in) and the first real match
+// wins -- My Mail is the technician's own personal mailbox rather than a
+// shared one, so the sender is very often a colleague's own
+// @ambientit.com.au address rather than the client's. A candidate on the
+// MSP's own mail domain (INTERNAL_MAIL_DOMAIN, above) is skipped
+// entirely, with no Autotask lookup at all -- by request, after the
+// company-ID-based check tried first still resolved every single
+// internal sender to SOME real Autotask Contact and never fell through
+// to the "to" recipients, so "is it even a real Contact" isn't the right
+// test here; the domain itself is. A match under the MSP's own internal
+// company (companyID === TICKET_INTERNAL_COMPANY_ID) is excluded the
+// same way, for a sender on some other domain that still isn't a client.
+async function resolveContactForAddresses(addresses) {
+  const candidates = [...new Set((addresses || []).map((a) => (a || '').trim().toLowerCase()).filter(Boolean))].filter(
+    (a) => !INTERNAL_MAIL_DOMAIN || extractDomain(a) !== INTERNAL_MAIL_DOMAIN
+  );
+  if (candidates.length === 0) return null;
   const client = await getClient();
-  for (const field of ['emailAddress', 'emailAddress2', 'emailAddress3']) {
-    const matches = await fetchByFieldIn(client.contacts, field, [normalized]);
-    const match = matches.find((c) => (c[field] || '').trim().toLowerCase() === normalized);
-    if (match) {
-      const companyRes = await client.companies.get(match.companyID).catch(() => null);
-      return {
-        contactId: match.id,
-        companyId: match.companyID,
-        contactName: [match.firstName, match.lastName].filter(Boolean).join(' ') || null,
-        companyName: companyRes?.data?.companyName || null,
-      };
+  for (const normalized of candidates) {
+    for (const field of ['emailAddress', 'emailAddress2', 'emailAddress3']) {
+      const matches = await fetchByFieldIn(client.contacts, field, [normalized]);
+      const match = matches.find(
+        (c) => (c[field] || '').trim().toLowerCase() === normalized && c.companyID !== TICKET_INTERNAL_COMPANY_ID
+      );
+      if (match) {
+        const companyRes = await client.companies.get(match.companyID).catch(() => null);
+        return {
+          contactId: match.id,
+          companyId: match.companyID,
+          contactName: [match.firstName, match.lastName].filter(Boolean).join(' ') || null,
+          companyName: companyRes?.data?.companyName || null,
+        };
+      }
     }
   }
   return null;
@@ -2254,8 +2283,9 @@ async function resolveContactForAddress(address) {
 
 router.get('/resolve-contact', async (req, res) => {
   const address = req.query.address || '';
+  const toAddresses = [].concat(req.query.to || []);
   try {
-    const resolved = await resolveContactForAddress(address);
+    const resolved = await resolveContactForAddresses([address, ...toAddresses]);
     res.json({ resolved });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to resolve contact for address:', err.message);

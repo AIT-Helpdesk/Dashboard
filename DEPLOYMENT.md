@@ -627,3 +627,39 @@ A tracker not worth carrying over (a throwaway test, say) needs nothing extra --
 ### 5. Verify
 
 Visit Rollout Tracker Builder on the real domain, confirm the "only a Tracker Manager can..." notice/form shows correctly for your own account, and confirm any tracker you copied real data for shows that data (not an empty grid -- use Show All to tell a genuinely-empty tracker apart from one merely fully resolved, same trick as TC Elite Rollout's own verify step).
+
+## Deploying SaaS Alerts Smart View (first-time)
+
+A separate one-time step, additional to the "Updating later" routine above, needed the first time `packages/saasalerts-smartview` lands on production. Same shape as TC Elite Rollout's first deploy above -- read that section first if this is the very first `node:sqlite`-backed page on this server.
+
+### 1. Node version -- already covered if any other `node:sqlite` page is deployed
+
+Needs Node >=22.5 (`node:sqlite`'s `DatabaseSync`), same requirement as TC Elite Rollout/Rollout Tracker Builder/Contract Checks/Helpdesk Mailbox/Purview Audit/Domain-ITGlue-Gap. Already satisfied if any of those are already running here; check again (`node -v`) only if this is somehow the first one.
+
+### 2. `npm install` is required this time, not optional
+
+`@dashboard/saasalerts-smartview` is a brand-new workspace package -- same reasoning as every other first-time package deploy in this doc.
+
+### 3. Copy the real, already-backfilled `data.db` over BEFORE the server's first start with this page wired in
+
+This package's own `db.js`/`sync.js` will backfill 30 days of real SaaS Alerts events into a fresh `data.db` automatically, on its own, the moment a server process loads this page for the first time -- there is no "first run does nothing" grace period like the other trackers above. To avoid production re-running that same backfill against the live vendor API a second time (slow, and needless load on an API with no documented rate limit -- see the package's own README), copy the already-backfilled local `data.db` over first.
+
+**On the source machine, before copying**, stop that machine's own dashboard server first and checkpoint the WAL, so the single `data.db` file is complete and self-contained (same WAL-mode caveat as TC Elite Rollout's own first deploy):
+
+```powershell
+cd C:\apps\autotask-dashboard-git\packages\saasalerts-smartview   # or wherever the source copy lives
+node -e "const {db}=require('./db.js'); db.exec('PRAGMA wal_checkpoint(TRUNCATE)');"
+```
+
+**Then copy just that one file** -- `data.db` (not any `-shm`/`-wal` sidecars; they should be gone after the checkpoint above) -- to `C:\apps\autotask-dashboard-git\packages\saasalerts-smartview\data.db` on the production server, same RDP-clipboard-carries-files approach as every other manual file copy in this doc. Do this **before** `Restart-Service AmbientDashboard` (or before its very first start, if this is also the first time `git pull` brought this page's code over) -- if the service already started once against an empty `data.db`, it will have already kicked off its own real backfill against the live API, and dropping the real file in afterward risks the same leftover-`-shm`/`-wal`-replay gotcha TC Elite Rollout's own troubleshooting step describes:
+
+```powershell
+Stop-Service AmbientDashboard
+Remove-Item C:\apps\autotask-dashboard-git\packages\saasalerts-smartview\data.db-shm, C:\apps\autotask-dashboard-git\packages\saasalerts-smartview\data.db-wal -ErrorAction SilentlyContinue
+# copy the real data.db into place here, if not already done
+Start-Service AmbientDashboard
+```
+
+### 4. Verify
+
+Visit SaaS Alerts Smart View on the real domain, open Client View, and confirm real clients/scored stories show up (not "Loading clients..." forever or an empty list) -- spot-check a client you recognize. Then check `GET /api/saasalerts-smartview/sync/status` (or the page's own sync-status display, if it has one) to confirm `backfill_complete` is already `true` and it didn't just start a fresh 30-day backfill of its own.

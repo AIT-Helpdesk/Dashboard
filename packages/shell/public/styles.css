@@ -3139,6 +3139,16 @@ h1 {
   display: grid;
   grid-template-columns: max-content 2fr 3fr;
   gap: 1rem;
+  /* Was grid's own default (stretch) -- Time Zones' 5 fixed clock tiles
+     are routinely taller than Subscriptions Expiring's own capped
+     15rem list (.tt-list's own max-height, above), so stretch forced
+     Subscriptions Expiring's box taller than its real content and the
+     flex-grow .tt-column-body (below) pushed its "Show All..." footer
+     all the way down to match -- leaving dead space between the
+     scrollbar and the button for no reason. start lets each column size
+     to its own real content instead; Scorecards (3rd column) doesn't
+     rely on stretch for anything, so this doesn't touch its look. */
+  align-items: start;
 }
 #tt-columns {
   display: contents;
@@ -3288,10 +3298,11 @@ h1 {
   max-height: none;
   overflow-y: visible;
 }
-/* Flex column, by request -- so .tt-column-body (below) can grow to fill
-   whatever height it's given (the grid's own default row-stretch inside
-   .tt-columns), pushing .tt-column-footer down to the same fixed spot at
-   the bottom of every card regardless of how much content is above it. */
+/* Flex column so the heading/body/footer stack vertically. .tt-column-body
+   (below) is flex: 1 -- harmless now that .tt-columns uses align-items:
+   start (its own comment, above) instead of grid's default stretch, since
+   there's no longer any extra height for it to grow into; kept rather
+   than removed in case something later needs it to grow again. */
 .tt-column {
   display: flex;
   flex-direction: column;
@@ -13468,51 +13479,16 @@ tr.accrued-time-yellow-row th {
   margin-top: 0.6rem;
 }
 
-/* Mail Domain Protection -- joins the SAME Cybersecurity Systems
-   .mtg-widget-grid as the vendor cards now, by request ("put it in the
+/* Mail Domain Protection Monitoring -- joins the SAME Cybersecurity
+   Systems .mtg-widget-grid as the vendor cards, by request ("put it in the
    Cybersecurity section" / "size more like the other Cybersecurity
    items"), so it's .mtg-widget itself plus a min-width (that grid's cards
-   otherwise shrink-to-fit, which would cramp the score circle + 3 rows
-   below) rather than a separate bigger panel. Widened again, 300px ->
-   340px, by request -- the VIEW (locked, not-yet-edited) state has fewer
-   visible row controls than the edit state (.live-reports-mdp-edit-only
-   below stays hidden until the cog unlocks it), so it was only ever as
-   wide as this min-width itself, with no extra content to stretch it --
-   at 300px that left the title cramped against the cog sitting at the
-   header's right edge. The edit state already grows past this comfortably
-   on its own once those extra controls appear, so it's unaffected either
-   way. */
+   otherwise shrink-to-fit, which would cramp the compliance ring + 3 rows
+   below) rather than a separate bigger panel. */
 .live-reports-mdp-widget {
   min-width: 340px;
   padding-top: 0.5rem;
   padding-bottom: 0.6rem;
-}
-/* Cog in the corner instead of a "Manual Entry Required" label, by
-   request -- sits just left of the card's own "include in PDF" checkbox
-   (.live-reports-card-toggle, right: 0.7rem) so the two don't overlap;
-   the title gets extra right padding here specifically (overriding
-   .live-reports-cyber-card's own 1.4rem) to clear both. */
-.live-reports-mdp-widget .mtg-widget-title {
-  padding-right: 2.6rem;
-}
-/* Now a real <button>, by request ("enable the edit capability ... only
-   after the cog is clicked") -- browser button chrome reset off so it
-   still just reads as the same plain cog glyph it always was. */
-.live-reports-mdp-cog {
-  position: absolute;
-  top: 0.65rem;
-  right: 1.9rem;
-  font-size: 0.95rem;
-  color: var(--muted);
-  cursor: pointer;
-  background: none;
-  border: none;
-  padding: 0;
-  font-family: inherit;
-  line-height: 1;
-}
-.live-reports-mdp-cog:hover {
-  color: var(--fg);
 }
 .live-reports-mdp-body {
   display: flex;
@@ -13524,12 +13500,11 @@ tr.accrued-time-yellow-row th {
    SVG), scaled down here via CSS (the shared donutSvg() function itself
    is untouched -- other pages/cards still render it at the full 144px),
    by request ("make the widget ... smaller so that the height is only
-   just bigger than the 3 listed services beside it") -- the score number
-   is a real <input> overlaid on top (centered, same spot donutSvg()'s own
-   SVG <text> would sit) so it stays editable; the SVG itself is given an
-   empty centerLabel. */
+   just bigger than the 3 listed services beside it"). Filled by
+   EasyDMARC's own dmarcCompliance.overallCompliance now, with the rounded
+   percentage as donutSvg()'s own centerLabel -- no longer an editable
+   overlay <input>, there's nothing left to edit. */
 .live-reports-mdp-score-wrap {
-  position: relative;
   flex-shrink: 0;
   width: 92px;
   height: 92px;
@@ -13538,50 +13513,15 @@ tr.accrued-time-yellow-row th {
   width: 100%;
   height: 100%;
 }
-.live-reports-mdp-score-overlay {
-  font: inherit;
-  font-size: 0.95rem;
-  font-weight: 700;
-  line-height: 1.1;
-  color: var(--fg);
-  width: 1.8rem;
-  text-align: center;
-  border: none;
-  background: transparent;
-  padding: 0;
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  /* Chrome's number-input spin buttons were eating into this width once
-     it shrank from the old 2.6rem (there was room to spare there) --
-     clipping "10" down to what looked like "1(" (confirmed from a
-     screenshot). No spinner was ever wanted on this overlay anyway --
-     it's a centered label first, an editable field second. */
-  -moz-appearance: textfield;
-}
-.live-reports-mdp-score-overlay::-webkit-outer-spin-button,
-.live-reports-mdp-score-overlay::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
 .live-reports-mdp-rows {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
   flex: 1 1 auto;
 }
-/* Hidden, not just disabled, until the cog unlocks the card, by request --
-   covers the level dropdowns and the rate-input+"%" spans (client.js'
-   mdpCardHtml()/wireMdpWidget()). */
-.live-reports-mdp-edit-only {
-  display: none;
-}
-.live-reports-mdp-widget.live-reports-mdp-unlocked .live-reports-mdp-edit-only {
-  display: revert;
-}
-/* The name sits right next to the dots, by request ("put the name of the
-   widget next to the green Dots"). */
+/* The name sits right next to the status icon, by request ("put the name
+   of the widget next to the green Dots" -- the dots are a single live
+   status icon now, checkIconSvg(), not a hand-picked 3-dot level). */
 .live-reports-mdp-row {
   display: flex;
   align-items: center;
@@ -13599,34 +13539,105 @@ tr.accrued-time-yellow-row th {
   width: 2.8rem;
   flex-shrink: 0;
 }
-/* White background, by request -- with none set, a disabled <select> (the
-   DMARC/SPF/DKIM level dropdowns start disabled until the cog unlocks
-   them) otherwise falls back to the browser's own greyed-out disabled
-   look, which read as inconsistent/washed-out against the rest of this
-   card. Explicit dark ink too, same #1a1a1a .live-reports-mdp-row-name
-   above already uses, so the text stays legible against the white
-   regardless of the dashboard's own light/dark theme. */
-.live-reports-mdp-level-select {
+/* SPF/DKIM pass rate, plain muted text -- was an editable rate input, now
+   just a display value straight from EasyDMARC. */
+.live-reports-mdp-rate-display {
   font-size: 0.72rem;
-  padding: 0.1rem 0.2rem;
-  background: #fff;
-  color: #1a1a1a;
+  color: var(--muted);
 }
-.live-reports-mdp-rate-input {
-  width: 3.2rem;
+/* Message volume + compliance trend footer line, by request ("what was
+   that additional info and stats ... let's proceed with that") -- another
+   EasyDMARC field the old DNS Check card never had. */
+.live-reports-mdp-volume {
   font-size: 0.72rem;
-  padding: 0.1rem 0.2rem;
+  color: var(--muted);
+  margin: 0.4rem 0 0;
 }
-/* Pill-styled <select> on the DMARC row itself now, by request -- reuses
-   .mtg-score-badge--good/warn/bad's own tint (client.js's own
-   MDP_POLICY_TIERS maps reject/quarantine/none to good/warn/bad), just a
-   rounded pill shape with no native select chrome. */
-.live-reports-mdp-policy-select {
-  border: none;
-  border-radius: 999px;
+/* Mail Compliance Breakdown -- the purely graphical companion card to the
+   right of Mail Domain Protection Monitoring, by request ("something more
+   graphical ... don't want lists of things, just statistical stuff").
+   Same min-width as .live-reports-mdp-widget (same row, same size) and
+   the shared .mtg-widget-grid's own align-items: stretch already matches
+   its height to the row's tallest card, so no explicit height is set here. */
+.live-reports-mdp-stats-widget {
+  min-width: 340px;
+  padding-top: 0.5rem;
+  padding-bottom: 0.6rem;
+}
+.live-reports-mdp-stats-body {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-top: 0.3rem;
+}
+.live-reports-mdp-stats-kpis {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 2 tiles stacked (not a row) -- a narrow card alongside a 92px ring only
+   has room for one column, and stacking reads better than cramming 2
+   tiles side by side at that width. */
+.live-reports-mdp-stats-kpis .mtg-kpi-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0;
+  flex: 1 1 auto;
+}
+.live-reports-mdp-stats-kpis .mtg-kpi-tile {
+  flex: initial;
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+}
+.live-reports-mdp-stats-kpis .mtg-kpi-value {
+  font-size: 1.15rem;
+}
+.live-reports-mdp-stats-kpis .mtg-kpi-label {
+  font-size: 0.68rem;
+}
+/* Small tick inside the DMARC policy pill itself (only when policy is
+   "Reject"), by request -- makes "Reject" read as good at a glance, not
+   just a plain-text label that happens to be green. Same green-circle-
+   white-tick shape the row's own leading status icon already uses,
+   just shrunk down to sit inline AFTER the pill's own label text, by
+   request ("put the extra green tick AFTER the word REJECT"). */
+.live-reports-mdp-pill-check {
+  width: 0.72rem;
+  height: 0.72rem;
+  vertical-align: -0.1em;
+  margin-left: 0.15rem;
+}
+/* 30-Day Volume Trend -- full width (not min-width like the narrow cards
+   beside it), by request ("Volume trend over time") -- 30-31 daily bars
+   need more horizontal room than a single grid column. */
+.live-reports-mdp-trend-widget {
+  flex: 1 1 100%;
+  padding-top: 0.5rem;
+  padding-bottom: 0.6rem;
+}
+.live-reports-mdp-trend-chart {
+  display: block;
+  width: 100%;
+  height: 70px;
+  margin-top: 0.4rem;
+}
+.live-reports-mdp-trend-caption {
   font-size: 0.72rem;
-  font-weight: 700;
-  padding: 0.1rem 0.5rem;
+  color: var(--muted);
+  margin: 0.3rem 0 0;
+}
+/* Top Mail Reporters -- same narrow-card sizing as the other Cybersecurity
+   Systems cards, by request ("Top reporters"). Rows reuse the shared
+   .mtg-bar-row/.mtg-bar-track/.mtg-bar-fill classes as-is, no new CSS
+   needed for them. */
+.live-reports-mdp-reporters-widget {
+  min-width: 280px;
+  padding-top: 0.5rem;
+  padding-bottom: 0.6rem;
+}
+.live-reports-mdp-reporters-widget .mtg-bar-row {
+  padding: 0.22rem 0;
+  font-size: 0.78rem;
 }
 /* Mail Domain Protection (live DNS checks, by request -- was "Email
    Domain Protection" until renamed), a separate card from Mail Domain
@@ -13660,9 +13671,8 @@ tr.accrued-time-yellow-row th {
    far right of the row. Pill-shaped now too, by request ("put the
    Reject, Quarantine, etc in a pill like the Mail Domain Protection
    Monitoring section has") -- same tinted-badge shape
-   .mtg-score-badge--good/warn/bad and .live-reports-mdp-policy-select
-   already use, just its own color set (muted for "Exists"/p=none isn't
-   one of theirs). */
+   .mtg-score-badge--good/warn/bad already uses, just its own color set
+   (muted for "Exists"/p=none isn't one of theirs). */
 .live-reports-edp-row-status {
   display: inline-block;
   font-size: 0.72rem;
@@ -13750,17 +13760,6 @@ tr.accrued-time-yellow-row th {
   border: 1px solid #fca5a5;
   border-radius: 10px;
 }
-/* Colour set inline per dot (client.js's own mdpDotsHtml()) -- each
-   position has its own fixed shade (light/medium/dark green) when lit, by
-   request, not a single good/warn/bad tier class. */
-.mdp-dot {
-  display: inline-block;
-  width: 0.6rem;
-  height: 0.6rem;
-  border-radius: 50%;
-  margin-right: 0.2rem;
-}
-
 /* "Include in PDF" tick boxes, by request -- ticked by default, sitting
    right next to the heading of whatever they include/exclude (by
    request -- no longer a separate row below it), no visible "Include in

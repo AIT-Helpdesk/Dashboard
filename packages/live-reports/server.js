@@ -39,6 +39,7 @@ const { buildReportPdf, CYBERSECURITY_EXPLANATIONS, SCORE_EXPLANATIONS } = requi
 const { hasAnthropicCredentials, buildCommentary } = require('./ai-commentary.js');
 const { getCybersecurityServicesTable, getProactiveMaintenanceJobsTable } = require('./sharepoint-client.js');
 const emailDomainProtection = require('./email-domain-protection.js');
+const mailDomainProtection = require('./mail-domain-protection.js');
 // The central shell database's own UDF-to-system reference table, by
 // request -- read ONCE here (static, rarely-changing metadata: which real
 // UDF a given system uses), rather than hardcoding "Name:SaaS Backups" as
@@ -1663,35 +1664,20 @@ router.post('/commentary', async (req, res) => {
   }
 });
 
-// Mail Domain Protection -- looked up manually in EasyDMARC and typed in
-// on screen (client.js's own editable widget, there's no EasyDMARC API
-// connected to this dashboard yet), so this is just shape validation, not
-// a live lookup. Malformed/missing input returns null, not a guessed
-// default -- pdf-template.js's own drawMailDomainProtection() skips the
-// section entirely rather than ever showing invented numbers. score and
-// the 3 dot levels are picked by hand on screen too, by request -- not
-// derived from spfPassRate/dkimPassRate, which are only ever shown as
-// their own separate numbers.
-const MDP_LEVELS = new Set(['light', 'medium', 'dark']);
-function parseMailDomainProtection(input) {
-  if (!input || typeof input !== 'object') return null;
-  const score = Number(input.score);
-  if (!Number.isFinite(score)) return null;
-  const policy = ['none', 'quarantine', 'reject'].includes(input.dmarcPolicy) ? input.dmarcPolicy : 'none';
-  const level = (key) => (MDP_LEVELS.has(input[key]) ? input[key] : 'dark');
-  const spf = Number(input.spfPassRate);
-  const dkim = Number(input.dkimPassRate);
-  if (!Number.isFinite(spf) || !Number.isFinite(dkim)) return null;
-  return {
-    score: Math.max(0, Math.min(10, Math.round(score))),
-    dmarcPolicy: policy,
-    dmarcLevel: level('dmarcLevel'),
-    spfLevel: level('spfLevel'),
-    dkimLevel: level('dkimLevel'),
-    spfPassRate: Math.max(0, Math.min(100, spf)),
-    dkimPassRate: Math.max(0, Math.min(100, dkim)),
-  };
-}
+// Mail Domain Protection Monitoring -- live EasyDMARC pull
+// (mail-domain-protection.js, @dashboard/easydmarc-client), replacing the
+// old fully-manual card. `domain` is whatever Email Domain Protection DNS
+// Check has currently resolved on screen (same domain both cards report
+// on, see client.js's own edpDomain) -- this route does nothing to resolve
+// a domain itself.
+router.get('/mail-domain-protection', async (req, res) => {
+  try {
+    res.json(await mailDomainProtection.getStatus(req.query.domain || ''));
+  } catch (err) {
+    console.error('live-reports: Mail Domain Protection Monitoring lookup failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // Per-section/per-card "include in PDF" tick boxes, by request -- client.js's
 // own checkboxes (ticked by default on every section heading and every
@@ -1787,7 +1773,7 @@ function buildCyberServiceItems(rows, vendors, mdp, tierColumn, edp) {
 }
 
 router.post('/pdf', async (req, res) => {
-  const { report, vendors, commentary: suppliedCommentary, mailDomainProtection: suppliedMdp, sections: suppliedSections } = req.body || {};
+  const { report, vendors, commentary: suppliedCommentary, sections: suppliedSections } = req.body || {};
   if (!report || !vendors) return res.status(400).json({ error: 'Both "report" and "vendors" are required in the request body.' });
   try {
     // A commentary object from the client (the Generate Summary/edit flow
@@ -1798,7 +1784,6 @@ router.post('/pdf', async (req, res) => {
     // than omitting them, so the PDF's layout doesn't vary depending on
     // whether Generate Summary was run first.
     const commentary = suppliedCommentary || null;
-    const mailDomainProtection = parseMailDomainProtection(suppliedMdp);
     const sections = parseSections(suppliedSections);
     // Domain name itself comes from the client (whatever's currently
     // resolved on screen -- either IT Glue's own automatic match, or an
@@ -1807,27 +1792,50 @@ router.post('/pdf', async (req, res) => {
     // see email-domain-protection.js's own header), but the DNS checks
     // themselves are always re-run fresh here, never trusted from the
     // client, same "the real check happens server-side at PDF time"
-    // principle Mail Domain Protection Monitoring's own manual fields
-    // don't need (those ARE the admin's input) but this partly automated
-    // one still can for the part that's cheap to re-verify. Falls back to
-    // IT Glue's own automatic resolution only when the client sent no
-    // domain at all (an older client, or the card never resolved) --
-    // `null` either way it can't resolve, same "card just doesn't show"
-    // handling as before. Computed BEFORE cyberServiceItems below, by
-    // request -- the Cybersecurity Services panel's own Mail Domain
-    // Protection Monitoring row now ticks off this same SPF result (see
-    // isCyberServiceImplemented()'s own comment), not the manual widget.
+    // principle. Falls back to IT Glue's own automatic resolution only
+    // when the client sent no domain at all (an older client, or the card
+    // never resolved) -- `null` either way it can't resolve, same "card
+    // just doesn't show" handling as before. resolvedDomain is also what
+    // Mail Domain Protection Monitoring's own live EasyDMARC pull below
+    // reports on, by request ("get more interesting information ... from
+    // the EasyDMARC api") -- both cards always report on the exact same
+    // domain, never two independently-resolved ones. Computed BEFORE
+    // cyberServiceItems below, by request -- the Cybersecurity Services
+    // panel's own Mail Domain Protection Monitoring row ticks off this
+    // same SPF result (see isCyberServiceImplemented()'s own comment), not
+    // the EasyDMARC pull.
     let emailDomainProtectionData = null;
+    let resolvedDomain = null;
     try {
       const suppliedDomain = (req.body.emailDomainProtectionDomain || '').trim();
       if (suppliedDomain) {
+        resolvedDomain = suppliedDomain;
         emailDomainProtectionData = { status: 'ok', ...(await emailDomainProtection.runDnsChecks(suppliedDomain)) };
       } else {
         const status = await emailDomainProtection.getStatus(report.siteName);
-        if (status.status === 'ok') emailDomainProtectionData = status;
+        if (status.status === 'ok') {
+          resolvedDomain = status.domain;
+          emailDomainProtectionData = status;
+        }
       }
     } catch (err) {
       console.error('live-reports: Email Domain Protection lookup failed for PDF, omitting the card:', err.message);
+    }
+    // Its own try/catch, separate from Email Domain Protection's above --
+    // a EasyDMARC hiccup never takes down the DNS check card, same
+    // "each vendor call caught individually" convention /vendors already
+    // follows. null (no resolved domain, or EasyDMARC doesn't track it, or
+    // the lookup failed) means pdf-template.js omits the card entirely,
+    // never shows invented numbers -- same "null means omit" principle the
+    // old manual card's own parseMailDomainProtection() used to document.
+    let mailDomainProtectionData = null;
+    if (resolvedDomain) {
+      try {
+        const status = await mailDomainProtection.getStatus(resolvedDomain);
+        if (status.status === 'ok') mailDomainProtectionData = status;
+      } catch (err) {
+        console.error('live-reports: Mail Domain Protection Monitoring lookup failed for PDF, omitting the card:', err.message);
+      }
     }
     // Live SharePoint table, by request -- never blocks the rest of the
     // (real, live) report over this one optional lookup; pdf-template.js's
@@ -1836,11 +1844,11 @@ router.post('/pdf', async (req, res) => {
     let cyberServiceItems;
     try {
       const [rows, tierColumn] = await Promise.all([getCybersecurityServicesTable(), resolveCyberServiceTierColumn(report.siteName, report.companyId)]);
-      cyberServiceItems = buildCyberServiceItems(rows, vendors, mailDomainProtection, tierColumn, emailDomainProtectionData);
+      cyberServiceItems = buildCyberServiceItems(rows, vendors, mailDomainProtectionData, tierColumn, emailDomainProtectionData);
     } catch (err) {
       console.error('live-reports: Cybersecurity Services table fetch failed, falling back to the static list:', err.message);
     }
-    const pdf = await buildReportPdf({ report, vendors, commentary, mailDomainProtection, sections, cyberServiceItems, emailDomainProtectionData });
+    const pdf = await buildReportPdf({ report, vendors, commentary, mailDomainProtectionData, sections, cyberServiceItems, emailDomainProtectionData });
     // Windows-illegal filename characters stripped, same reasoning every
     // other generated-filename helper on this dashboard already follows.
     const filename = `${report.siteName} - Managed Services Report - ${new Date().toISOString().slice(0, 10)}.pdf`.replace(/[\\/:*?"<>|]/g, '');

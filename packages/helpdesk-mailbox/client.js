@@ -1318,6 +1318,12 @@ export function mount(container) {
           openCreateTicketModal(m, {
             routePrefix: '/api/helpdesk-mailbox/my-mail-messages',
             getBodyPreview: getMyMailBodyPreviewText,
+            // My Mail is the technician's own personal mailbox, not a
+            // shared one -- the sender is sometimes a colleague forwarding
+            // a client email rather than the client themselves, so the
+            // client's real address can end up only on the "to" line.
+            // Other tabs don't pass this (by request, My Mail only).
+            checkToRecipients: true,
           });
         }
       });
@@ -3483,6 +3489,11 @@ export function mount(container) {
   async function openCreateTicketModal(m, opts = {}) {
     const routePrefix = opts.routePrefix || '/api/helpdesk-mailbox/messages';
     const getBodyPreview = opts.getBodyPreview || getBodyPreviewText;
+    // Read off opts up front, same reasoning as routePrefix/getBodyPreview
+    // above -- the Promise.all below destructures its own local `opts`
+    // (ticket field options), which would otherwise shadow this `opts`
+    // parameter before it's used.
+    const checkToRecipients = opts.checkToRecipients === true;
     // Computed up front (not down with the rest of state) so the window's
     // own header can reflect it immediately, by request ("Create/Append
     // to Ticket..." rather than always just "Create Ticket" when a
@@ -3626,7 +3637,13 @@ export function mount(container) {
         ensureTicketConfig(),
         ensureTicketFieldOptions(),
         ensureAssignableResources(),
-        fetch(`/api/helpdesk-mailbox/resolve-contact?address=${encodeURIComponent(m.fromAddress || '')}`).then((r) => r.json()),
+        fetch(
+          `/api/helpdesk-mailbox/resolve-contact?address=${encodeURIComponent(m.fromAddress || '')}${
+            checkToRecipients
+              ? (m.toRecipients || []).filter((r) => r.address).map((r) => `&to=${encodeURIComponent(r.address)}`).join('')
+              : ''
+          }`
+        ).then((r) => r.json()),
         getBodyPreview(m).catch((err) => `(Could not load email body: ${err.message})`),
         hasExistingTicket
           ? fetch(`/api/helpdesk-mailbox/ticket-status?number=${encodeURIComponent(m.ticket)}`)
