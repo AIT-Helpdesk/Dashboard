@@ -6887,6 +6887,25 @@ tr.row-text-highlight-blue td {
   background: color-mix(in srgb, #1d4ed8 15%, transparent);
   color: #1d4ed8;
 }
+/* Filing tab's own mailbox badge (Dec 2026) -- same small-pill shape as
+   the Learned Rules verify badges above. Neutral teal for at.ticket;
+   at.close gets the same red used for --error above, by design -- it's
+   the one source that can close a ticket, so it should visually pop. */
+.hdm-filing-mailbox-badge {
+  flex: none;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: color-mix(in srgb, #0d9488 15%, transparent);
+  color: #0d9488;
+}
+.hdm-filing-mailbox-badge--close {
+  background: color-mix(in srgb, #dc2626 15%, transparent);
+  color: #dc2626;
+}
 .history-modal-list {
   list-style: none;
   margin: 0;

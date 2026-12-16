@@ -61,6 +61,16 @@ const {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
+  atCloseMailboxConfigured,
+  AT_CLOSE_MAILBOX,
+  listAtCloseInboxMessages,
+  getAtCloseMessageBody,
+  getAtCloseMessageBodyWithRecipients,
+  getAtCloseMessageBodyHtml,
+  getAtCloseMessageRawMime,
+  getAtCloseMessageAttachments,
+  getAtCloseMessageAttachmentContent,
+  moveAtCloseMessageToSentFolder,
 } = require('./graph-client.js');
 
 // Sentinel destinationKey for the Activity Log's Restore button on a
@@ -849,32 +859,99 @@ router.get('/mailbox-config', (req, res) => {
   });
 });
 
-// ---- Filing tab (AUTO_ATTACH_MAILBOX, Dec 2026) -----------------------
+// ---- Filing tab (multiple source mailboxes, Dec 2026) ------------------
+// Originally AUTO_ATTACH_MAILBOX only; extended (Dec 2026, "we are going
+// to need to know which emails are from which mailbox") to merge in
+// at.close@ambientit.com.au as a second source, each row tagged with
+// which mailbox it came from. Adding a third mailbox later is meant to be
+// just one more entry here, not new branching logic scattered through
+// every route below -- every :id route resolves its source from the
+// composite id (buildFilingId/parseFilingId) and calls through this
+// config, never a hardcoded AUTO_ATTACH_*/AT_CLOSE_* function directly.
+//
+// isCloseSource marks the one real behavioural difference (Dec 2026):
+// "If a ticket number is present ... different rules for at.close" -- an
+// email from this source, once filed/added to a ticket, also closes that
+// ticket, but ONLY when its sender is internal (@ambientit.com.au) --
+// "An auto-close email must come from an @ambientit.com.au email
+// address." A non-internal sender falls back to a normal add-only (no
+// close), flagged in the response so the UI can show a warning instead of
+// silently doing less than expected.
+const FILING_SOURCES = {
+  'at.ticket': {
+    key: 'at.ticket',
+    label: 'AT Ticket',
+    envHint: 'AUTO_ATTACH_MAILBOX',
+    sinceSettingKey: 'auto_attach_since',
+    configured: autoAttachMailboxConfigured,
+    mailbox: () => AUTO_ATTACH_MAILBOX,
+    list: listAutoAttachInboxMessages,
+    getBody: getAutoAttachMessageBody,
+    getBodyWithRecipients: getAutoAttachMessageBodyWithRecipients,
+    getBodyHtml: getAutoAttachMessageBodyHtml,
+    getRawMime: getAutoAttachMessageRawMime,
+    getAttachments: getAutoAttachMessageAttachments,
+    getAttachmentContent: getAutoAttachMessageAttachmentContent,
+    moveToSentFolder: moveAutoAttachMessageToSentFolder,
+    moveAfterSendEnvHint: 'AUTO_ATTACH_MOVE_AFTER_SEND',
+    isCloseSource: false,
+  },
+  'at.close': {
+    key: 'at.close',
+    label: 'AT Close',
+    envHint: 'AT_CLOSE_MAILBOX',
+    sinceSettingKey: 'at_close_since',
+    configured: atCloseMailboxConfigured,
+    mailbox: () => AT_CLOSE_MAILBOX,
+    list: listAtCloseInboxMessages,
+    getBody: getAtCloseMessageBody,
+    getBodyWithRecipients: getAtCloseMessageBodyWithRecipients,
+    getBodyHtml: getAtCloseMessageBodyHtml,
+    getRawMime: getAtCloseMessageRawMime,
+    getAttachments: getAtCloseMessageAttachments,
+    getAttachmentContent: getAtCloseMessageAttachmentContent,
+    moveToSentFolder: moveAtCloseMessageToSentFolder,
+    moveAfterSendEnvHint: 'AT_CLOSE_MOVE_AFTER_SEND',
+    isCloseSource: true,
+    noCutoff: true,
+  },
+};
+const FILING_SOURCE_LIST = Object.values(FILING_SOURCES);
+const FILING_ID_SEPARATOR = '::';
+function buildFilingId(sourceKey, rawId) {
+  return `${sourceKey}${FILING_ID_SEPARATOR}${rawId}`;
+}
+function parseFilingId(compositeId) {
+  const idx = (compositeId || '').indexOf(FILING_ID_SEPARATOR);
+  const sourceKey = idx === -1 ? null : compositeId.slice(0, idx);
+  const source = sourceKey && FILING_SOURCES[sourceKey];
+  if (!source) throw new Error(`Unrecognized Filing message id "${compositeId}".`);
+  return { source, rawId: compositeId.slice(idx + FILING_ID_SEPARATOR.length) };
+}
 // "Only look back to 'now' to ignore old emails in this mailbox" -- a
-// fixed cutoff, computed ONCE (the first time this is ever called) and
-// persisted in db.js's settings table, never recomputed from "now" on
-// every server restart (that would silently widen the window back out
-// every time the dev server restarts). AUTO_ATTACH_MAILBOX has real mail
-// back to 2019, so this matters.
-const AUTO_ATTACH_SINCE_SETTING_KEY = 'auto_attach_since';
-function getOrInitAutoAttachSince() {
-  let since = db.getSetting(AUTO_ATTACH_SINCE_SETTING_KEY);
+// fixed cutoff per source, computed ONCE (the first time that source is
+// ever listed) and persisted in db.js's settings table, never recomputed
+// from "now" on every server restart (that would silently widen the
+// window back out every time the dev server restarts).
+function getOrInitFilingSince(source) {
+  let since = db.getSetting(source.sinceSettingKey);
   if (!since) {
     since = new Date().toISOString();
-    db.setSetting(AUTO_ATTACH_SINCE_SETTING_KEY, since);
+    db.setSetting(source.sinceSettingKey, since);
   }
   return since;
 }
 
 router.get('/filing-messages', async (req, res) => {
-  if (!autoAttachMailboxConfigured()) {
+  const configuredSources = FILING_SOURCE_LIST.filter((s) => s.configured());
+  if (configuredSources.length === 0) {
     return res.status(500).json({
-      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX/AT_CLOSE_MAILBOX) and this package\'s README.md.',
     });
   }
   // Stopgap (Dec 2026, see packages/shell/auth.js): delegated token for
-  // whoever is signed in, used in place of the app-only credential. Needs
-  // real Exchange permission on AUTO_ATTACH_MAILBOX to actually work --
+  // whoever is signed in, used in place of an app-only credential. Needs
+  // real Exchange permission on each source mailbox to actually work --
   // a signed-in technician with none gets a real 403 from Graph below,
   // same as if they opened the mailbox in Outlook without access.
   const delegatedToken = await getGraphTokenForSession(req);
@@ -882,30 +959,48 @@ router.get('/filing-messages', async (req, res) => {
     return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
   }
   try {
-    const sinceIso = getOrInitAutoAttachSince();
-    const raw = await listAutoAttachInboxMessages(sinceIso, delegatedToken);
-    const internetMessageIds = raw.map((m) => m.internetMessageId).filter(Boolean);
+    const perSource = await Promise.all(
+      configuredSources.map(async (source) => {
+        // at.close has no "since" cutoff (by request, Dec 2026 -- "get
+        // all mail", after manually curating the inbox down to just what
+        // should show) -- unlike at.ticket, which has years of real
+        // history and genuinely needs one.
+        const sinceIso = source.noCutoff ? null : getOrInitFilingSince(source);
+        const raw = await source.list(sinceIso, delegatedToken);
+        return { source, sinceIso, raw };
+      })
+    );
+    const allRaw = perSource.flatMap(({ source, raw }) => raw.map((m) => ({ m, source })));
+    const internetMessageIds = allRaw.map(({ m }) => m.internetMessageId).filter(Boolean);
     // Who/Ticket are the SAME local SQLite tables the main Inbox tab
     // uses (message_who/message_ticket, keyed on internetMessageId, not
     // tied to any one mailbox) -- reused as-is, no new storage needed.
     const whoMap = db.getWhoMap(internetMessageIds);
     const ticketMap = db.getTicketMap(internetMessageIds);
-    const messages = raw.map((m) => {
-      const subject = m.subject || '';
-      const storedTicket = m.internetMessageId ? ticketMap[m.internetMessageId] : undefined;
-      return {
-        id: m.id,
-        internetMessageId: m.internetMessageId || null,
-        receivedDateTime: m.receivedDateTime,
-        fromName: m.from?.emailAddress?.name || null,
-        fromAddress: m.from?.emailAddress?.address || null,
-        toRecipients: (m.toRecipients || []).map((r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null })),
-        subject,
-        who: (m.internetMessageId && whoMap[m.internetMessageId]) || null,
-        ticket: storedTicket !== undefined ? storedTicket : extractTicketNumber(subject),
-      };
+    const messages = allRaw
+      .map(({ m, source }) => {
+        const subject = m.subject || '';
+        const storedTicket = m.internetMessageId ? ticketMap[m.internetMessageId] : undefined;
+        return {
+          id: buildFilingId(source.key, m.id),
+          mailbox: source.key,
+          mailboxLabel: source.label,
+          isCloseSource: source.isCloseSource,
+          internetMessageId: m.internetMessageId || null,
+          receivedDateTime: m.receivedDateTime,
+          fromName: m.from?.emailAddress?.name || null,
+          fromAddress: m.from?.emailAddress?.address || null,
+          toRecipients: (m.toRecipients || []).map((r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null })),
+          subject,
+          who: (m.internetMessageId && whoMap[m.internetMessageId]) || null,
+          ticket: storedTicket !== undefined ? storedTicket : extractTicketNumber(subject),
+        };
+      })
+      .sort((a, b) => new Date(b.receivedDateTime) - new Date(a.receivedDateTime));
+    res.json({
+      mailboxes: configuredSources.map((s) => ({ key: s.key, label: s.label, address: s.mailbox() })),
+      messages,
     });
-    res.json({ mailbox: AUTO_ATTACH_MAILBOX, messages, since: sinceIso });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to list Filing messages:', err.response?.data || err.message);
     // Delegated-access stopgap (Dec 2026) -- the Graph error CODE matters
@@ -922,12 +1017,19 @@ router.get('/filing-messages', async (req, res) => {
 
 // Full plain-text body, on demand (Filing tab's own Subject hover popup,
 // Dec 2026) -- same shape as the main Inbox tab's own /messages/:id/body,
-// just against AUTO_ATTACH_MAILBOX via the delegated token the rest of
-// this Filing section already needs.
+// just against whichever Filing source mailbox this id belongs to
+// (parseFilingId), via the delegated token the rest of this Filing
+// section already needs.
 router.get('/filing-messages/:id/body', async (req, res) => {
-  if (!autoAttachMailboxConfigured()) {
+  let source, rawId;
+  try {
+    ({ source, rawId } = parseFilingId(req.params.id));
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!source.configured()) {
     return res.status(500).json({
-      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+      error: `The Filing tab's ${source.label} mailbox is not configured -- see .env.example (${source.envHint}) and this package's README.md.`,
     });
   }
   const delegatedToken = await getGraphTokenForSession(req);
@@ -935,10 +1037,7 @@ router.get('/filing-messages/:id/body', async (req, res) => {
     return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
   }
   try {
-    const [result, html] = await Promise.all([
-      getAutoAttachMessageBodyWithRecipients(req.params.id, delegatedToken),
-      getAutoAttachMessageBodyHtml(req.params.id, delegatedToken),
-    ]);
+    const [result, html] = await Promise.all([source.getBodyWithRecipients(rawId, delegatedToken), source.getBodyHtml(rawId, delegatedToken)]);
     res.json({ body: cleanPlainTextBody(result.body, html), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to load Filing message body:', err.response?.data || err.message);
@@ -1024,12 +1123,18 @@ router.get('/my-mail-messages/:id/body', async (req, res) => {
 // due-date changes, no Additional Note -- this route does exactly the
 // one thing Filing's own Send to Ticket button is for.
 router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, res) => {
-  if (!autoAttachMailboxConfigured()) {
+  const messageId = req.params.id;
+  let source, rawId;
+  try {
+    ({ source, rawId } = parseFilingId(messageId));
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!source.configured()) {
     return res.status(500).json({
-      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+      error: `The Filing tab's ${source.label} mailbox is not configured -- see .env.example (${source.envHint}) and this package's README.md.`,
     });
   }
-  const messageId = req.params.id;
   const body = req.body || {};
   const ticketNumber = String(body.ticketNumber || '').trim();
   if (!TICKET_NUMBER_EXACT_PATTERN.test(ticketNumber)) {
@@ -1061,14 +1166,23 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
     if (matches.length === 0) return res.status(404).json({ error: `No ticket found with number "${ticketNumber}".` });
     const ticketId = matches[0].id;
 
-    const [rawBody, rawHtml] = await Promise.all([
-      getAutoAttachMessageBody(messageId, delegatedToken),
-      getAutoAttachMessageBodyHtml(messageId, delegatedToken),
-    ]);
+    // at.close source only (Dec 2026, "An auto-close email must come from
+    // an @ambientit.com.au email address") -- decided up front, off the
+    // fromAddress the caller already has from the row, so the note text
+    // below can document the outcome from the start rather than after
+    // the fact.
+    const closeEligible = source.isCloseSource && !!body.fromAddress && extractDomain(body.fromAddress) === INTERNAL_MAIL_DOMAIN;
+    const closeSkippedReason = source.isCloseSource && !closeEligible ? 'external_sender' : null;
+
+    const [rawBody, rawHtml] = await Promise.all([source.getBody(rawId, delegatedToken), source.getBodyHtml(rawId, delegatedToken)]);
     const { latest, trailCount } = splitLatestFromTrail(cleanPlainTextBody(rawBody, rawHtml));
-    const noteText = truncateForAutotask(
-      `${latest || '(No content)'}\n\n(This email is part of a trail of ${trailCount} message${trailCount === 1 ? '' : 's'}.)`
-    );
+    let noteText = `${latest || '(No content)'}\n\n(This email is part of a trail of ${trailCount} message${trailCount === 1 ? '' : 's'}.)`;
+    if (closeEligible) {
+      noteText += `\n\nThis ticket is being CLOSED automatically (received via ${source.label} from an internal sender).`;
+    } else if (closeSkippedReason === 'external_sender') {
+      noteText += `\n\nNOTE: This was sent via the ${source.label} address but NOT from an internal (@${INTERNAL_MAIL_DOMAIN}) sender, so the ticket was NOT automatically closed. Review and close manually if appropriate.`;
+    }
+    noteText = truncateForAutotask(noteText);
     // Autotask's create response is just {itemId: <id>}, same shape
     // proven for tickets (see createTicketWithCompleteRaceRetry below) --
     // the note's own itemId is what the attachment upload below needs.
@@ -1108,16 +1222,16 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
       }
     }
     try {
-      const rawMime = await getAutoAttachMessageRawMime(messageId, delegatedToken);
+      const rawMime = await source.getRawMime(rawId, delegatedToken);
       await uploadAttachment(`Original Email - ${ticketNumber}`, `${ticketNumber}.eml`, 'message/rfc822', rawMime);
     } catch (err) {
       console.error(`Helpdesk Inbound: Filing -- failed to fetch raw MIME for ticket ${ticketId}:`, err.response?.data || err.message);
       attachmentResults.failed.push({ name: 'Original email (.eml)', error: err.message });
     }
     try {
-      const rawAttachments = realAttachments(await getAutoAttachMessageAttachments(messageId, delegatedToken));
+      const rawAttachments = realAttachments(await source.getAttachments(rawId, delegatedToken));
       for (const a of rawAttachments) {
-        const contentBytes = await getAutoAttachMessageAttachmentContent(messageId, a.id, delegatedToken).catch((err) => {
+        const contentBytes = await source.getAttachmentContent(rawId, a.id, delegatedToken).catch((err) => {
           console.error(`Helpdesk Inbound: Filing -- failed to fetch content for attachment "${a.name}":`, err.message);
           return null;
         });
@@ -1129,6 +1243,21 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
       }
     } catch (err) {
       console.error('Helpdesk Inbound: Filing -- failed to load attachments:', err.message);
+    }
+
+    // Close the ticket (Dec 2026, "different rules for at.close" -- see
+    // FILING_SOURCES' own comment) -- the same proven-working PATCH to
+    // the bare /Tickets collection endpoint used everywhere else in this
+    // file for an EXISTING ticket's status (autotask-node's own
+    // Tickets.update() PATCHes /Tickets/{id}, which this tenant rejects).
+    let closed = false;
+    if (closeEligible) {
+      try {
+        await client.axios.patch('/Tickets', { id: ticketId, ...AT_CLOSE_PATCH_FIELDS });
+        closed = true;
+      } catch (err) {
+        console.error(`Helpdesk Inbound: Filing -- filed to ticket ${ticketNumber} via ${source.label} but failed to close it:`, err.response?.data || err.message);
+      }
     }
 
     const ticketColumnKey = body.internetMessageId || messageId;
@@ -1143,20 +1272,20 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
       action: isAuto ? 'auto-send-to-ticket' : 'send-to-ticket',
       ticketNumber,
       detail: isAuto
-        ? `Email auto-filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab on refresh. Trail size: ${trailCount}.`
-        : `Email filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab by ${actor.name} (${actor.email}). Trail size: ${trailCount}.`,
+        ? `Email auto-filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab (${source.label}) on refresh. Trail size: ${trailCount}.${closed ? ' Ticket closed.' : ''}`
+        : `Email filed to ticket ${ticketNumber} via Helpdesk Inbound's Filing tab (${source.label}) by ${actor.name} (${actor.email}). Trail size: ${trailCount}.${closed ? ' Ticket closed.' : ''}`,
     });
 
     let moved = true;
     try {
-      await moveAutoAttachMessageToSentFolder(messageId, delegatedToken);
+      await source.moveToSentFolder(rawId, delegatedToken);
     } catch (err) {
       moved = false;
-      console.error(`Helpdesk Inbound: Filing -- filed to ticket ${ticketNumber} but failed to move the email to AUTO_ATTACH_MOVE_AFTER_SEND:`, err.message);
+      console.error(`Helpdesk Inbound: Filing -- filed to ticket ${ticketNumber} but failed to move the email to ${source.moveAfterSendEnvHint}:`, err.message);
     }
 
     const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
-    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved });
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, closed, closeSkippedReason });
   } catch (err) {
     console.error('Helpdesk Inbound: Filing -- failed to send to ticket:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to send to ticket.' });
@@ -1178,16 +1307,22 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
 // AUTO_ATTACH_MOVE_AFTER_SEND). No category tagging, same simplification
 // as My Mail's own version.
 router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }), async (req, res) => {
-  if (!autoAttachMailboxConfigured()) {
+  const messageId = req.params.id;
+  let source, rawId;
+  try {
+    ({ source, rawId } = parseFilingId(messageId));
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!source.configured()) {
     return res.status(500).json({
-      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+      error: `The Filing tab's ${source.label} mailbox is not configured -- see .env.example (${source.envHint}) and this package's README.md.`,
     });
   }
   const delegatedToken = await getGraphTokenForSession(req);
   if (!delegatedToken) {
     return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
   }
-  const messageId = req.params.id;
   const body = req.body || {};
   const companyId = body.companyId !== null && body.companyId !== undefined && body.companyId !== '' ? Number(body.companyId) : TICKET_FALLBACK_COMPANY_ID;
   if (companyId === null || companyId === undefined || Number.isNaN(companyId)) {
@@ -1338,12 +1473,12 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
     const attachmentResults = await uploadEmailAttachmentsToTicket(
       client,
       ticketId,
-      messageId,
+      rawId,
       { title, ticketNumber, includeAttachments: body.includeAttachments, noteId: emailNoteId },
       {
-        getRawMime: (id) => getAutoAttachMessageRawMime(id, delegatedToken),
-        getAttachments: (id) => getAutoAttachMessageAttachments(id, delegatedToken),
-        getAttachmentContent: (id, attId) => getAutoAttachMessageAttachmentContent(id, attId, delegatedToken),
+        getRawMime: (id) => source.getRawMime(id, delegatedToken),
+        getAttachments: (id) => source.getAttachments(id, delegatedToken),
+        getAttachmentContent: (id, attId) => source.getAttachmentContent(id, attId, delegatedToken),
       }
     );
 
@@ -1362,10 +1497,10 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
       moved = false;
     } else {
       try {
-        await moveAutoAttachMessageToSentFolder(messageId, delegatedToken);
+        await source.moveToSentFolder(rawId, delegatedToken);
       } catch (err) {
         moved = false;
-        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created (Filing) but failed to move the email to AUTO_ATTACH_MOVE_AFTER_SEND:`, err.message);
+        console.error(`Helpdesk Inbound: ticket ${ticketNumber} created (Filing) but failed to move the email to ${source.moveAfterSendEnvHint}:`, err.message);
       }
     }
 
@@ -1382,16 +1517,22 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
 // ticket DOES apply here too, to AUTO_ATTACH_MOVE_AFTER_SEND, same as
 // Filing's own Create Ticket/Send to Ticket above).
 router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }), async (req, res) => {
-  if (!autoAttachMailboxConfigured()) {
+  const messageId = req.params.id;
+  let source, rawId;
+  try {
+    ({ source, rawId } = parseFilingId(messageId));
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!source.configured()) {
     return res.status(500).json({
-      error: 'The Filing tab is not configured -- see .env.example (AUTO_ATTACH_MAILBOX) and this package\'s README.md.',
+      error: `The Filing tab's ${source.label} mailbox is not configured -- see .env.example (${source.envHint}) and this package's README.md.`,
     });
   }
   const delegatedToken = await getGraphTokenForSession(req);
   if (!delegatedToken) {
     return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
   }
-  const messageId = req.params.id;
   const body = req.body || {};
   const ticketNumber = String(body.ticketNumber || '').trim();
   if (!TICKET_NUMBER_EXACT_PATTERN.test(ticketNumber)) {
@@ -1457,6 +1598,18 @@ router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }
       if (appendSubIssueTypeId) patchFields.subIssueType = appendSubIssueTypeId;
       hasPatch = true;
     }
+    // at.close source only (Dec 2026, "An auto-close email must come
+    // from an @ambientit.com.au email address") -- see FILING_SOURCES'
+    // own comment and the Send to Ticket route above for the same logic.
+    // Takes priority over any status the technician picked in the modal
+    // (unlikely to be set together in practice) -- closing is this
+    // route's whole reason for existing on an at.close row.
+    const closeEligible = source.isCloseSource && !!body.fromAddress && extractDomain(body.fromAddress) === INTERNAL_MAIL_DOMAIN;
+    const closeSkippedReason = source.isCloseSource && !closeEligible ? 'external_sender' : null;
+    if (closeEligible) {
+      Object.assign(patchFields, AT_CLOSE_PATCH_FIELDS);
+      hasPatch = true;
+    }
     let fieldUpdateError = null;
     if (hasPatch) {
       try {
@@ -1482,7 +1635,7 @@ router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }
         appendIssueTypeId ? getIssueTypeSubIssueTypeLabels(appendIssueTypeId, appendSubIssueTypeId) : Promise.resolve(null),
       ]);
       const lines = [
-        `Email added to ticket ${ticketNumber} via Helpdesk Inbound (Filing) by ${actor.name} (${actor.email}).`,
+        `Email added to ticket ${ticketNumber} via Helpdesk Inbound (Filing${source.isCloseSource ? ` - ${source.label}` : ''}) by ${actor.name} (${actor.email}).`,
         '',
         `Preset used: ${String(body.presetUsed || '').trim() || '(none)'}`,
         `Issue Type preset used: ${String(body.issuePresetUsed || '').trim() || '(none)'}`,
@@ -1517,6 +1670,11 @@ router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }
       lines.push(`- Note also added to top of Description: ${additionalNote && includeAdditionalNoteInDescription ? 'Yes' : 'No'}`);
       lines.push(`- Note also added to top of Resolution: ${additionalNote && includeAdditionalNoteInResolution ? 'Yes' : 'No'}`);
       lines.push(`- Include attachments: ${body.includeAttachments === false ? 'No' : 'Yes'}`);
+      if (closeEligible) {
+        lines.push(`- Ticket CLOSED automatically (received via ${source.label} from an internal sender).`);
+      } else if (closeSkippedReason === 'external_sender') {
+        lines.push(`- NOT auto-closed: sent via ${source.label} but not from an internal (@${INTERNAL_MAIL_DOMAIN}) sender. Review and close manually if appropriate.`);
+      }
       db.recordTicketAction({
         userEmail: actor.email,
         userName: actor.name,
@@ -1551,17 +1709,25 @@ router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }
     const attachmentResults = await uploadEmailAttachmentsToTicket(
       client,
       ticketId,
-      messageId,
+      rawId,
       { title: ticketNumber, ticketNumber, includeAttachments: body.includeAttachments, noteId: emailNoteId },
       {
-        getRawMime: (id) => getAutoAttachMessageRawMime(id, delegatedToken),
-        getAttachments: (id) => getAutoAttachMessageAttachments(id, delegatedToken),
-        getAttachmentContent: (id, attId) => getAutoAttachMessageAttachmentContent(id, attId, delegatedToken),
+        getRawMime: (id) => source.getRawMime(id, delegatedToken),
+        getAttachments: (id) => source.getAttachments(id, delegatedToken),
+        getAttachmentContent: (id, attId) => source.getAttachmentContent(id, attId, delegatedToken),
       }
     );
 
     const ticketColumnKey = body.internetMessageId || messageId;
     db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
+
+    // Close the ticket (Dec 2026, "different rules for at.close") --
+    // same proven-working PATCH already used by Send to Ticket above.
+    // Done AFTER the field update above so a failed closeEligible patch
+    // doesn't block the other requested field changes (they were already
+    // combined into the same patchFields/hasPatch call, so this only
+    // matters if that call itself failed -- fieldUpdateError covers it).
+    let closed = closeEligible && !fieldUpdateError;
 
     // Never move the email when the requested field update failed, same
     // reasoning as the shared-mailbox route's own fix.
@@ -1570,15 +1736,15 @@ router.post('/filing-messages/:id/add-to-ticket', express.json({ limit: '15mb' }
       moved = false;
     } else {
       try {
-        await moveAutoAttachMessageToSentFolder(messageId, delegatedToken);
+        await source.moveToSentFolder(rawId, delegatedToken);
       } catch (err) {
         moved = false;
-        console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} (Filing) but failed to move the email to AUTO_ATTACH_MOVE_AFTER_SEND:`, err.message);
+        console.error(`Helpdesk Inbound: added to ticket ${ticketNumber} (Filing) but failed to move the email to ${source.moveAfterSendEnvHint}:`, err.message);
       }
     }
 
     const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
-    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, fieldUpdateError });
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, fieldUpdateError, closed, closeSkippedReason });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to add to existing ticket (Filing):', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.' });
@@ -2210,6 +2376,28 @@ const TICKET_ATTACHMENT_PUBLISH_ID = Number(process.env.HELPDESK_TICKET_ATTACHME
 // would for a human moving an existing ticket to Complete in their UI.
 const TICKET_COMPLETE_STATUS_ID = 5; // "Complete" -- confirmed live against this tenant's real status picklist
 const TICKET_SAFE_INTERIM_STATUS_ID = 28; // "New - Helpdesk" -- same default status this page's other presets already use
+
+// AT_CLOSE_SETTINGS (by request, Dec 2026 -- "can we also use this .env
+// entry to choose what to do with an item to close") -- same
+// Field=Value;Field=Value shape parseFieldValueList() already uses for
+// every other preset in this file, so the at.close action is one more
+// "define most decisions in the .env file" knob rather than a second
+// hardcoded status id. Defaults to TICKET_COMPLETE_STATUS_ID's own value
+// so leaving the var unset keeps today's behaviour. A bare segment with
+// no "=" (parseFieldValueList's colour slot) is meaningless here and
+// dropped; every other value is coerced to a Number when it parses as
+// one, since every Autotask field plausible here (status, priority,
+// queueID) is a numeric id.
+function parseAtCloseSettings(raw) {
+  const { color, ...fields } = parseFieldValueList(raw);
+  const out = {};
+  for (const [key, value] of Object.entries(fields)) {
+    const num = Number(value);
+    out[key] = value !== '' && !Number.isNaN(num) ? num : value;
+  }
+  return out;
+}
+const AT_CLOSE_PATCH_FIELDS = parseAtCloseSettings(process.env.AT_CLOSE_SETTINGS || `status=${TICKET_COMPLETE_STATUS_ID}`);
 
 // A real, confirmed race on AUTOTASK'S OWN backend (not ours): creating a
 // ticket directly with status=Complete sometimes fails with "The INSERT

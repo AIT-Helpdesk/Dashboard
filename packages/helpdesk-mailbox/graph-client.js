@@ -35,6 +35,14 @@ const {
   // function below that touches this mailbox takes no mailbox parameter
   // from outside this file.
   AUTO_ATTACH_MAILBOX,
+  // The Filing tab's second source mailbox ("Autotask Ticket - Close",
+  // Dec 2026) -- unlike MAILBOX/AUTO_ATTACH_MAILBOX above, this one has NO
+  // Exchange Application Access Policy at all (confirmed live, Dec 2026:
+  // Get-ApplicationAccessPolicy only ever listed the Helpdesk mailbox's
+  // own entry, never one for AUTO_ATTACH_MAILBOX or this). Delegated-token
+  // only, via a real Exchange "Full Access" mailbox permission grant on
+  // the signed-in technician(s) -- see this package's README.md.
+  AT_CLOSE_MAILBOX,
 } = process.env;
 
 function helpdeskMailboxConfigured() {
@@ -43,6 +51,10 @@ function helpdeskMailboxConfigured() {
 
 function autoAttachMailboxConfigured() {
   return !!(CLIENT_ID && CLIENT_SECRET && TENANT_ID && AUTO_ATTACH_MAILBOX);
+}
+
+function atCloseMailboxConfigured() {
+  return !!AT_CLOSE_MAILBOX;
 }
 
 let tokenCache = null; // { token, expiresAt }
@@ -514,6 +526,136 @@ async function autoAttachToken(delegatedToken) {
   return delegatedToken || (await getToken());
 }
 
+// ---- Filing tab's second source mailbox, at.close (Dec 2026) ----------
+// Delegated-token ONLY -- confirmed live (Dec 2026) that there's no
+// Exchange Application Access Policy covering this mailbox at all, unlike
+// AUTO_ATTACH_MAILBOX above (which at least has a stopgap aiming at one,
+// even though that policy isn't being honoured live either -- see
+// autoAttachToken()'s own comment). So no app-only fallback attempt here:
+// a missing delegatedToken is a real caller bug, not something to retry
+// against a credential that was never going to work for this mailbox.
+function atCloseToken(delegatedToken) {
+  if (!delegatedToken) throw new Error('at.close mailbox access requires a signed-in technician\'s delegated token.');
+  return delegatedToken;
+}
+
+// Same shape/reasoning as listAutoAttachInboxMessages() above (sinceIso
+// applied as a Graph $filter, not a client-side cut) -- server.js keeps
+// its own persisted cutoff for this mailbox, same pattern as
+// getOrInitAutoAttachSince(). server.js passes null here for at.close
+// (by request, Dec 2026 -- "get all mail", no cutoff needed once the
+// inbox is kept manually curated) -- in that case skip the $filter
+// entirely rather than filtering on a meaningless value.
+async function listAtCloseInboxMessages(sinceIso, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  let url =
+    `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/mailFolders/inbox/messages` +
+    `?$top=50&$orderby=receivedDateTime desc` +
+    `&$select=id,internetMessageId,receivedDateTime,from,toRecipients,subject` +
+    (sinceIso ? `&$filter=${encodeURIComponent(`receivedDateTime ge ${sinceIso}`)}` : '');
+  const all = [];
+  while (url) {
+    const res = await axios.get(url, { headers: { Authorization: `Bearer ${token}` } });
+    all.push(...res.data.value);
+    url = res.data['@odata.nextLink'] || null;
+  }
+  return all;
+}
+
+async function getAtCloseMessageBody(messageId, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.get(`${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}?$select=body`, {
+    headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' },
+  });
+  return res.data.body?.content || '';
+}
+async function getAtCloseMessageBodyWithRecipients(messageId, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.get(
+    `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}?$select=body,toRecipients,ccRecipients`,
+    { headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' } }
+  );
+  const toRecipient = (r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null });
+  return {
+    body: res.data.body?.content || '',
+    toRecipients: (res.data.toRecipients || []).map(toRecipient),
+    ccRecipients: (res.data.ccRecipients || []).map(toRecipient),
+  };
+}
+async function getAtCloseMessageBodyHtml(messageId, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.get(`${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}?$select=body`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.data.body?.content || '';
+}
+async function getAtCloseMessageRawMime(messageId, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.get(`${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}/$value`, {
+    headers: { Authorization: `Bearer ${token}` },
+    responseType: 'arraybuffer',
+  });
+  return Buffer.from(res.data).toString('base64');
+}
+async function getAtCloseMessageAttachments(messageId, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.get(
+    `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,size,isInline,contentType`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data.value || [];
+}
+async function getAtCloseMessageAttachmentContent(messageId, attachmentId, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.get(
+    `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data.contentBytes || null;
+}
+
+// Move-after-processing for at.close -- AT_CLOSE_MOVE_AFTER_SEND, same
+// "read the env var at call time, never hardcoded" convention as
+// resolveAutoAttachMoveAfterSendFolderId() above.
+let atCloseMoveFolderCache = null; // { id, expiresAt }
+async function resolveAtCloseMoveAfterSendFolderId(delegatedToken) {
+  const label = (process.env.AT_CLOSE_MOVE_AFTER_SEND || '').trim();
+  if (!label) throw new Error('AT_CLOSE_MOVE_AFTER_SEND is not set in .env.');
+  if (atCloseMoveFolderCache && Date.now() < atCloseMoveFolderCache.expiresAt) return atCloseMoveFolderCache.id;
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.get(
+    `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/mailFolders/inbox/childFolders` +
+      `?$filter=${encodeURIComponent(`displayName eq '${label.replace(/'/g, "''")}'`)}&$select=id,displayName`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  let match = res.data.value?.[0];
+  if (!match) {
+    // Auto-create (by request, Dec 2026: "Can you create the Filed
+    // folder if it doesn't exist?") -- unlike AUTO_ATTACH_MOVE_AFTER_SEND,
+    // which has always required the folder to exist by hand, this one
+    // self-heals so a technician's own Full Access permission is the
+    // only setup step ever needed for a new close-source mailbox.
+    const createRes = await axios.post(
+      `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/mailFolders/inbox/childFolders`,
+      { displayName: label },
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    match = createRes.data;
+  }
+  atCloseMoveFolderCache = { id: match.id, expiresAt: Date.now() + FOLDER_ID_CACHE_TTL_MS };
+  return match.id;
+}
+async function moveAtCloseMessageToSentFolder(messageId, delegatedToken) {
+  const folderId = await resolveAtCloseMoveAfterSendFolderId(delegatedToken);
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.post(
+    `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: folderId },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data;
+}
+
 // `sinceIso` (by request, Dec 2026: "Only look back to 'now' to ignore
 // old emails in this mailbox") is applied as a Graph $filter, not a
 // client-side cut after the fact -- this mailbox has real mail dating
@@ -855,4 +997,14 @@ module.exports = {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
+  atCloseMailboxConfigured,
+  AT_CLOSE_MAILBOX,
+  listAtCloseInboxMessages,
+  getAtCloseMessageBody,
+  getAtCloseMessageBodyWithRecipients,
+  getAtCloseMessageBodyHtml,
+  getAtCloseMessageRawMime,
+  getAtCloseMessageAttachments,
+  getAtCloseMessageAttachmentContent,
+  moveAtCloseMessageToSentFolder,
 };

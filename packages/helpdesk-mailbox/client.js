@@ -860,7 +860,7 @@ export function mount(container) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     lastFilingMessages = data.messages;
-    lastFilingMailbox = data.mailbox;
+    lastFilingMailbox = data.mailboxes;
     lastFilingError = null;
   }
 
@@ -907,6 +907,13 @@ export function mount(container) {
         lastFilingMessages = (lastFilingMessages || []).filter((x) => x.id !== m.id);
         if (data.attachments?.failed?.length || !data.moved) {
           console.error(`Helpdesk Inbound: Filing -- auto-filed "${m.subject}" to ticket ${data.ticketNumber}, but with issues:`, data.attachments?.failed, data.moved);
+        }
+        // at.close, non-internal sender (Dec 2026) -- fell back to
+        // add-only rather than closing; the ticket note already says so,
+        // but this is worth a console flag too since it's a silent
+        // behavioural downgrade from what the row implied it would do.
+        if (data.closeSkippedReason === 'external_sender') {
+          console.error(`Helpdesk Inbound: Filing -- "${m.subject}" was NOT auto-closed (sent via at.close but not from an internal sender). Added to ticket ${data.ticketNumber} only -- review manually.`);
         }
       } catch (err) {
         console.error(`Helpdesk Inbound: Filing -- auto Send to Ticket failed for "${m.subject}" (${m.ticket}):`, err.message);
@@ -1091,22 +1098,37 @@ export function mount(container) {
     wireFilingSelectionAndSend(tableGroup, lastFilingMessages);
   }
 
+  // Mailbox badge (Dec 2026, "we are going to need to know which emails
+  // are from which mailbox") -- every row, regardless of whether a
+  // ticket number is present yet, so a tech working an unmatched
+  // at.close email sees its close intent before clicking anything.
+  function filingMailboxBadgeHtml(m) {
+    const modifier = m.isCloseSource ? ' hdm-filing-mailbox-badge--close' : '';
+    // Drop a leading "AT " (by request, Dec 2026) -- just the pill text,
+    // server-side labels used in ticket notes/errors keep the full name.
+    const text = (m.mailboxLabel || m.mailbox || '').replace(/^AT\s+/i, '');
+    return `<span class="hdm-filing-mailbox-badge${modifier}">${escapeHtml(text)}</span>`;
+  }
+
   function filingMessageRowHtml(m) {
+    const createBtnLabel = m.isCloseSource ? '+ Close Ticket' : '+';
+    const sendBtnLabel = m.isCloseSource ? 'Send & Close' : 'Send to Ticket';
     return `
       <tr>
         <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
+        <td>${filingMailboxBadgeHtml(m)}</td>
         <td>${fromHtml(m)}</td>
         <td>${toHtml(m)}</td>
         <td class="hdm-col-center">${whoButtonHtml(m)}</td>
         <td class="hdm-ticket-cell">
           <input type="text" class="hdm-ticket-input hdm-filing-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
-          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create/Add to Ticket">+</button>
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create/Add to Ticket">${escapeHtml(createBtnLabel)}</button>
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
         <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-col-center">
-          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' disabled'}>Send to Ticket</button>
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' disabled'}>${escapeHtml(sendBtnLabel)}</button>
         </td>
       </tr>`;
   }
@@ -1119,11 +1141,12 @@ export function mount(container) {
       <table class="hdm-table">
         <thead>
           <tr class="hdm-bulk-row">
-            <th colspan="7" class="hdm-bulk-bar-count">No messages selected</th>
+            <th colspan="8" class="hdm-bulk-bar-count">No messages selected</th>
             <th class="hdm-col-center"><button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-bulk-send-btn" disabled>Send to Ticket</button></th>
           </tr>
           <tr class="shaded-row">
             <th>Received</th>
+            <th>Mailbox</th>
             <th>From</th>
             <th>To</th>
             <th class="hdm-col-center">Who</th>
@@ -1680,12 +1703,16 @@ export function mount(container) {
         // row vanishing is confirmation enough on the happy path; only a
         // real problem (a failed attachment or failed move) still
         // interrupts with an alert.
-        if (data.attachments?.failed?.length || !data.moved) {
+        if (data.attachments?.failed?.length || !data.moved || data.closeSkippedReason === 'external_sender') {
           let note = `Filed to ticket ${data.ticketNumber}.`;
           if (data.attachments?.failed?.length) {
             note += ` ${data.attachments.failed.length} attachment(s) failed to upload -- check the console.`;
           }
           if (!data.moved) note += ' (Could not move the email to the Filed folder -- check the console.)';
+          // at.close, non-internal sender (Dec 2026) -- added to the
+          // ticket but NOT closed (see FILING_SOURCES' own server-side
+          // comment). The ticket note already says so too.
+          if (data.closeSkippedReason === 'external_sender') note += ' NOT auto-closed -- not from an internal sender. Review and close manually if appropriate.';
           alert(note);
         }
         return true;
