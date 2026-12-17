@@ -23,6 +23,13 @@ let currentUserFirstName = '';
 let lastFilingMessages = null;
 let lastFilingMailbox = null;
 let lastFilingError = null;
+// Filing's own Who-column "Me" filter (by request, Dec 2026 -- "needs to
+// work like the other tabs with the Me filter button at the top") --
+// Filing has none of the main Inbox's full sort/filter row, so this is
+// just the one toggle on its own, same value/semantics as the main
+// table's hdmFilters.who (currentUserFirstName, clears back to '' on a
+// second click), survives navigate-away-and-back same as the rest above.
+let filingWhoFilter = '';
 
 // My Mail tab (Dec 2026) -- the signed-in technician's own mailbox, a
 // third genuinely separate data source, same module-scope "survives
@@ -30,6 +37,13 @@ let lastFilingError = null;
 // above.
 let lastMyMailMessages = null;
 let lastMyMailError = null;
+// Junk Mail tab (by request, Dec 2026: "let's see if we can display the
+// Junk Mail on a new Tab") -- same shared mailbox as the main Inbox, a
+// fourth genuinely separate data source (a different folder), same
+// module-scope "survives navigate away and back" convention as the
+// others above.
+let lastJunkMessages = null;
+let lastJunkError = null;
 // Diagnostics (Dec 2026) -- what Graph itself reports for the matched
 // folder, so "it says (0) but I can see mail in there" is debuggable from
 // the empty-state message alone, without a server-console round trip.
@@ -413,6 +427,60 @@ function showMoveConfirmPopup(anchorEl, messageHtml, colorClassName, onConfirm, 
   // setTimeout: otherwise the click that OPENED this popup (the move
   // button itself) would immediately trigger its own dismiss listener
   // before the popup's even visible.
+  setTimeout(() => {
+    document.addEventListener('click', onDismiss);
+    document.addEventListener('scroll', onDismiss, true);
+    document.addEventListener('keydown', onKeydown);
+  }, 0);
+
+  openMoveConfirmPopup = close;
+}
+
+// Same popup shell as showMoveConfirmPopup() above, just with TWO
+// action buttons instead of one -- Junk Mail's own "Block" button (by
+// request, Dec 2026: "one Block button where there's then a choice of
+// sender or domain") needs to ask WHICH before acting, not just confirm
+// a single predetermined action.
+function showTwoChoicePopup(anchorEl, messageHtml, choices) {
+  closeMoveConfirmPopup();
+
+  const popup = document.createElement('div');
+  popup.className = 'hdm-move-confirm-popup';
+  popup.innerHTML = `
+    <span class="hdm-move-confirm-text">${messageHtml}</span>
+    ${choices
+      .map(
+        (c, i) =>
+          `<button type="button" class="hdm-move-confirm-btn ${c.colorClassName || 'hdm-move-btn--green'}" data-choice="${i}">${escapeHtml(c.label)}</button>`
+      )
+      .join('')}
+  `;
+  document.body.appendChild(popup);
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popupRect = popup.getBoundingClientRect();
+  const left = Math.max(8, rect.right - popupRect.width);
+  popup.style.left = `${left}px`;
+  popup.style.top = `${rect.bottom + 4}px`;
+
+  const close = () => {
+    popup.remove();
+    document.removeEventListener('click', onDismiss);
+    document.removeEventListener('scroll', onDismiss, true);
+    document.removeEventListener('keydown', onKeydown);
+    openMoveConfirmPopup = null;
+  };
+  const onDismiss = () => close();
+  const onKeydown = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  popup.querySelectorAll('.hdm-move-confirm-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      close();
+      choices[Number(btn.dataset.choice)].onConfirm();
+    });
+  });
   setTimeout(() => {
     document.addEventListener('click', onDismiss);
     document.addEventListener('scroll', onDismiss, true);
@@ -830,12 +898,23 @@ export function mount(container) {
       !myMailErrored && (myMailCount === 0 && !myMailNeverHide || myMailHiddenByConfig) && activeTab !== 'myMail' && !showAllTabsChecked
         ? ''
         : `<button type="button" class="rmmf-tab${myMailActiveClass} hdm-tab--mymail" data-tab-key="myMail">My Mail (${myMailErrored ? '!' : myMailCount})</button>`;
-    tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>${filingTabHtml}${myMailTabHtml}`;
+    // Junk Mail (by request, Dec 2026) -- same "separate dataset entirely,
+    // same hide-when-empty rule" shape as Filing/My Mail above.
+    const junkErrored = lastJunkMessages === null;
+    const junkCount = lastJunkMessages ? lastJunkMessages.length : 0;
+    const junkActiveClass = activeTab === 'junk' ? ' rmmf-tab--active' : '';
+    const junkHiddenByConfig = hiddenTabLabels.includes('Junk');
+    const junkNeverHide = neverHideTabLabels.includes('Junk');
+    const junkTabHtml =
+      !junkErrored && (junkCount === 0 && !junkNeverHide || junkHiddenByConfig) && activeTab !== 'junk' && !showAllTabsChecked
+        ? ''
+        : `<button type="button" class="rmmf-tab${junkActiveClass} hdm-tab--junk" data-tab-key="junk">Junk (${junkErrored ? '!' : junkCount})</button>`;
+    tabsEl.innerHTML = `${tabsHtml}<label class="hdm-tabs-show-all"><input type="checkbox" id="hdm-show-all-tabs"${showAllTabsChecked ? ' checked' : ''}> Show all tabs</label>${filingTabHtml}${myMailTabHtml}${junkTabHtml}`;
     tabsEl.querySelectorAll('.rmmf-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tabKey;
         renderResults(lastMessages, lastMailbox);
-        if (activeTab === 'filing' || activeTab === 'myMail') return;
+        if (activeTab === 'filing' || activeTab === 'myMail' || activeTab === 'junk') return;
         // Also pull fresh Who/Categories/Flag/Ticket for the tab just
         // switched to, rather than waiting for the next scheduled quick-
         // refresh tick (by request, Dec 2026 -- "or on a tab that a user
@@ -937,6 +1016,17 @@ export function mount(container) {
     };
   }
 
+  // Junk Mail tab's own data source -- same "separate fetch, throws on
+  // failure, caller decides" shape as loadFilingMessages()/
+  // loadMyMailMessages() above.
+  async function loadJunkMessages() {
+    const res = await fetch('/api/helpdesk-mailbox/junk-messages');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    lastJunkMessages = data.messages;
+    lastJunkError = null;
+  }
+
   async function loadMessages() {
     refreshButton.disabled = true;
     statusEl.hidden = false;
@@ -991,6 +1081,13 @@ export function mount(container) {
           console.error('Helpdesk Inbound: failed to load My Mail messages:', err);
           lastMyMailMessages = null;
           lastMyMailError = err.message;
+        }),
+        // Junk Mail tab -- same "load alongside the main Inbox, best-
+        // effort" reasoning as Filing/My Mail above.
+        loadJunkMessages().catch((err) => {
+          console.error('Helpdesk Inbound: failed to load Junk Mail messages:', err);
+          lastJunkMessages = null;
+          lastJunkError = err.message;
         }),
         // HELPDESK_TABS_HIDER/HELPDESK_TABS_NEVER_HIDE (server.js) -- also
         // best-effort: a tab just keeps its default hide-when-empty
@@ -1055,6 +1152,12 @@ export function mount(container) {
       renderMyMailResults();
       return;
     }
+    // Junk Mail -- same "separate dataset entirely" reasoning as Filing/
+    // My Mail above.
+    if (activeTab === 'junk') {
+      renderJunkResults();
+      return;
+    }
     if (messages.length === 0) {
       resultsEl.innerHTML = '<p class="status">Inbox is empty.</p>';
       return;
@@ -1093,9 +1196,16 @@ export function mount(container) {
       resultsEl.innerHTML = '<p class="status">No emails in the Filing mailbox.</p>';
       return;
     }
-    const tableGroup = buildFilingTableGroup(lastFilingMessages);
+    const visible = filingWhoFilter
+      ? lastFilingMessages.filter((m) => (m.who || '').toLowerCase().includes(filingWhoFilter.toLowerCase()))
+      : lastFilingMessages;
+    if (visible.length === 0) {
+      resultsEl.innerHTML = '<p class="status">No emails match the Who filter.</p>';
+      return;
+    }
+    const tableGroup = buildFilingTableGroup(visible);
     resultsEl.appendChild(tableGroup);
-    wireFilingSelectionAndSend(tableGroup, lastFilingMessages);
+    wireFilingSelectionAndSend(tableGroup, visible);
   }
 
   // Mailbox badge (Dec 2026, "we are going to need to know which emails
@@ -1119,6 +1229,7 @@ export function mount(container) {
         <td>${filingMailboxBadgeHtml(m)}</td>
         <td>${fromHtml(m)}</td>
         <td>${toHtml(m)}</td>
+        <td>${escapeHtml(m.client?.companyName) || '—'}</td>
         <td class="hdm-col-center">${whoButtonHtml(m)}</td>
         <td class="hdm-ticket-cell">
           <input type="text" class="hdm-ticket-input hdm-filing-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
@@ -1126,9 +1237,9 @@ export function mount(container) {
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
-        <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}" /></td>
+        <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' disabled'} /></td>
         <td class="hdm-col-center">
-          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' disabled'}>${escapeHtml(sendBtnLabel)}</button>
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>${escapeHtml(sendBtnLabel)}</button>
         </td>
       </tr>`;
   }
@@ -1141,7 +1252,7 @@ export function mount(container) {
       <table class="hdm-table">
         <thead>
           <tr class="hdm-bulk-row">
-            <th colspan="8" class="hdm-bulk-bar-count">No messages selected</th>
+            <th colspan="9" class="hdm-bulk-bar-count">No messages selected</th>
             <th class="hdm-col-center"><button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-bulk-send-btn" disabled>Send to Ticket</button></th>
           </tr>
           <tr class="shaded-row">
@@ -1149,7 +1260,8 @@ export function mount(container) {
             <th>Mailbox</th>
             <th>From</th>
             <th>To</th>
-            <th class="hdm-col-center">Who</th>
+            <th>Client</th>
+            <th class="hdm-col-center hdm-nowrap">Who <button type="button" class="hdm-who-popup-me hdm-who-header-me-btn hdm-filing-who-header-me-btn" title="Filter Who to my own first name">Me</button></th>
             <th>Ticket</th>
             <th>Subject</th>
             <th class="hdm-col-center"><input type="checkbox" class="hdm-filing-select-all" title="Select all" /></th>
@@ -1184,6 +1296,197 @@ export function mount(container) {
   // ticket action (there's no Categories column here to reflect it).
   // Subject is ALSO a direct link to the real message in Outlook on the
   // web (webLink, from Graph).
+  // Junk Mail tab (by request, Dec 2026: "let's see if we can display the
+  // Junk Mail on a new Tab"), with its own action buttons (Dec 2026):
+  // Not Junk, Block Sender, Block Domain. "Never Block" was dropped --
+  // Graph has no Safe/Blocked Senders API at all (confirmed live
+  // research), so there was nothing real to build there. Block Sender/
+  // Block Domain also delete the current message (by request), so a
+  // successful click removes the row same as the other tabs' actions.
+  function renderJunkResults() {
+    if (lastJunkMessages === null) {
+      resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(lastJunkError || 'Failed to load the Junk Mail folder.')}</p>`;
+      return;
+    }
+    if (lastJunkMessages.length === 0) {
+      resultsEl.innerHTML = '<p class="status">No emails in the Junk Mail folder.</p>';
+      return;
+    }
+    const group = document.createElement('div');
+    group.className = 'resource-group hdm-table-wrap';
+    const rowsHtml = lastJunkMessages.map(junkMessageRowHtml).join('');
+    group.innerHTML = `
+      <table class="hdm-table">
+        <thead>
+          <tr class="hdm-bulk-row">
+            <th colspan="5" class="hdm-bulk-bar-count">No messages selected</th>
+            <th class="hdm-col-center"><button type="button" class="button-link button-link--small hdm-junk-bulk-delete-btn" disabled>Delete Selected</button></th>
+          </tr>
+          <tr class="shaded-row">
+            <th>Received</th>
+            <th>From</th>
+            <th>To</th>
+            <th>Subject</th>
+            <th class="hdm-col-center"><input type="checkbox" class="hdm-junk-select-all" title="Select all" /></th>
+            <th class="hdm-col-center">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    `;
+    resultsEl.appendChild(group);
+    wireJunkRowActions(group);
+  }
+
+  function junkMessageRowHtml(m) {
+    return `
+      <tr>
+        <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
+        <td>${fromHtml(m)}</td>
+        <td>${toHtml(m)}</td>
+        <td class="hdm-col-subject hdm-subject-cell">${escapeHtml(m.subject) || '—'}${m.hasAttachments ? ' &#128206;' : ''}</td>
+        <td class="hdm-col-center"><input type="checkbox" class="hdm-junk-row-select" data-id="${escapeHtml(m.id)}" /></td>
+        <td class="hdm-col-center hdm-nowrap">
+          <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-junk-not-junk-btn" data-id="${escapeHtml(m.id)}">Not Junk</button>
+          <button type="button" class="button-link button-link--small hdm-junk-block-btn" data-id="${escapeHtml(m.id)}">Block</button>
+        </td>
+      </tr>`;
+  }
+
+  // Junk Mail's own action wiring -- same showMoveConfirmPopup()
+  // confirm-before-acting convention Filing's Send to Ticket uses, and
+  // the same "remove the row on success" treatment Filing's sendOne()
+  // uses, since all three actions here either move or delete the
+  // message server-side.
+  function wireJunkRowActions(group) {
+    const rowCheckboxes = () => [...group.querySelectorAll('.hdm-junk-row-select')];
+    const selectAllBox = group.querySelector('.hdm-junk-select-all');
+    const bulkDeleteBtn = group.querySelector('.hdm-junk-bulk-delete-btn');
+    const bulkCountText = group.querySelector('.hdm-bulk-bar-count');
+
+    function updateJunkSelectionState() {
+      const boxes = rowCheckboxes();
+      const checked = boxes.filter((cb) => cb.checked);
+      if (bulkCountText) {
+        bulkCountText.textContent = checked.length === 0 ? 'No messages selected' : `${checked.length} selected`;
+      }
+      if (bulkDeleteBtn) bulkDeleteBtn.disabled = checked.length === 0;
+      if (selectAllBox) {
+        selectAllBox.checked = boxes.length > 0 && checked.length === boxes.length;
+        selectAllBox.indeterminate = checked.length > 0 && checked.length < boxes.length;
+      }
+    }
+
+    selectAllBox?.addEventListener('change', () => {
+      rowCheckboxes().forEach((cb) => (cb.checked = selectAllBox.checked));
+      updateJunkSelectionState();
+    });
+    rowCheckboxes().forEach((cb) => cb.addEventListener('change', updateJunkSelectionState));
+
+    async function runJunkAction(btn, m, path, body, successNote, runningLabel) {
+      const row = btn.closest('tr');
+      const originalLabel = btn.textContent;
+      row.querySelectorAll('button').forEach((el) => (el.disabled = true));
+      btn.textContent = runningLabel || 'Working...';
+      try {
+        const res = await fetch(`/api/helpdesk-mailbox/junk-messages/${encodeURIComponent(m.id)}/${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {}),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        lastJunkMessages = (lastJunkMessages || []).filter((x) => x.id !== m.id);
+        row.remove();
+        updateJunkSelectionState();
+        if (successNote) alert(successNote(data));
+        if ((lastJunkMessages || []).length === 0) renderResults(lastMessages, lastMailbox);
+      } catch (err) {
+        row.querySelectorAll('button').forEach((el) => (el.disabled = false));
+        btn.textContent = originalLabel;
+        alert(`Error: ${err.message}`);
+      }
+    }
+    group.querySelectorAll('.hdm-junk-not-junk-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = (lastJunkMessages || []).find((x) => x.id === btn.dataset.id);
+        if (!m) return;
+        runJunkAction(btn, m, 'not-junk', null, null, 'Marking...');
+      });
+    });
+    // One "Block" button (by request, Dec 2026 -- "one Block button
+    // where there's then a choice of sender or domain") -- the popup
+    // itself asks which, rather than two separate buttons each
+    // confirming one predetermined choice.
+    group.querySelectorAll('.hdm-junk-block-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = (lastJunkMessages || []).find((x) => x.id === btn.dataset.id);
+        if (!m || !m.fromAddress) return;
+        const domain = m.fromAddress.split('@')[1] || m.fromAddress;
+        showTwoChoicePopup(btn, `Block this message's <strong>${escapeHtml(m.fromAddress)}</strong> -- by sender or by whole domain? Future matching email will be routed straight to Junk, and this message will be deleted.`, [
+          {
+            label: 'Block Sender',
+            colorClassName: 'hdm-move-btn--yellow',
+            onConfirm: () => runJunkAction(btn, m, 'block-sender', { fromAddress: m.fromAddress }, null, 'Blocking...'),
+          },
+          {
+            label: 'Block Domain',
+            colorClassName: 'hdm-move-btn--yellow',
+            onConfirm: () => runJunkAction(btn, m, 'block-domain', { fromAddress: m.fromAddress }, (data) => `Blocked domain ${data.domain || domain}.`, 'Blocking...'),
+          },
+        ]);
+      });
+    });
+
+    // Bulk delete (by request, Dec 2026 -- "multi-select and delete") --
+    // same /delete route Block Sender/Block Domain already use on the
+    // CURRENT message, just exposed on its own so a batch can be cleared
+    // out without blocking anyone. Run one at a time, not in parallel --
+    // this is still against the one shared app-only Graph credential
+    // every other call in this file already shares, same reasoning as
+    // the Autotask thread-threshold rule elsewhere on this dashboard.
+    bulkDeleteBtn?.addEventListener('click', () => {
+      const ids = rowCheckboxes()
+        .filter((cb) => cb.checked)
+        .map((cb) => cb.dataset.id);
+      if (ids.length === 0) return;
+      showMoveConfirmPopup(
+        bulkDeleteBtn,
+        `Delete ${ids.length} selected message${ids.length === 1 ? '' : 's'}?`,
+        'hdm-move-btn--yellow',
+        async () => {
+          bulkDeleteBtn.disabled = true;
+          const originalLabel = bulkDeleteBtn.textContent;
+          let failed = 0;
+          for (const id of ids) {
+            bulkDeleteBtn.textContent = `Deleting... (${ids.indexOf(id) + 1}/${ids.length})`;
+            try {
+              const res = await fetch(`/api/helpdesk-mailbox/junk-messages/${encodeURIComponent(id)}/delete`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+              lastJunkMessages = (lastJunkMessages || []).filter((x) => x.id !== id);
+              group.querySelector(`.hdm-junk-row-select[data-id="${CSS.escape(id)}"]`)?.closest('tr')?.remove();
+            } catch (err) {
+              failed += 1;
+              console.error(`Helpdesk Inbound: failed to delete Junk message ${id}:`, err.message);
+            }
+          }
+          bulkDeleteBtn.textContent = originalLabel;
+          updateJunkSelectionState();
+          if (failed > 0) alert(`Deleted ${ids.length - failed} of ${ids.length}. ${failed} failed -- see the browser console for details.`);
+          if ((lastJunkMessages || []).length === 0) renderResults(lastMessages, lastMailbox);
+        },
+        'Delete'
+      );
+    });
+  }
+
   function renderMyMailResults() {
     if (lastMyMailMessages === null) {
       resultsEl.innerHTML = `<p class="status error">Error: ${escapeHtml(lastMyMailError || 'Failed to load your mailbox.')}</p>`;
@@ -1209,7 +1512,7 @@ export function mount(container) {
       <table class="hdm-table">
         <thead>
           <tr class="hdm-bulk-row">
-            <th colspan="6" class="hdm-bulk-bar-count">
+            <th colspan="7" class="hdm-bulk-bar-count">
               <span class="hdm-mymail-bulk-count-text">No messages selected</span>
               <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-mymail-bulk-append-btn" disabled>Append to Ticket</button>
             </th>
@@ -1218,6 +1521,7 @@ export function mount(container) {
             <th>Received</th>
             <th>From</th>
             <th>To</th>
+            <th>Client</th>
             <th><input type="checkbox" class="hdm-mymail-select-all" title="Select all" /> Ticket</th>
             <th>Subject</th>
             <th class="hdm-col-center">Files</th>
@@ -1242,6 +1546,7 @@ export function mount(container) {
         <td class="hdm-nowrap">${escapeHtml(formatReceived(m.receivedDateTime))}</td>
         <td>${escapeHtml(m.fromName || m.fromAddress) || '—'}</td>
         <td>${toHtml(m)}</td>
+        <td>${escapeHtml(m.client?.companyName) || '—'}</td>
         <td class="hdm-ticket-cell">
           <input type="text" class="hdm-ticket-input hdm-mymail-ticket-input" data-id="${escapeHtml(m.id)}" value="${escapeHtml(m.ticket || '')}" placeholder="—" />
           <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-mymail-create-ticket-btn" data-id="${escapeHtml(m.id)}" title="Create/Add to Ticket">+</button>
@@ -1342,12 +1647,6 @@ export function mount(container) {
           openCreateTicketModal(m, {
             routePrefix: '/api/helpdesk-mailbox/my-mail-messages',
             getBodyPreview: getMyMailBodyPreviewText,
-            // My Mail is the technician's own personal mailbox, not a
-            // shared one -- the sender is sometimes a colleague forwarding
-            // a client email rather than the client themselves, so the
-            // client's real address can end up only on the "to" line.
-            // Other tabs don't pass this (by request, My Mail only).
-            checkToRecipients: true,
           });
         }
       });
@@ -1497,10 +1796,14 @@ export function mount(container) {
   function wireFilingSelectionAndSend(group, messages) {
     const selectAll = group.querySelector('.hdm-filing-select-all');
     const rowCheckboxes = () => [...group.querySelectorAll('.hdm-filing-row-select')];
+    // "Select All" only ever acts on rows with a currently-valid ticket
+    // number -- the rest are greyed out (by request, Dec 2026) precisely
+    // so they can't be bulk-selected.
+    const eligibleCheckboxes = () => rowCheckboxes().filter((cb) => !cb.disabled);
     const bulkSendBtn = group.querySelector('.hdm-filing-bulk-send-btn');
 
     function updateSelectionState() {
-      const boxes = rowCheckboxes();
+      const boxes = eligibleCheckboxes();
       const checked = boxes.filter((cb) => cb.checked);
       group.querySelector('.hdm-bulk-bar-count').textContent =
         checked.length === 0 ? 'No messages selected' : `${checked.length} selected`;
@@ -1512,10 +1815,22 @@ export function mount(container) {
     }
 
     selectAll?.addEventListener('change', () => {
-      rowCheckboxes().forEach((cb) => (cb.checked = selectAll.checked));
+      eligibleCheckboxes().forEach((cb) => (cb.checked = selectAll.checked));
       updateSelectionState();
     });
     rowCheckboxes().forEach((cb) => cb.addEventListener('change', updateSelectionState));
+
+    // "Me" button in Filing's own Who column header (by request, Dec
+    // 2026 -- "needs to work like the other tabs") -- same toggle-on/
+    // toggle-off-on-a-second-click semantics as the main table's own
+    // .hdm-who-header-me-btn, just against filingWhoFilter instead of
+    // hdmFilters.who.
+    group.querySelectorAll('.hdm-filing-who-header-me-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        filingWhoFilter = filingWhoFilter === currentUserFirstName ? '' : currentUserFirstName;
+        renderResults(lastMessages, lastMailbox);
+      });
+    });
 
     // Who -- identical shape to wireSelectionAndMoves()'s own version
     // (same /messages/:id/who route, mailbox-agnostic -- see server.js's
@@ -1549,15 +1864,31 @@ export function mount(container) {
 
     // Ticket -- same save-on-blur/Enter shape as the main table's own
     // .hdm-ticket-input, except toggling THIS table's own Send to Ticket
-    // button (live, as-you-type) instead of an Open-ticket link.
+    // button (live, as-you-type) instead of an Open-ticket link. The row
+    // checkbox (by request, Dec 2026 -- "grey out ... when there's no
+    // Ticket number") greys out the same way, for both at.ticket and
+    // at.close rows, and un-checks itself if it was selected when the
+    // ticket number stopped being valid -- the bulk loop below already
+    // skips an invalid row on its own, but leaving it checked and
+    // counted in the bulk bar would be confusing.
     group.querySelectorAll('.hdm-filing-ticket-input').forEach((input) => {
       const row = input.closest('tr');
       const sendBtn = row?.querySelector('.hdm-send-to-ticket-btn');
       const openBtn = row?.querySelector('.hdm-open-ticket-btn');
-      input.addEventListener('input', () => {
-        if (sendBtn) sendBtn.disabled = !isValidTicketNumber(input.value);
-        if (openBtn) openBtn.hidden = !isValidTicketNumber(input.value);
-      });
+      const selectBox = row?.querySelector('.hdm-filing-row-select');
+      const syncRowControls = (value) => {
+        const valid = isValidTicketNumber(value);
+        if (sendBtn) sendBtn.hidden = !valid;
+        if (openBtn) openBtn.hidden = !valid;
+        if (selectBox) {
+          selectBox.disabled = !valid;
+          if (!valid && selectBox.checked) {
+            selectBox.checked = false;
+            selectBox.dispatchEvent(new Event('change'));
+          }
+        }
+      };
+      input.addEventListener('input', () => syncRowControls(input.value));
       const saveTicket = async () => {
         const m = messages.find((x) => x.id === input.dataset.id);
         if (!m) return;
@@ -1573,13 +1904,11 @@ export function mount(container) {
           if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
           m.ticket = data.ticket;
           input.value = data.ticket;
-          if (sendBtn) sendBtn.disabled = !isValidTicketNumber(data.ticket);
-          if (openBtn) openBtn.hidden = !isValidTicketNumber(data.ticket);
+          syncRowControls(data.ticket);
         } catch (err) {
           alert(`Error saving ticket: ${err.message}`);
           input.value = m.ticket || '';
-          if (sendBtn) sendBtn.disabled = !isValidTicketNumber(m.ticket);
-          if (openBtn) openBtn.hidden = !isValidTicketNumber(m.ticket);
+          syncRowControls(m.ticket);
         }
       };
       input.addEventListener('blur', saveTicket);
@@ -1603,12 +1932,6 @@ export function mount(container) {
           openCreateTicketModal(m, {
             routePrefix: '/api/helpdesk-mailbox/filing-messages',
             getBodyPreview: getFilingBodyPreviewText,
-            // Same reasoning as My Mail's own call site above -- Filing's
-            // sender is sometimes an internal @ambientit.com.au address
-            // too (e.g. a colleague forwarding something in for auto-
-            // filing), so fall through to the "to" recipients for a
-            // client match the same way.
-            checkToRecipients: true,
           });
         }
       });
@@ -3580,19 +3903,6 @@ export function mount(container) {
   async function openCreateTicketModal(m, opts = {}) {
     const routePrefix = opts.routePrefix || '/api/helpdesk-mailbox/messages';
     const getBodyPreview = opts.getBodyPreview || getBodyPreviewText;
-    // Read off opts up front, same reasoning as routePrefix/getBodyPreview
-    // above -- the Promise.all below destructures its own local `opts`
-    // (ticket field options), which would otherwise shadow this `opts`
-    // parameter before it's used.
-    const checkToRecipients = opts.checkToRecipients === true;
-    // "Old emails below" company-resolution fallback (by request, Dec
-    // 2026: "if the only recipient... is at.close or at.ticket... can
-    // you use the recipient of the previous message... just the
-    // content of the current email when there's old emails below") --
-    // Filing only (My Mail's own mailbox is the technician's personal
-    // inbox, never a Bcc-only shared one), and only for a brand-new
-    // ticket -- an existing ticket's company is already fixed.
-    const isFilingSource = opts.routePrefix === '/api/helpdesk-mailbox/filing-messages';
     // Computed up front (not down with the rest of state) so the window's
     // own header can reflect it immediately, by request ("Create/Append
     // to Ticket..." rather than always just "Create Ticket" when a
@@ -3741,13 +4051,19 @@ export function mount(container) {
         ensureTicketConfig(),
         ensureTicketFieldOptions(),
         ensureAssignableResources(),
-        fetch(
-          `/api/helpdesk-mailbox/resolve-contact?address=${encodeURIComponent(m.fromAddress || '')}${
-            checkToRecipients
-              ? (m.toRecipients || []).filter((r) => r.address).map((r) => `&to=${encodeURIComponent(r.address)}`).join('')
-              : ''
-          }`
-        ).then((r) => r.json()),
+        // Skipped entirely once there's already a ticket number (Add to
+        // Existing mode) -- that ticket's company is already fixed, so
+        // there's nothing for this lookup to decide (by request, Dec
+        // 2026: "When a ticket number is specified, the client lookup
+        // is not required at all").
+        hasExistingTicket
+          ? Promise.resolve({ resolved: null })
+          : fetch(
+              `/api/helpdesk-mailbox/resolve-contact?address=${encodeURIComponent(m.fromAddress || '')}${(m.toRecipients || [])
+                .filter((r) => r.address)
+                .map((r) => `&to=${encodeURIComponent(r.address)}`)
+                .join('')}`
+            ).then((r) => r.json()),
         getBodyPreview(m).catch((err) => `(Could not load email body: ${err.message})`),
         hasExistingTicket
           ? fetch(`/api/helpdesk-mailbox/ticket-status?number=${encodeURIComponent(m.ticket)}`)
@@ -3770,10 +4086,11 @@ export function mount(container) {
       state.source = config.sourceId;
       let resolved = resolveRes.resolved;
       // "Old emails below" fallback (see extractQuotedHeaderAddresses
-      // above) -- only when the normal from/to check above found
-      // nothing, e.g. every real recipient was Bcc'd and the only
-      // visible "to" is the Filing source mailbox itself.
-      if (!resolved && isFilingSource && !hasExistingTicket) {
+      // above) -- From, then To (both just above), then a previous
+      // email in the trail, on every tab now (by request, Dec 2026 --
+      // previously Filing-only), only when the From/To check above
+      // found nothing and there's no existing ticket to fall back to.
+      if (!resolved && !hasExistingTicket) {
         const quotedAddresses = extractQuotedHeaderAddresses(bodyText);
         if (quotedAddresses.length > 0) {
           const fallbackRes = await fetch(`/api/helpdesk-mailbox/resolve-contact?${quotedAddresses.map((a) => `to=${encodeURIComponent(a)}`).join('&')}`)

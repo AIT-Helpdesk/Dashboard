@@ -27,6 +27,11 @@ const { getGraphTokenForSession } = require('@dashboard/shell/auth.js');
 const {
   helpdeskMailboxConfigured,
   listInboxMessages,
+  listJunkMessages,
+  reportJunkMessageNotJunk,
+  blockJunkSender,
+  blockJunkDomain,
+  deleteJunkMessage,
   getMessagesCategoriesAndFlagBatch,
   moveMessageToFolder,
   moveMessageToTicketFolder,
@@ -811,6 +816,105 @@ router.get('/messages', async (req, res) => {
   }
 });
 
+// Junk Mail tab (by request, Dec 2026: "let's see if we can display the
+// Junk Mail on a new Tab") -- same shared mailbox as the real Inbox
+// above, Graph's own "junkemail" folder. Deliberately minimal for now --
+// display only, no Who/Categories/Flag/Move/Ticket actions yet.
+router.get('/junk-messages', async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({
+      error: 'Helpdesk Inbound is not configured -- see .env.example (AZURE_HELPDESK_MAILBOX_*/HELPDESK_MAILBOX) and this package\'s README.md.',
+    });
+  }
+  try {
+    const raw = await listJunkMessages();
+    const messages = raw.map((m) => ({
+      id: m.id,
+      internetMessageId: m.internetMessageId || null,
+      receivedDateTime: m.receivedDateTime,
+      fromName: m.from?.emailAddress?.name || null,
+      fromAddress: m.from?.emailAddress?.address || null,
+      toRecipients: (m.toRecipients || []).map((r) => ({ name: r.emailAddress?.name || null, address: r.emailAddress?.address || null })),
+      subject: m.subject || '',
+      hasAttachments: !!m.hasAttachments,
+    }));
+    res.json({ mailbox: MAILBOX, messages });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to list Junk Mail:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to load the Junk Mail folder.' });
+  }
+});
+
+// Junk Mail's own action buttons (by request, Dec 2026) -- see
+// graph-client.js's own header comment on what's genuinely achievable
+// via Graph here vs. what it flatly can't do (no Safe/Blocked Senders
+// API at all -- "Never Block" was dropped for exactly that reason).
+router.post('/junk-messages/:id/not-junk', express.json(), async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({ error: 'Helpdesk Inbound is not configured.' });
+  }
+  try {
+    await reportJunkMessageNotJunk(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to report Junk message as not junk:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to mark as not junk.' });
+  }
+});
+
+// Block Sender/Block Domain both also delete the CURRENT message (by
+// request, Dec 2026 -- "Also delete the current one"), on top of
+// creating the Inbox Rule that routes FUTURE matching mail to Junk.
+router.post('/junk-messages/:id/block-sender', express.json(), async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({ error: 'Helpdesk Inbound is not configured.' });
+  }
+  const fromAddress = String(req.body?.fromAddress || '').trim();
+  if (!fromAddress) return res.status(400).json({ error: 'fromAddress is required.' });
+  try {
+    await blockJunkSender(fromAddress);
+    await deleteJunkMessage(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to block sender:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to block sender.' });
+  }
+});
+
+// Bulk delete (by request, Dec 2026 -- "multi-select and delete") --
+// a plain delete, same deleteJunkMessage() move-to-Deleted-Items Block
+// Sender/Block Domain already use on the current message, just exposed
+// on its own so a batch can be cleared without blocking anyone.
+router.post('/junk-messages/:id/delete', express.json(), async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({ error: 'Helpdesk Inbound is not configured.' });
+  }
+  try {
+    await deleteJunkMessage(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to delete Junk message:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to delete the message.' });
+  }
+});
+
+router.post('/junk-messages/:id/block-domain', express.json(), async (req, res) => {
+  if (!helpdeskMailboxConfigured()) {
+    return res.status(500).json({ error: 'Helpdesk Inbound is not configured.' });
+  }
+  const fromAddress = String(req.body?.fromAddress || '').trim();
+  const domain = extractDomain(fromAddress);
+  if (!domain) return res.status(400).json({ error: 'Could not determine a domain from that sender address.' });
+  try {
+    await blockJunkDomain(domain);
+    await deleteJunkMessage(req.params.id);
+    res.json({ ok: true, domain });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to block domain:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || 'Failed to block domain.' });
+  }
+});
+
 // The fixed catalog a technician can move a message into -- "strict
 // guidelines" (by request): the client only ever shows/sends one of
 // these `key`s, never a freeform folder name.
@@ -997,6 +1101,17 @@ router.get('/filing-messages', async (req, res) => {
         };
       })
       .sort((a, b) => new Date(b.receivedDateTime) - new Date(a.receivedDateTime));
+    // Client column (by request, Dec 2026 -- "Filing and My Mail tabs
+    // only"). Best-effort: a failure here shouldn't take down the whole
+    // Filing tab, just leave every row's client blank.
+    let clientMap;
+    try {
+      clientMap = await resolveClientForMessages(messages);
+    } catch (err) {
+      console.error('Helpdesk Inbound: failed to resolve Filing clients:', err.response?.data || err.message);
+      clientMap = new Map();
+    }
+    for (const m of messages) m.client = clientMap.get(m.id) || null;
     res.json({
       mailboxes: configuredSources.map((s) => ({ key: s.key, label: s.label, address: s.mailbox() })),
       messages,
@@ -1079,6 +1194,17 @@ router.get('/my-mail-messages', async (req, res) => {
       webLink: m.webLink || null,
       ticket: (m.internetMessageId && ticketMap[m.internetMessageId] !== undefined) ? ticketMap[m.internetMessageId] : extractTicketNumber(m.subject),
     }));
+    // Client column (by request, Dec 2026 -- "Filing and My Mail tabs
+    // only"). Best-effort: a failure here shouldn't take down the
+    // whole My Mail tab, just leave every row's client blank.
+    let clientMap;
+    try {
+      clientMap = await resolveClientForMessages(messages);
+    } catch (err) {
+      console.error('Helpdesk Inbound: failed to resolve My Mail clients:', err.response?.data || err.message);
+      clientMap = new Map();
+    }
+    for (const m of messages) m.client = clientMap.get(m.id) || null;
     res.json({
       messages,
       folderName: result.folderName,
@@ -2896,6 +3022,34 @@ router.get('/ticket-config', async (req, res) => {
 // test here; the domain itself is. A match under the MSP's own internal
 // company (companyID === TICKET_INTERNAL_COMPANY_ID) is excluded the
 // same way, for a sender on some other domain that still isn't a client.
+// Domain-level fallback for resolveContactForAddresses() below (by
+// request, Dec 2026: "Exact Match by email address step should be
+// followed by Domain lookup"), tried right after that SAME address's
+// own exact-match attempt fails, before moving on to the next
+// candidate address -- not deferred to the very end of the whole
+// cascade. Same "any contact whose email ends with @domain" building
+// block resolveDomainCategoryFlags() above already uses, but resolving
+// to a specific company rather than just a client/vendor/none flag.
+// Only resolves when the domain maps to exactly ONE company (excluding
+// the MSP's own internal company) -- 0 or 2+ is treated the same as no
+// match at all, by request ("still left blank if it's on more than one
+// client"). Never picks a contact (there's no single "the" contact for
+// a whole domain), so contactId/contactName come back null.
+async function resolveCompanyByDomain(client, domain) {
+  if (!domain) return null;
+  const companyIds = new Set();
+  for (const field of ['emailAddress', 'emailAddress2', 'emailAddress3']) {
+    const matches = await listAll(client.contacts, [{ op: 'endsWith', field, value: `@${domain}` }]);
+    for (const c of matches) {
+      if (c.companyID && c.companyID !== TICKET_INTERNAL_COMPANY_ID) companyIds.add(c.companyID);
+    }
+  }
+  if (companyIds.size !== 1) return null;
+  const companyId = [...companyIds][0];
+  const companyRes = await client.companies.get(companyId).catch(() => null);
+  return { contactId: null, companyId, contactName: null, companyName: companyRes?.data?.companyName || null };
+}
+
 async function resolveContactForAddresses(addresses) {
   const candidates = [...new Set((addresses || []).map((a) => (a || '').trim().toLowerCase()).filter(Boolean))].filter(
     (a) => !INTERNAL_MAIL_DOMAIN || extractDomain(a) !== INTERNAL_MAIL_DOMAIN
@@ -2918,8 +3072,149 @@ async function resolveContactForAddresses(addresses) {
         };
       }
     }
+    const domainMatch = await resolveCompanyByDomain(client, extractDomain(normalized));
+    if (domainMatch) return domainMatch;
   }
   return null;
+}
+
+// Filing/My Mail tabs' own "Client" column (by request, Dec 2026: "Add
+// a column for Client after the TO column") -- same From-then-To,
+// exact-match-then-domain-fallback cascade resolveContactForAddresses
+// above uses for ticket creation, but batched across the WHOLE message
+// list in a handful of Autotask queries total (never one round-trip
+// per row), and persisted in db.js's client_lookup_cache so a refresh
+// doesn't repeat them. No "previous email in the trail" step here
+// (unlike the ticket-creation cascade) -- fetching every row's full
+// body just to populate a table column isn't worth the cost; From/To
+// is what's already cheaply available on every row as-is.
+async function resolveClientForMessages(messages) {
+  const candidateListByMessage = messages.map((m) =>
+    [m.fromAddress, ...(m.toRecipients || []).map((r) => r.address)]
+      .map((a) => (a || '').trim().toLowerCase())
+      .filter(Boolean)
+      .filter((a) => !INTERNAL_MAIL_DOMAIN || extractDomain(a) !== INTERNAL_MAIL_DOMAIN)
+  );
+  const allAddresses = [...new Set(candidateListByMessage.flat())];
+  const result = new Map(messages.map((m) => [m.id, null]));
+  if (allAddresses.length === 0) return result;
+
+  const cachedAddr = db.getClientLookupMap(allAddresses.map((a) => `addr:${a}`));
+  const exactByAddress = new Map();
+  for (const a of allAddresses) {
+    const hit = cachedAddr[`addr:${a}`];
+    if (hit !== undefined) exactByAddress.set(a, hit);
+  }
+  const uncachedAddresses = allAddresses.filter((a) => !exactByAddress.has(a));
+
+  const client = await getClient();
+  const companyIdsNeeded = new Set();
+  const addressToCompanyId = new Map(); // uncached addresses resolved THIS pass, by exact match
+
+  if (uncachedAddresses.length > 0) {
+    const remaining = new Set(uncachedAddresses);
+    for (const field of ['emailAddress', 'emailAddress2', 'emailAddress3']) {
+      if (remaining.size === 0) break;
+      const matches = await fetchByFieldIn(client.contacts, field, [...remaining]);
+      for (const c of matches) {
+        const addr = (c[field] || '').trim().toLowerCase();
+        if (!remaining.has(addr) || c.companyID === TICKET_INTERNAL_COMPANY_ID) continue;
+        addressToCompanyId.set(addr, c.companyID);
+        companyIdsNeeded.add(c.companyID);
+        remaining.delete(addr);
+      }
+    }
+    // Everything still in `remaining` has NO exact contact-email match.
+    for (const a of remaining) exactByAddress.set(a, null);
+  }
+
+  // Domain fallback (by request, Dec 2026: "Exact Match by email
+  // address step should be followed by Domain lookup") -- only for
+  // addresses with no exact match (cached or fresh), batched across
+  // every distinct domain needed at once. Ambiguous (2+ companies) is
+  // treated the same as no match, by request ("still left blank if
+  // it's on more than one client").
+  const domainsNeeded = [
+    ...new Set(
+      allAddresses
+        .filter((a) => (exactByAddress.get(a) ?? null) === null && !addressToCompanyId.has(a))
+        .map(extractDomain)
+        .filter(Boolean)
+    ),
+  ];
+  const cachedDomain = db.getClientLookupMap(domainsNeeded.map((d) => `domain:${d}`));
+  const domainByDomain = new Map();
+  for (const d of domainsNeeded) {
+    const hit = cachedDomain[`domain:${d}`];
+    if (hit !== undefined) domainByDomain.set(d, hit);
+  }
+  const uncachedDomains = domainsNeeded.filter((d) => !domainByDomain.has(d));
+  if (uncachedDomains.length > 0) {
+    const companyIdsByDomain = new Map();
+    for (const field of ['emailAddress', 'emailAddress2', 'emailAddress3']) {
+      const filter = [{ op: 'or', items: uncachedDomains.map((d) => ({ op: 'endsWith', field, value: `@${d}` })) }];
+      const matches = await listAll(client.contacts, filter);
+      for (const c of matches) {
+        const addr = (c[field] || '').trim().toLowerCase();
+        const domain = extractDomain(addr);
+        if (!domain || !uncachedDomains.includes(domain) || !c.companyID || c.companyID === TICKET_INTERNAL_COMPANY_ID) continue;
+        if (!companyIdsByDomain.has(domain)) companyIdsByDomain.set(domain, new Set());
+        companyIdsByDomain.get(domain).add(c.companyID);
+      }
+    }
+    for (const d of uncachedDomains) {
+      const ids = companyIdsByDomain.get(d);
+      if (ids && ids.size === 1) {
+        const companyId = [...ids][0];
+        domainByDomain.set(d, companyId);
+        companyIdsNeeded.add(companyId);
+      } else {
+        domainByDomain.set(d, null);
+      }
+    }
+  }
+
+  // One batched company-name fetch for everything resolved above.
+  const companies = companyIdsNeeded.size > 0 ? await fetchByFieldIn(client.companies, 'id', [...companyIdsNeeded]) : [];
+  const companyNameById = new Map(companies.map((c) => [c.id, c.companyName]));
+
+  for (const [addr, companyId] of addressToCompanyId) {
+    exactByAddress.set(addr, { companyId, companyName: companyNameById.get(companyId) || null });
+  }
+  for (const d of uncachedDomains) {
+    const companyId = domainByDomain.get(d);
+    if (companyId) domainByDomain.set(d, { companyId, companyName: companyNameById.get(companyId) || null });
+  }
+
+  const newCacheEntries = [];
+  for (const a of uncachedAddresses) {
+    const v = exactByAddress.get(a) || null;
+    newCacheEntries.push({ key: `addr:${a}`, companyId: v?.companyId ?? null, companyName: v?.companyName ?? null });
+  }
+  for (const d of uncachedDomains) {
+    const v = domainByDomain.get(d) || null;
+    newCacheEntries.push({ key: `domain:${d}`, companyId: v?.companyId ?? null, companyName: v?.companyName ?? null });
+  }
+  if (newCacheEntries.length > 0) db.setClientLookupBatch(newCacheEntries);
+
+  // Resolve each message: From, then To, each exact-then-domain before
+  // moving to the next candidate -- same per-step order as the ticket-
+  // creation cascade.
+  messages.forEach((m, i) => {
+    for (const addr of candidateListByMessage[i]) {
+      const exact = exactByAddress.get(addr);
+      if (exact) {
+        result.set(m.id, exact);
+        return;
+      }
+      const domain = domainByDomain.get(extractDomain(addr));
+      if (domain) {
+        result.set(m.id, domain);
+        return;
+      }
+    }
+  });
+  return result;
 }
 
 // "Old emails below" fallback (by request, Dec 2026: "if the only

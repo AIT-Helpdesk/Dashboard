@@ -9989,6 +9989,20 @@ tbody tr[draggable="true"] {
   border-color: #0e7490;
   color: #fff;
 }
+/* Junk Mail (Dec 2026) -- a fourth genuinely separate data source (after
+   the main Inbox, Filing and My Mail). Pushed all the way to the right
+   edge of the tab strip (by request, Dec 2026 -- "put the Junk Mail tab
+   all the way over to the right"), via margin-left: auto on a flex
+   container -- .rmmf-tabs is `display: flex`, so this one rule both
+   separates Junk Mail from the other tabs AND pulls it to the far
+   right, with no change needed to the strip's own markup/order. */
+.rmmf-tab.hdm-tab--junk,
+.rmmf-tab.hdm-tab--junk:hover {
+  background: #57534e;
+  border-color: #57534e;
+  color: #fff;
+  margin-left: auto;
+}
 /* My Mail's own unread row -- bold, same "what's new" convention an
    inbox's unread styling always uses, since this tab has no categories/
    flag columns of its own to carry that signal instead. */

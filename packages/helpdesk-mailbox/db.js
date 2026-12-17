@@ -224,6 +224,57 @@ function setDomainCategoryBatch(entries) {
   }
 }
 
+// Filing/My Mail tabs' own "Client" column (by request, Dec 2026) --
+// caches the batched exact-address/domain company resolution
+// (resolveClientForMessages in server.js) so a refresh doesn't re-query
+// Autotask for every address on every page load. One table, two kinds
+// of key ("addr:<email>" for an exact contact-email match, "domain:
+// <domain>" for the domain-level fallback), same "a miss is re-checked
+// periodically, a hit is cached indefinitely" reasoning as
+// domain_category_cache above -- a brand new client's first-ever email
+// shouldn't stay unresolved forever just because it was looked up five
+// minutes before their domain was added to Autotask.
+const CLIENT_LOOKUP_NEGATIVE_RECHECK_MS = 4 * 60 * 60 * 1000; // 4 hours
+db.exec(`
+  CREATE TABLE IF NOT EXISTS client_lookup_cache (
+    lookup_key TEXT PRIMARY KEY,
+    company_id INTEGER,
+    company_name TEXT,
+    checked_at TEXT NOT NULL
+  );
+`);
+
+function getClientLookupMap(keys) {
+  if (!keys || keys.length === 0) return {};
+  const placeholders = keys.map((_, i) => `$k${i}`).join(', ');
+  const params = {};
+  keys.forEach((k, i) => {
+    params[`$k${i}`] = k;
+  });
+  const rows = db
+    .prepare(`SELECT lookup_key, company_id, company_name, checked_at FROM client_lookup_cache WHERE lookup_key IN (${placeholders})`)
+    .all(params);
+  const map = {};
+  const now = Date.now();
+  for (const row of rows) {
+    if (row.company_id === null && now - new Date(row.checked_at).getTime() > CLIENT_LOOKUP_NEGATIVE_RECHECK_MS) continue;
+    map[row.lookup_key] = row.company_id ? { companyId: row.company_id, companyName: row.company_name } : null;
+  }
+  return map;
+}
+
+function setClientLookupBatch(entries) {
+  const at = new Date().toISOString();
+  const stmt = db.prepare(
+    `INSERT INTO client_lookup_cache (lookup_key, company_id, company_name, checked_at)
+     VALUES ($key, $companyId, $companyName, $at)
+     ON CONFLICT(lookup_key) DO UPDATE SET company_id = excluded.company_id, company_name = excluded.company_name, checked_at = excluded.checked_at`
+  );
+  for (const { key, companyId, companyName } of entries) {
+    stmt.run({ $key: key, $companyId: companyId ?? null, $companyName: companyName ?? null, $at: at });
+  }
+}
+
 // "From Internal" tab support (Dec 2026) -- same shape/reasoning as
 // from_client_cache above (persisted per sender address, a confirmed
 // match cached forever, a "no" re-checked periodically so a newly-hired
@@ -743,6 +794,8 @@ module.exports = {
   getTicketMap,
   getDomainCategoryMap,
   setDomainCategoryBatch,
+  getClientLookupMap,
+  setClientLookupBatch,
   getFromInternalMap,
   setFromInternalBatch,
   listRules,

@@ -141,6 +141,104 @@ async function listInboxMessages() {
   return all;
 }
 
+// Junk Mail tab (by request, Dec 2026: "let's see if we can display the
+// Junk Mail on a new Tab") -- same shared mailbox/app-only credential as
+// listInboxMessages() above, just Graph's own well-known "junkemail"
+// folder instead of "inbox". Read-only for now (no move/categories/flag
+// support yet, unlike the real Inbox), so the select list stays minimal.
+async function listJunkMessages() {
+  const token = await getToken();
+  let url =
+    `${baseUrl()}/mailFolders/junkemail/messages` +
+    `?$top=50&$orderby=receivedDateTime desc` +
+    `&$select=id,internetMessageId,receivedDateTime,from,toRecipients,subject,hasAttachments`;
+  const all = [];
+  while (url) {
+    const res = await axios.get(url, { headers: { Authorization: `Bearer ${token}` } });
+    all.push(...res.data.value);
+    url = res.data['@odata.nextLink'] || null;
+  }
+  return all;
+}
+
+// Junk Mail tab's own action buttons (by request, Dec 2026). Confirmed
+// live research before building any of this (Dec 2026): Graph has NO
+// API at all for a mailbox's Safe/Blocked Senders list -- that's
+// EWS/Exchange Online PowerShell only, so "Block Sender"/"Block Domain"
+// below use an Inbox Rule (messageRule) instead, the closest real Graph
+// equivalent -- and the old markAsJunk/markAsNotJunk actions are
+// retired (dead since Dec 30 2025); reportMessage is their replacement.
+
+// "Set as Not Junk" -- moves the message back to Inbox and reports it to
+// Exchange's own junk filtering as not-junk in one call.
+async function reportJunkMessageNotJunk(messageId) {
+  const token = await getToken();
+  await axios.post(
+    `${baseUrl()}/messages/${encodeURIComponent(messageId)}/reportMessage`,
+    { ReportAction: 'notJunk', IsMessageMoveRequested: true },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+}
+
+let junkFolderIdCache = null;
+async function resolveJunkFolderId() {
+  if (junkFolderIdCache && Date.now() < junkFolderIdCache.expiresAt) return junkFolderIdCache.id;
+  const token = await getToken();
+  const res = await axios.get(`${baseUrl()}/mailFolders/junkemail?$select=id`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  junkFolderIdCache = { id: res.data.id, expiresAt: Date.now() + FOLDER_ID_CACHE_TTL_MS };
+  return junkFolderIdCache.id;
+}
+
+// Shared by blockJunkSender/blockJunkDomain below -- same action either
+// way (move future matching mail to Junk Email, by request, Dec 2026),
+// just a different condition. `sequence` has to be unique/ascending
+// across this mailbox's existing rules, so it's computed fresh each
+// time rather than hardcoded.
+async function createJunkBlockRule(displayName, conditions) {
+  const [token, junkFolderId] = await Promise.all([getToken(), resolveJunkFolderId()]);
+  const existing = await axios.get(`${baseUrl()}/mailFolders/inbox/messageRules?$select=sequence`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const maxSequence = (existing.data.value || []).reduce((max, r) => Math.max(max, r.sequence || 0), 0);
+  await axios.post(
+    `${baseUrl()}/mailFolders/inbox/messageRules`,
+    {
+      displayName: displayName.slice(0, 255),
+      sequence: maxSequence + 1,
+      isEnabled: true,
+      conditions,
+      actions: { moveToFolder: junkFolderId },
+    },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+}
+
+async function blockJunkSender(address) {
+  await createJunkBlockRule(`Block sender: ${address}`, { fromAddresses: [{ emailAddress: { address } }] });
+}
+
+async function blockJunkDomain(domain) {
+  // No dedicated "sender domain" condition in Graph's messageRule --
+  // senderContains is the closest real equivalent (a substring match
+  // against the From address), confirmed live research before building.
+  await createJunkBlockRule(`Block domain: ${domain}`, { senderContains: [`@${domain}`] });
+}
+
+// "Also delete the current one" (by request, Dec 2026) -- a plain move
+// to Deleted Items, same proven /move call shape as
+// restoreMessageToInbox() above, not Graph's generic DELETE verb (whose
+// exact behaviour here wasn't independently confirmed).
+async function deleteJunkMessage(messageId) {
+  const token = await getToken();
+  await axios.post(
+    `${baseUrl()}/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: 'deleteditems' },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+}
+
 // Hex approximation per Graph preset slot -- Microsoft documents the NAME
 // each preset maps to (Office.js's CategoryColor enum: preset0=Red,
 // preset1=Orange, ... preset24=DarkCranberry -- confirmed live, Dec 2026,
@@ -963,6 +1061,11 @@ async function getMyMailMessageAttachmentContent(messageId, attachmentId, delega
 module.exports = {
   helpdeskMailboxConfigured,
   listInboxMessages,
+  listJunkMessages,
+  reportJunkMessageNotJunk,
+  blockJunkSender,
+  blockJunkDomain,
+  deleteJunkMessage,
   getMessagesCategoriesAndFlagBatch,
   moveMessageToFolder,
   setMessageCategories,
