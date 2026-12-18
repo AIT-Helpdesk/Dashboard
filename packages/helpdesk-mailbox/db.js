@@ -243,6 +243,17 @@ db.exec(`
     checked_at TEXT NOT NULL
   );
 `);
+// contact_id/contact_name (by request, Dec 2026 -- "use this person as
+// the contact" for Filing's Send to Ticket) -- only ever populated for an
+// "addr:" key resolved by an EXACT contact-email match; a "domain:" key's
+// fallback match has no single contact to attribute it to and always
+// leaves these null. Same guarded-ALTER-TABLE convention as
+// learned_rules' own probable_action/default_categories additions above,
+// since this cache may already hold real rows on disk.
+const hasClientLookupContactId = db.prepare("SELECT 1 FROM pragma_table_info('client_lookup_cache') WHERE name = 'contact_id'").get();
+if (!hasClientLookupContactId) db.exec('ALTER TABLE client_lookup_cache ADD COLUMN contact_id INTEGER');
+const hasClientLookupContactName = db.prepare("SELECT 1 FROM pragma_table_info('client_lookup_cache') WHERE name = 'contact_name'").get();
+if (!hasClientLookupContactName) db.exec('ALTER TABLE client_lookup_cache ADD COLUMN contact_name TEXT');
 
 function getClientLookupMap(keys) {
   if (!keys || keys.length === 0) return {};
@@ -252,13 +263,15 @@ function getClientLookupMap(keys) {
     params[`$k${i}`] = k;
   });
   const rows = db
-    .prepare(`SELECT lookup_key, company_id, company_name, checked_at FROM client_lookup_cache WHERE lookup_key IN (${placeholders})`)
+    .prepare(`SELECT lookup_key, company_id, company_name, contact_id, contact_name, checked_at FROM client_lookup_cache WHERE lookup_key IN (${placeholders})`)
     .all(params);
   const map = {};
   const now = Date.now();
   for (const row of rows) {
     if (row.company_id === null && now - new Date(row.checked_at).getTime() > CLIENT_LOOKUP_NEGATIVE_RECHECK_MS) continue;
-    map[row.lookup_key] = row.company_id ? { companyId: row.company_id, companyName: row.company_name } : null;
+    map[row.lookup_key] = row.company_id
+      ? { companyId: row.company_id, companyName: row.company_name, contactId: row.contact_id || null, contactName: row.contact_name || null }
+      : null;
   }
   return map;
 }
@@ -266,12 +279,12 @@ function getClientLookupMap(keys) {
 function setClientLookupBatch(entries) {
   const at = new Date().toISOString();
   const stmt = db.prepare(
-    `INSERT INTO client_lookup_cache (lookup_key, company_id, company_name, checked_at)
-     VALUES ($key, $companyId, $companyName, $at)
-     ON CONFLICT(lookup_key) DO UPDATE SET company_id = excluded.company_id, company_name = excluded.company_name, checked_at = excluded.checked_at`
+    `INSERT INTO client_lookup_cache (lookup_key, company_id, company_name, contact_id, contact_name, checked_at)
+     VALUES ($key, $companyId, $companyName, $contactId, $contactName, $at)
+     ON CONFLICT(lookup_key) DO UPDATE SET company_id = excluded.company_id, company_name = excluded.company_name, contact_id = excluded.contact_id, contact_name = excluded.contact_name, checked_at = excluded.checked_at`
   );
-  for (const { key, companyId, companyName } of entries) {
-    stmt.run({ $key: key, $companyId: companyId ?? null, $companyName: companyName ?? null, $at: at });
+  for (const { key, companyId, companyName, contactId, contactName } of entries) {
+    stmt.run({ $key: key, $companyId: companyId ?? null, $companyName: companyName ?? null, $contactId: contactId ?? null, $contactName: contactName ?? null, $at: at });
   }
 }
 

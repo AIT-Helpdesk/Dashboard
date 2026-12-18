@@ -1237,7 +1237,7 @@ export function mount(container) {
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}</td>
-        <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' disabled'} /></td>
+        <td class="hdm-col-center"><input type="checkbox" class="hdm-filing-row-select" data-id="${escapeHtml(m.id)}"${filingBulkSelectEligible(m.ticket, m.client) ? '' : ' disabled'} /></td>
         <td class="hdm-col-center">
           <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>${escapeHtml(sendBtnLabel)}</button>
         </td>
@@ -1796,13 +1796,53 @@ export function mount(container) {
   function wireFilingSelectionAndSend(group, messages) {
     const selectAll = group.querySelector('.hdm-filing-select-all');
     const rowCheckboxes = () => [...group.querySelectorAll('.hdm-filing-row-select')];
-    // "Select All" only ever acts on rows with a currently-valid ticket
-    // number -- the rest are greyed out (by request, Dec 2026) precisely
-    // so they can't be bulk-selected.
+    // "Select All" only ever acts on rows filingBulkSelectEligible()
+    // above allows -- the rest are greyed out precisely so they can't
+    // be bulk-selected. "Resolved Client" means resolveClientForMessages()
+    // on the server found a match off this row's own To/From address or
+    // domain (m.client non-null) -- never the ticket-creation cascade's
+    // own "previous email in the trail" step, which Filing's Client
+    // column doesn't use at all (see that function's own comment in
+    // server.js).
     const eligibleCheckboxes = () => rowCheckboxes().filter((cb) => !cb.disabled);
     const bulkSendBtn = group.querySelector('.hdm-filing-bulk-send-btn');
 
+    // A row's own eligibility, ignoring mode-lock below -- read LIVE off
+    // its Ticket input (not m.ticket, which is only the last-SAVED
+    // value) so this stays correct while someone's mid-edit, same as
+    // syncRowControls already relied on before this was factored out.
+    function rowBaseEligible(row, m) {
+      const ticketValue = row?.querySelector('.hdm-filing-ticket-input')?.value.trim();
+      return filingBulkSelectEligible(ticketValue, m?.client);
+    }
+
+    // Keeps a single bulk action scoped to ONE Filing mailbox at a time
+    // (by request, Dec 2026 -- "if a TICKET item is chosen/ticked first
+    // then the CLOSE items checkboxes are disabled and vice-versa"): at.
+    // close rows auto-close, at.ticket rows never do, and mixing the two
+    // in one bulk batch would make that easy to get wrong. Whichever
+    // type gets ticked FIRST locks the other type's (still-unchecked)
+    // boxes out until everything's unticked again. Select All stays
+    // disabled the whole time nothing's ticked ("The top Select all box
+    // is disabled until at least one TICKET or CLOSE row is ticked"),
+    // for the same reason it can't yet know which of the two groups it
+    // would be selecting.
+    function applyModeLock() {
+      const boxes = rowCheckboxes();
+      const checkedBoxes = boxes.filter((cb) => cb.checked);
+      const mode = checkedBoxes.length > 0 ? Boolean(messages.find((x) => x.id === checkedBoxes[0].dataset.id)?.isCloseSource) : null;
+      boxes.forEach((cb) => {
+        if (cb.checked) return; // never disable a box out from under an already-made selection
+        const row = cb.closest('tr');
+        const m = messages.find((x) => x.id === cb.dataset.id);
+        const modeBlocked = mode !== null && Boolean(m?.isCloseSource) !== mode;
+        cb.disabled = !rowBaseEligible(row, m) || modeBlocked;
+      });
+      if (selectAll) selectAll.disabled = mode === null;
+    }
+
     function updateSelectionState() {
+      applyModeLock();
       const boxes = eligibleCheckboxes();
       const checked = boxes.filter((cb) => cb.checked);
       group.querySelector('.hdm-bulk-bar-count').textContent =
@@ -1876,17 +1916,22 @@ export function mount(container) {
       const sendBtn = row?.querySelector('.hdm-send-to-ticket-btn');
       const openBtn = row?.querySelector('.hdm-open-ticket-btn');
       const selectBox = row?.querySelector('.hdm-filing-row-select');
+      const m = messages.find((x) => x.id === input.dataset.id);
       const syncRowControls = (value) => {
         const valid = isValidTicketNumber(value);
         if (sendBtn) sendBtn.hidden = !valid;
         if (openBtn) openBtn.hidden = !valid;
-        if (selectBox) {
-          selectBox.disabled = !valid;
-          if (!valid && selectBox.checked) {
-            selectBox.checked = false;
-            selectBox.dispatchEvent(new Event('change'));
-          }
-        }
+        // Same filingBulkSelectEligible() rule as the initial render --
+        // a blank ticket number stays bulk-selectable (it'll create a
+        // new ticket) as long as m.client is resolved; retyping a
+        // non-blank-but-not-yet-valid number disables it either way.
+        // Un-check first if it just stopped being eligible; the actual
+        // `.disabled` flag (base eligibility AND mode-lock below) is set
+        // by updateSelectionState()'s own applyModeLock(), called here
+        // and on every row's own checkbox change alike, so the two can
+        // never drift apart.
+        if (selectBox?.checked && !filingBulkSelectEligible(value, m?.client)) selectBox.checked = false;
+        updateSelectionState();
       };
       input.addEventListener('input', () => syncRowControls(input.value));
       const saveTicket = async () => {
@@ -2046,6 +2091,55 @@ export function mount(container) {
       }
     }
 
+    // Create-and-send -- a bulk-only counterpart to sendOne() above, for
+    // a row with NO ticket number yet but a resolved Client (by request,
+    // Dec 2026 -- "a ticket can be created under that client"). There's
+    // no single-row button for this (the Ticket column's own Send to
+    // Ticket/Open buttons stay hidden without a ticket number, unchanged)
+    // -- only the bulk loop below ever calls this, since it's meant for
+    // clearing a whole batch of never-ticketed rows at once, not a
+    // one-off action. Server-side close eligibility (at.close + internal
+    // sender only -- at.ticket NEVER closes) is unchanged from Send to
+    // Ticket; see create-and-send-to-ticket's own comment in server.js.
+    async function createAndSendOne(row, m) {
+      if (!m.client) return false;
+      row.querySelectorAll('button, input').forEach((el) => (el.disabled = true));
+      try {
+        const res = await fetch(`/api/helpdesk-mailbox/filing-messages/${encodeURIComponent(m.id)}/create-and-send-to-ticket`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            internetMessageId: m.internetMessageId || null,
+            subject: m.subject || null,
+            fromAddress: m.fromAddress || null,
+            companyId: m.client.companyId,
+            // Same "exact address match only" rule as sendOne() above.
+            contactId: m.client.contactId || null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        lastFilingMessages = lastFilingMessages.filter((x) => x.id !== m.id);
+        row.remove();
+        updateSelectionState();
+        renderTabs(lastMessages || []);
+        if (data.attachments?.failed?.length || !data.moved || data.closeSkippedReason === 'external_sender') {
+          let note = `Created ticket ${data.ticketNumber}.`;
+          if (data.attachments?.failed?.length) {
+            note += ` ${data.attachments.failed.length} attachment(s) failed to upload -- check the console.`;
+          }
+          if (!data.moved) note += ' (Could not move the email to the Filed folder -- check the console.)';
+          if (data.closeSkippedReason === 'external_sender') note += ' NOT auto-closed -- not from an internal sender. Review and close manually if appropriate.';
+          alert(note);
+        }
+        return true;
+      } catch (err) {
+        row.querySelectorAll('button, input').forEach((el) => (el.disabled = false));
+        alert(`Error creating ticket: ${err.message}`);
+        return false;
+      }
+    }
+
     group.querySelectorAll('.hdm-send-to-ticket-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const row = btn.closest('tr');
@@ -2066,9 +2160,24 @@ export function mount(container) {
       const checked = rowCheckboxes().filter((cb) => cb.checked);
       if (checked.length === 0) return;
       const count = checked.length;
+      // A checked row with a blank Ticket input will CREATE a new ticket
+      // (createAndSendOne below); one with a valid ticket number attaches
+      // to that EXISTING ticket (sendOne) -- split the count so the
+      // confirm wording is accurate either way (by request, Dec 2026:
+      // "strongly remind the user that XX tickets will be created").
+      const toCreateCount = checked.filter((cb) => !(cb.closest('tr')?.querySelector('.hdm-filing-ticket-input')?.value.trim())).length;
+      const toUpdateCount = count - toCreateCount;
+      const parts = [];
+      if (toCreateCount > 0) parts.push(`<strong>${toCreateCount}</strong> new ticket${toCreateCount === 1 ? '' : 's'} will be created`);
+      if (toUpdateCount > 0) parts.push(`<strong>${toUpdateCount}</strong> existing ticket${toUpdateCount === 1 ? '' : 's'} will be updated`);
+      // Strong reminder + explicit "did you check" question, by request
+      // (Dec 2026) -- a bulk send touches this many different clients'
+      // tickets at once off the auto-resolved Client column, so this is
+      // the one place worth stopping someone to double check it, unlike
+      // the single-row Send to Ticket's own plain confirm above.
       showMoveConfirmPopup(
         bulkSendBtn,
-        `Send ${count} email${count === 1 ? '' : 's'} to their own ticket number${count === 1 ? '' : 's'}?`,
+        `This will send ${count} email${count === 1 ? '' : 's'} to ${count === 1 ? 'its' : 'their'} own ticket -- ${parts.join(' and ')}.<br><br><strong>Did you check all of the proposed client names?</strong>`,
         null,
         async () => {
           bulkSendBtn.disabled = true;
@@ -2078,18 +2187,26 @@ export function mount(container) {
           for (const cb of checked) {
             const row = cb.closest('tr');
             const m = messages.find((x) => x.id === cb.dataset.id);
-            const ticketNumber = row?.querySelector('.hdm-filing-ticket-input')?.value.trim();
-            if (!m || !isValidTicketNumber(ticketNumber)) {
+            if (!m) {
               skipped++;
               continue;
             }
-            const ok = await sendOne(row, m);
+            const ticketNumber = row?.querySelector('.hdm-filing-ticket-input')?.value.trim();
+            let ok;
+            if (isValidTicketNumber(ticketNumber)) {
+              ok = await sendOne(row, m);
+            } else if (!ticketNumber && m.client) {
+              ok = await createAndSendOne(row, m);
+            } else {
+              skipped++;
+              continue;
+            }
             if (ok) sent++;
             else failed++;
           }
           updateSelectionState();
           if (skipped > 0 || failed > 0) {
-            alert(`Sent ${sent} of ${count}. ${skipped} skipped (no valid ticket number), ${failed} failed -- check the console, or try again.`);
+            alert(`Sent ${sent} of ${count}. ${skipped} skipped (no valid ticket number and no resolved client), ${failed} failed -- check the console, or try again.`);
           }
         },
         'Send to Ticket'
@@ -5329,6 +5446,18 @@ async function getMyMailBodyPreviewText(m) {
 // the subject auto-detect, which scans a longer string).
 function isValidTicketNumber(value) {
   return /^T\d{8}\.\d{4}$/.test((value || '').trim());
+}
+
+// Filing's own Bulk Select eligibility (Dec 2026, by request) -- EITHER
+// a currently-valid ticket number (attach to that existing ticket) OR no
+// ticket number at all yet but a resolved Client (create a brand-new one
+// under that client instead) -- a non-blank but not-yet-valid ticket
+// number (still being typed, or just wrong) counts as neither, same as
+// before this change. Shared by the initial row render and the live
+// as-you-type sync below so the two can never drift apart.
+function filingBulkSelectEligible(ticketValue, client) {
+  const value = (ticketValue || '').trim();
+  return (value === '' || isValidTicketNumber(value)) && !!client;
 }
 
 function escapeHtml(str) {

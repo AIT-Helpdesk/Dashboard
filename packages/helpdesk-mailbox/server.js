@@ -1386,6 +1386,14 @@ router.post('/filing-messages/:id/send-to-ticket', express.json(), async (req, r
       }
     }
 
+    // No other field is ever touched on an EXISTING ticket here (by
+    // request, Dec 2026 -- "If a ticket number is present, the only
+    // value that will be set will be status=5 to close the ticket for
+    // CLOSE items. TICKET items with a Ticket Number will only add the
+    // email note and attachments.") -- the Contact auto-set below only
+    // ever applies to a BRAND NEW ticket, in create-and-send-to-ticket's
+    // own route, never here.
+
     const ticketColumnKey = body.internetMessageId || messageId;
     db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
     db.recordTicketAction({
@@ -1656,6 +1664,200 @@ router.post('/filing-messages/:id/create-ticket', express.json({ limit: '15mb' }
     res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError, closed, closeSkippedReason });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to create ticket (Filing):', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
+  }
+});
+
+// Filing's own bulk "no ticket yet" case (Dec 2026, by request) -- a row
+// with a resolved Client (resolveClientForMessages) but no ticket number
+// gets a brand-new ticket created here, instead of attached to an
+// existing one like Send to Ticket above. No modal -- companyId/
+// contactId come straight from client.js's own Client column
+// resolution, every other field from AT_CLOSE_CREATE_PRESET/
+// AT_TICKET_CREATE_PRESET (by this message's own source mailbox), since
+// this runs as part of a BULK action across many different clients at
+// once, with no room for a per-row form. Title is the email's own
+// Subject; description/note is the SAME latest-message-from-trail text
+// Send to Ticket above already extracts for an existing ticket.
+router.post('/filing-messages/:id/create-and-send-to-ticket', express.json(), async (req, res) => {
+  const messageId = req.params.id;
+  let source, rawId;
+  try {
+    ({ source, rawId } = parseFilingId(messageId));
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!source.configured()) {
+    return res.status(500).json({
+      error: `The Filing tab's ${source.label} mailbox is not configured -- see .env.example (${source.envHint}) and this package's README.md.`,
+    });
+  }
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
+  const body = req.body || {};
+  const companyId = body.companyId !== null && body.companyId !== undefined && body.companyId !== '' ? Number(body.companyId) : null;
+  if (!companyId) return res.status(400).json({ error: 'No resolved client for this email -- cannot create a ticket.' });
+  const preset = source.isCloseSource ? AT_CLOSE_CREATE_PRESET : AT_TICKET_CREATE_PRESET;
+  const priority = Number(preset.priority);
+  const requestedStatus = Number(preset.status);
+  if (!priority || !requestedStatus) {
+    return res.status(500).json({
+      error: `${source.isCloseSource ? 'HELPDESK_AT_CLOSE_CREATE_PRESET' : 'HELPDESK_AT_TICKET_CREATE_PRESET'} is not configured with a priority/status -- see .env.example.`,
+    });
+  }
+  const title = String(body.subject || `Email via ${source.label}`).trim().slice(0, 255);
+
+  try {
+    const client = await getClient();
+    const actor = actorFrom(req);
+    // Same as Send to Ticket/Create Ticket above -- only at.close + an
+    // internal sender ever auto-closes; at.ticket never does, whatever
+    // the preset's own status says.
+    const closeEligible = source.isCloseSource && !!body.fromAddress && extractDomain(body.fromAddress) === INTERNAL_MAIL_DOMAIN;
+    const closeSkippedReason = source.isCloseSource && !closeEligible ? 'external_sender' : null;
+    const createStatus = closeEligible || requestedStatus === TICKET_COMPLETE_STATUS_ID ? TICKET_SAFE_INTERIM_STATUS_ID : requestedStatus;
+
+    const [rawBody, rawHtml] = await Promise.all([source.getBody(rawId, delegatedToken), source.getBodyHtml(rawId, delegatedToken)]);
+    const { latest, trailCount } = splitLatestFromTrail(cleanPlainTextBody(rawBody, rawHtml));
+    const description = truncateForAutotask(latest || '(No content)', 8000);
+
+    const ticketFields = {
+      companyID: companyId,
+      title,
+      description,
+      'Process/Instructions': description,
+      priority,
+      status: createStatus,
+    };
+    if (body.contactId) ticketFields.contactID = Number(body.contactId);
+    if (TICKET_QUEUE_ID) ticketFields.queueID = TICKET_QUEUE_ID;
+    if (TICKET_SOURCE_ID) ticketFields.source = TICKET_SOURCE_ID;
+    if (preset.category) ticketFields.ticketCategory = Number(preset.category);
+    // Same "today" conversion client.js's own applyPreset()/
+    // applyAppendPreset() already do for every OTHER preset's dueDate --
+    // there's no modal here to do it client-side, so it's done here
+    // instead, the same way.
+    if (preset.dueDate === 'today') ticketFields.dueDateTime = new Date(new Date().toISOString().slice(0, 10)).toISOString();
+
+    const created = await createTicketWithCompleteRaceRetry(client, ticketFields);
+    const ticketId = created.data?.itemId;
+    if (!ticketId) throw new Error('Autotask did not return a new ticket id.');
+
+    // Same "created at a safe interim status first" race as Create
+    // Ticket above.
+    let statusCorrectionError = null;
+    let closed = false;
+    if (closeEligible) {
+      try {
+        await client.axios.patch('/Tickets', { id: ticketId, ...AT_CLOSE_PATCH_FIELDS });
+        closed = true;
+      } catch (err) {
+        console.error(`Helpdesk Inbound: Filing -- ticket ${ticketId} created but failed to close it:`, err.response?.data || err.message);
+        statusCorrectionError = err.response?.data?.error?.message || err.message || 'Failed to close the ticket.';
+      }
+    } else if (createStatus !== requestedStatus) {
+      try {
+        await client.axios.patch('/Tickets', { id: ticketId, status: requestedStatus });
+      } catch (err) {
+        console.error(`Helpdesk Inbound: Filing -- ticket ${ticketId} created but failed to correct its status to ${requestedStatus}:`, err.response?.data || err.message);
+        statusCorrectionError = err.response?.data?.error?.message || err.message || 'Failed to set the ticket to the requested status.';
+      }
+    }
+
+    const ticketRes = await client.tickets.get(ticketId);
+    const ticketNumber = ticketRes.data?.ticketNumber || null;
+
+    let noteId = null;
+    try {
+      const noteResult = await client.ticketNotes.create(ticketId, {
+        title: 'Email filed via Helpdesk Inbound - Filing',
+        description: `${description}\n\n(This email is part of a trail of ${trailCount} message${trailCount === 1 ? '' : 's'}.)`,
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+      noteId = noteResult.data?.itemId || null;
+    } catch (err) {
+      console.error(`Helpdesk Inbound: Filing -- ticket ${ticketNumber} created but failed to add the email note:`, err.response?.data || err.message);
+    }
+
+    try {
+      const [companyName, contactName] = await Promise.all([
+        getCompanyName(client, companyId),
+        body.contactId ? getContactName(client, Number(body.contactId)) : Promise.resolve(null),
+      ]);
+      const summaryLines = [
+        `Ticket created via Helpdesk Inbound (Filing bulk Send to Ticket, ${source.label}) by ${actor.name} (${actor.email}).`,
+        '',
+        'Fields set (from the preset for this mailbox -- no form, this was a bulk action):',
+        `- Company: ${companyName ? `${companyName} (#${companyId})` : `#${companyId}`}`,
+        `- Contact: ${contactName ? `${contactName} (#${ticketFields.contactID})` : '(none resolved -- Client column matched by domain only, not a specific person)'}`,
+        `- Title: ${title}`,
+        `- Priority: ${priority}`,
+        `- Status: ${requestedStatus}`,
+        `- Category: ${ticketFields.ticketCategory || '(none)'}`,
+        ...(closeEligible ? [`- Closed automatically (received via ${source.label} from an internal sender).`] : []),
+        ...(closeSkippedReason === 'external_sender' ? [`- NOTE: Sent via the ${source.label} address but NOT from an internal (@${INTERNAL_MAIL_DOMAIN}) sender, so NOT automatically closed.`] : []),
+      ];
+      db.recordTicketAction({
+        userEmail: actor.email,
+        userName: actor.name,
+        messageId,
+        internetMessageId: body.internetMessageId || null,
+        subject: body.subject || null,
+        fromAddress: body.fromAddress || null,
+        action: 'bulk-create-and-send-to-ticket',
+        ticketNumber,
+        detail: summaryLines.join('\n'),
+      });
+      await client.ticketNotes.create(ticketId, {
+        title: 'Ticket Created via Helpdesk Inbound',
+        description: summaryLines.join('\n'),
+        noteType: TICKET_NOTE_TYPE_ID,
+        publish: TICKET_ATTACHMENT_PUBLISH_ID,
+      });
+    } catch (err) {
+      console.error(`Helpdesk Inbound: Filing -- ticket ${ticketNumber} created but failed to add the operator audit note:`, err.response?.data || err.message);
+    }
+
+    const attachmentResults = await uploadEmailAttachmentsToTicket(
+      client,
+      ticketId,
+      rawId,
+      { title, ticketNumber, includeAttachments: true, noteId },
+      {
+        getRawMime: (id) => source.getRawMime(id, delegatedToken),
+        getAttachments: (id) => source.getAttachments(id, delegatedToken),
+        getAttachmentContent: (id, attId) => source.getAttachmentContent(id, attId, delegatedToken),
+      }
+    );
+
+    if (ticketNumber) {
+      const ticketColumnKey = body.internetMessageId || messageId;
+      db.setTicket(ticketColumnKey, ticketNumber, { userEmail: actor.email, userName: actor.name });
+    } else {
+      console.error(`Helpdesk Inbound: Filing -- ticket ${ticketId} created but no ticketNumber came back -- Ticket column left untouched.`);
+    }
+
+    // Same "never move when the status correction failed" reasoning as
+    // Create Ticket above.
+    let moved = true;
+    if (statusCorrectionError) {
+      moved = false;
+    } else {
+      try {
+        await source.moveToSentFolder(rawId, delegatedToken);
+      } catch (err) {
+        moved = false;
+        console.error(`Helpdesk Inbound: Filing -- ticket ${ticketNumber} created but failed to move the email to ${source.moveAfterSendEnvHint}:`, err.message);
+      }
+    }
+
+    const ticketUrl = await getTicketUrl(ticketId).catch(() => null);
+    res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError, closed, closeSkippedReason });
+  } catch (err) {
+    console.error('Helpdesk Inbound: Filing -- failed to create-and-send ticket:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
   }
 });
@@ -2480,6 +2682,22 @@ function loadPresets(namesVar, prefix) {
     .filter(Boolean);
 }
 const TICKET_PRESETS = loadPresets('HELPDESK_TICKET_PRESET_NAMES', 'HELPDESK_TICKET_PRESET_');
+// Filing's own bulk "create a ticket, no modal" flow (Dec 2026, by
+// request) -- for a row with no ticket number yet but a resolved Client,
+// a brand-new ticket is created automatically as part of bulk Send to
+// Ticket, so there's no per-row form to pick priority/status/category
+// from. Just ONE preset per mailbox (not the named-preset list
+// loadPresets() reads above, since there's only ever one of each) --
+// parsed with the exact same parseFieldValueList() the named presets
+// use, just without the extra NAMES-list indirection. The two mailboxes
+// get DIFFERENT fields by design: at.close's own ends up Complete
+// (closeEligible's existing PATCH-to-AT_CLOSE_PATCH_FIELDS race, below,
+// still runs on top of this for an internal sender), at.ticket's is a
+// normal open ticket that never auto-closes, matching every other
+// at.ticket code path on this page ("Beware, things in the at.ticket
+// mailbox DO NOT EVER CLOSE").
+const AT_CLOSE_CREATE_PRESET = parseFieldValueList(process.env.HELPDESK_AT_CLOSE_CREATE_PRESET);
+const AT_TICKET_CREATE_PRESET = parseFieldValueList(process.env.HELPDESK_AT_TICKET_CREATE_PRESET);
 // Add to Existing Ticket's own presets (by request, Dec 2026) -- a
 // SEPARATE set of .env vars from the Create Ticket ones above, since an
 // existing ticket's own status/priority/due date are what's being
@@ -3087,7 +3305,13 @@ async function resolveContactForAddresses(addresses) {
 // doesn't repeat them. No "previous email in the trail" step here
 // (unlike the ticket-creation cascade) -- fetching every row's full
 // body just to populate a table column isn't worth the cost; From/To
-// is what's already cheaply available on every row as-is.
+// is what's already cheaply available on every row as-is. Every
+// resolved result also carries contactId/contactName now (Dec 2026, by
+// request -- Filing's own Bulk Select/Send to Ticket uses these), but
+// ONLY for an exact contact-email match -- the domain fallback has no
+// single contact to attribute a whole domain to, so those two fields
+// are always null there, which is exactly how client.js tells "a real
+// person" apart from "just their domain".
 async function resolveClientForMessages(messages) {
   const candidateListByMessage = messages.map((m) =>
     [m.fromAddress, ...(m.toRecipients || []).map((r) => r.address)]
@@ -3110,6 +3334,12 @@ async function resolveClientForMessages(messages) {
   const client = await getClient();
   const companyIdsNeeded = new Set();
   const addressToCompanyId = new Map(); // uncached addresses resolved THIS pass, by exact match
+  // Contact identity (Dec 2026, by request: "use this person as the
+  // contact" on Send to Ticket) -- only ever carried for an EXACT
+  // contact-email match, never the domain fallback below, so client.js
+  // can tell the two apart (contactId present = a real person, not just
+  // a company inferred from their domain).
+  const addressToContact = new Map();
 
   if (uncachedAddresses.length > 0) {
     const remaining = new Set(uncachedAddresses);
@@ -3120,6 +3350,7 @@ async function resolveClientForMessages(messages) {
         const addr = (c[field] || '').trim().toLowerCase();
         if (!remaining.has(addr) || c.companyID === TICKET_INTERNAL_COMPANY_ID) continue;
         addressToCompanyId.set(addr, c.companyID);
+        addressToContact.set(addr, { contactId: c.id, contactName: [c.firstName, c.lastName].filter(Boolean).join(' ') || null });
         companyIdsNeeded.add(c.companyID);
         remaining.delete(addr);
       }
@@ -3179,21 +3410,27 @@ async function resolveClientForMessages(messages) {
   const companyNameById = new Map(companies.map((c) => [c.id, c.companyName]));
 
   for (const [addr, companyId] of addressToCompanyId) {
-    exactByAddress.set(addr, { companyId, companyName: companyNameById.get(companyId) || null });
+    const contact = addressToContact.get(addr);
+    exactByAddress.set(addr, {
+      companyId,
+      companyName: companyNameById.get(companyId) || null,
+      contactId: contact?.contactId ?? null,
+      contactName: contact?.contactName ?? null,
+    });
   }
   for (const d of uncachedDomains) {
     const companyId = domainByDomain.get(d);
-    if (companyId) domainByDomain.set(d, { companyId, companyName: companyNameById.get(companyId) || null });
+    if (companyId) domainByDomain.set(d, { companyId, companyName: companyNameById.get(companyId) || null, contactId: null, contactName: null });
   }
 
   const newCacheEntries = [];
   for (const a of uncachedAddresses) {
     const v = exactByAddress.get(a) || null;
-    newCacheEntries.push({ key: `addr:${a}`, companyId: v?.companyId ?? null, companyName: v?.companyName ?? null });
+    newCacheEntries.push({ key: `addr:${a}`, companyId: v?.companyId ?? null, companyName: v?.companyName ?? null, contactId: v?.contactId ?? null, contactName: v?.contactName ?? null });
   }
   for (const d of uncachedDomains) {
     const v = domainByDomain.get(d) || null;
-    newCacheEntries.push({ key: `domain:${d}`, companyId: v?.companyId ?? null, companyName: v?.companyName ?? null });
+    newCacheEntries.push({ key: `domain:${d}`, companyId: v?.companyId ?? null, companyName: v?.companyName ?? null, contactId: null, contactName: null });
   }
   if (newCacheEntries.length > 0) db.setClientLookupBatch(newCacheEntries);
 
