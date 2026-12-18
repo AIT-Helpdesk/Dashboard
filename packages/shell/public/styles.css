@@ -13817,19 +13817,16 @@ tr.accrued-time-yellow-row th {
   margin-top: 0.3rem;
 }
 /* Surrounds Mail Domain Protection + Mail Domain Protection Monitoring
-   together, on screen only, by request -- a visual flag that both
-   commonly need manual attention (an unresolved IT Glue domain; the
-   EasyDMARC values themselves). Becomes one flex item inside the
-   Cybersecurity Systems grid, the 2 cards laid out side by side (wrapping
-   on a narrow screen) within it. */
+   together. No longer flagged with the red/pink alert-box styling that used
+   to wrap this (removed by request -- "we don't need the red box around
+   this any more", now that EasyDMARC/IT Glue domain resolution is working
+   properly instead of commonly needing manual attention). Still one flex
+   item inside the Cybersecurity Systems grid, the 2 cards laid out side by
+   side (wrapping on a narrow screen) within it. */
 .live-reports-domain-protection-alert {
   display: flex;
   flex-wrap: wrap;
   gap: 1rem;
-  padding: 0.75rem;
-  background: #fee2e2;
-  border: 1px solid #fca5a5;
-  border-radius: 10px;
 }
 /* "Include in PDF" tick boxes, by request -- ticked by default, sitting
    right next to the heading of whatever they include/exclude (by

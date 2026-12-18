@@ -894,12 +894,12 @@ function vendorSummariesHtml(vendors) {
   // the same section. Mail Domain Protection DNS Check and Mail Domain
   // Protection Monitoring (both live now -- loadEmailDomainProtection()/
   // loadMailDomainProtection() below each fill in their own placeholder
-  // slot once their own fetch resolves) sit together inside their own
-  // light-red surrounding box, on screen only, by request -- both commonly
-  // need manual attention (an unresolved IT Glue domain; a domain
-  // EasyDMARC doesn't track yet), so the shared box is a visual flag for
-  // that, not a PDF concept (pdf-template.js's own drawCybersecurityLayers()
-  // just packs them as 2 plain cards like everything else there).
+  // slot once their own fetch resolves) sit together inside the same
+  // .live-reports-domain-protection-alert wrapper (no longer styled as a
+  // red/pink alert box -- see that class's own comment in styles.css --
+  // just a shared flex grouping now), not a PDF concept
+  // (pdf-template.js's own drawCybersecurityLayers() just packs them as 2
+  // plain cards like everything else there).
   // id/class repeated here (not just on the loading placeholder in the main
   // template) because loadVendorSummaries() below replaces that placeholder
   // WHOLESALE (vendorEl.outerHTML = ...), so this returned string is the
