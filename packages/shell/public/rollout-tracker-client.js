@@ -753,6 +753,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
         <thead>
           <tr class="shaded-row">
             <th>${escapeHtml(rowNoun)} (<span class="rt-visible-count"></span>/${totalRows})</th>
+            <th>Last Action</th>
             ${columns
               .map(
                 (col) =>
@@ -762,6 +763,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
           </tr>
           <tr class="rt-filter-row">
             <th><input type="text" class="rt-row-filter-input" placeholder="e.g. Acme* (wildcards with *)" value="${escapeHtml(rowNameFilterText)}" /></th>
+            <th></th>
             ${columns
               .map(
                 (col) =>
@@ -863,6 +865,28 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
     // mid-edit). currentVisibleRowIds is updated here so the column bulk-
     // update button (wireBulkColumnButtons below) always reflects
     // whatever's actually on screen right now.
+    // "Last Action" column -- column 2, by request ("add a column to the
+    // Rollout Tracker pages (add as column 2)... show the User first name
+    // and a date of the last action performed on any column for that row.
+    // Do not include initial creation. Leave those untouched entries
+    // blank"). Read-only, synthetic (not a real `columns` entry -- see
+    // renderGrid()'s own hardcoded <th>Last Action</th>, not a
+    // columns.map() iteration), so it never gets a bulk-set gear button, a
+    // filter-row cell, rename/delete buttons, drag-reorder, or a CSV-export
+    // column -- none of those apply to a value this grid doesn't actually
+    // store. First-name split follows the same convention
+    // helpdesk-mailbox/server.js's own actorFirstName derivation uses
+    // (first whitespace-separated token of the full session display name).
+    // row.lastAction is null for a row never touched since creation --
+    // getLastActionPerRow() in rollout-tracker-db.js already excludes each
+    // cell's own creation/seed event, so null here genuinely means
+    // untouched, not just "no audit data yet".
+    function lastActionCellHtml(lastAction) {
+      if (!lastAction) return '';
+      const firstName = (lastAction.changedByName || '').trim().split(/\s+/)[0] || lastAction.changedByName;
+      return `<span title="${escapeHtml(lastAction.changedByName)} -- ${escapeHtml(formatDateTime(lastAction.changedAt))}">${escapeHtml(firstName)} &middot; ${escapeHtml(formatDateOnly(lastAction.changedAt))}</span>`;
+    }
+
     function renderTbodyRows(columns, allRows) {
       const table = gridContainer.querySelector('table');
       if (!table) return;
@@ -883,11 +907,12 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
                 ${escapeHtml(row.name)}
                 ${row.kind === 'simple' && !row.isTextRow ? ` <button type="button" class="rt-bulk-row-btn" data-row-id="${row.id}" title="Set every column in this row to the same value">⚙</button>` : ''}
               </td>
+              <td class="rt-last-action-cell">${lastActionCellHtml(row.lastAction)}</td>
               ${columns.map((col) => masterCellHtml(row, col)).join('')}
             </tr>`
               )
               .join('')
-          : `<tr><td colspan="${columns.length + 1}" class="status">No ${rowNoun.toLowerCase()}s matching these filters.</td></tr>`;
+          : `<tr><td colspan="${columns.length + 2}" class="status">No ${rowNoun.toLowerCase()}s matching these filters.</td></tr>`;
       // Only the buttons that live INSIDE tbody rows (and so get
       // destroyed/recreated every time this runs) need re-wiring here --
       // see renderGrid()'s own comment for why wireCellInteractions/
@@ -2652,6 +2677,14 @@ function isBlankHtml(html) {
 function formatDateTime(iso) {
   if (!iso) return '';
   return new Date(iso).toLocaleString();
+}
+
+// Date only, no time -- by request, for the "Last Action" column's own
+// visible text (lastActionCellHtml below) -- its hover tooltip still uses
+// formatDateTime() above for the full timestamp.
+function formatDateOnly(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString();
 }
 
 // Same wildcard semantics as @dashboard/autotask-client's own

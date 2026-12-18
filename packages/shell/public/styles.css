@@ -3139,16 +3139,17 @@ h1 {
   display: grid;
   grid-template-columns: max-content 2fr 3fr;
   gap: 1rem;
-  /* Was grid's own default (stretch) -- Time Zones' 5 fixed clock tiles
-     are routinely taller than Subscriptions Expiring's own capped
-     15rem list (.tt-list's own max-height, above), so stretch forced
-     Subscriptions Expiring's box taller than its real content and the
-     flex-grow .tt-column-body (below) pushed its "Show All..." footer
-     all the way down to match -- leaving dead space between the
-     scrollbar and the button for no reason. start lets each column size
-     to its own real content instead; Scorecards (3rd column) doesn't
-     rely on stretch for anything, so this doesn't touch its look. */
-  align-items: start;
+  /* Back to grid's own default (by request, Dec 2026 -- "have the
+     Subscriptions Expiring section use the available space down to
+     where the clocks end"), now paired with .tt-list's own height:100%
+     below instead of its old fixed 15rem cap -- Subscriptions
+     Expiring's box stretches to match Time Zones' column height, and
+     the list itself fills that height (more rows visible before it
+     needs to scroll) rather than leaving dead space between a short,
+     capped list and the "Show All..." footer the way plain stretch
+     used to (see the removed comment this replaced). Scorecards (3rd
+     column) doesn't rely on this for anything either way. */
+  align-items: stretch;
 }
 #tt-columns {
   display: contents;
@@ -3299,10 +3300,9 @@ h1 {
   overflow-y: visible;
 }
 /* Flex column so the heading/body/footer stack vertically. .tt-column-body
-   (below) is flex: 1 -- harmless now that .tt-columns uses align-items:
-   start (its own comment, above) instead of grid's default stretch, since
-   there's no longer any extra height for it to grow into; kept rather
-   than removed in case something later needs it to grow again. */
+   (below) is flex: 1, which is what gives it (and in turn .tt-list's own
+   height: 100%) a real height to fill now that .tt-columns is back to
+   grid's default stretch (its own comment, above). */
 .tt-column {
   display: flex;
   flex-direction: column;
@@ -3377,11 +3377,16 @@ h1 {
   flex-direction: column;
   gap: 0.6rem;
   /* A column can legitimately run to dozens of rows (overdue service
-     calls, expiring subscriptions) -- cap the column's own height and let
-     it scroll internally rather than stretching the whole row to match
-     it. Same .tt-list class is shared by every ttColumn()-built <ul>
-     (client.js), so this one cap applies uniformly, by request. */
-  max-height: 15rem;
+     calls, expiring subscriptions) -- scroll internally rather than
+     stretching the whole row to match it. Used to be a flat 15rem cap
+     regardless of the row's own height; now fills whatever height
+     .tt-columns' own stretch (above) gives this column instead, so
+     Subscriptions Expiring reaches down to Time Zones' own height
+     before it needs to scroll (by request, Dec 2026). Service Calls
+     overrides this back to none/visible already (.wo-sc-wrap .tt-list,
+     below), so this only actually changes Subscriptions Expiring in
+     practice -- it's the only other ttColumn()-built list on this page. */
+  height: 100%;
   overflow-y: auto;
 }
 .tt-list li {
@@ -7034,6 +7039,22 @@ tr.row-text-highlight-blue td {
   text-align: left;
   white-space: nowrap;
   max-width: none;
+}
+
+/* "Last Action" column (column 2 on both the shared Rollout Tracker
+   engine's own .rt-table AND tc-elite-rollout's bespoke .tcr-table,
+   hence the explicit `td.rt-last-action-cell` compound selectors below --
+   plain .rt-last-action-cell alone would lose to .rt-table td/.tcr-table
+   td's own higher specificity) -- by request, read-only, muted so it
+   doesn't compete visually with the real status cells either side of
+   it. Left-aligned/no-wrap like the row-name column, since it holds
+   "Firstname · date" text, not a centered status symbol. */
+.rt-table td.rt-last-action-cell,
+.tcr-table td.rt-last-action-cell {
+  text-align: left;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.75rem;
 }
 
 /* Sticky header row, by request -- every generated tracker can run long

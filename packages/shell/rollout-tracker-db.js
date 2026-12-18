@@ -1442,6 +1442,89 @@ function createRolloutTrackerDb(dbPath) {
     }
   }
 
+  // Per-row "last action" -- by request ("add a column... show the User
+  // first name and a date of the last action performed on any column for
+  // that row. Do not include initial creation. Leave those untouched
+  // entries blank"), later extended by request ("Subrow edits should count
+  // too") to also cover a compound row's own sub-row detail sheet. Covers
+  // FOUR cell shapes: a direct column cell and a compound-column stage
+  // cell (both carry row_id directly), plus a sub-row's status cell and a
+  // sub-row's own sub_row_column text cell (both carry sub_row_id instead
+  // of row_id -- attributed back to the parent row via sub_rows.
+  // parent_row_id, in the LEFT JOIN below). Deliberately NOT a plain
+  // row-level event with no cell at all -- a row/sub-row RENAME (row_id or
+  // sub_row_id alone, no column_id/stage_id/sub_row_column_id), or a
+  // sub-row/sub_row_column being CREATED (row_id + sub_row_id, or
+  // row_id + sub_row_column_id, with no column_id/stage_id of its own) --
+  // same "a label changing isn't a column value changing" reasoning a
+  // plain row rename was already excluded under before sub-rows were in
+  // scope at all.
+  //
+  // "Initial creation" is excluded per CELL, not via a single flag --
+  // there's no entity_type marker to key off (unlike tc-elite-rollout's own
+  // audit_log), and a text-type column/stage/sub_row_column's own
+  // `old_status` is always null on every edit (the value lives in
+  // `reason`), so an `old_status IS NULL` check can't tell a text cell's
+  // creation from a later real edit. The reliable, type-agnostic rule:
+  // every cell (one row_id + column_id, one row_id + stage_id, one
+  // sub_row_id + column_id, or one sub_row_id + sub_row_column_id pair)
+  // gets exactly one audit_log row at creation time, always written before
+  // any real edit can reach it (see seedOneStageStatus/seedOneSubRowStatus/
+  // seedOneSubRowColumnValue/seedNewRow/seedNewColumn above) -- so the
+  // chronologically-FIRST audit_log row for a given cell is always that
+  // seed event. The CASE expression below builds one text key per cell
+  // shape (prefixed so a column id and a stage id, or a direct row_id and
+  // a sub_row_id, can never collide with each other); ROW_NUMBER()
+  // partitioned on that key (ordered by changed_at, id as a tiebreaker for
+  // same-millisecond seed rows written in one transaction) finds the seed
+  // row. Dropping seq=1 per cell, then taking the most recent survivor per
+  // ATTRIBUTED row (a sub-row's edits roll up to its own parent_row_id),
+  // is "last action excluding creation" -- a row with nothing left after
+  // that drop (never genuinely touched since creation, on its own cells OR
+  // any of its sub-rows' cells) correctly has no entry at all, which
+  // callers read as blank.
+  function getLastActionPerRow() {
+    const sql = `
+      WITH cell_audit AS (
+        SELECT
+          COALESCE(a.row_id, sr.parent_row_id) AS attributed_row_id,
+          a.changed_at,
+          a.changed_by_name,
+          a.id,
+          ROW_NUMBER() OVER (
+            PARTITION BY
+              CASE
+                WHEN a.row_id IS NOT NULL AND a.column_id IS NOT NULL THEN 'col:' || a.row_id || ':' || a.column_id
+                WHEN a.row_id IS NOT NULL AND a.stage_id IS NOT NULL THEN 'stage:' || a.row_id || ':' || a.stage_id
+                WHEN a.sub_row_id IS NOT NULL AND a.column_id IS NOT NULL THEN 'subcol:' || a.sub_row_id || ':' || a.column_id
+                WHEN a.sub_row_id IS NOT NULL AND a.sub_row_column_id IS NOT NULL THEN 'subtext:' || a.sub_row_id || ':' || a.sub_row_column_id
+              END
+            ORDER BY a.changed_at ASC, a.id ASC
+          ) AS seq
+        FROM audit_log a
+        LEFT JOIN sub_rows sr ON sr.id = a.sub_row_id
+        WHERE
+          (a.row_id IS NOT NULL AND (a.column_id IS NOT NULL OR a.stage_id IS NOT NULL))
+          OR (a.sub_row_id IS NOT NULL AND (a.column_id IS NOT NULL OR a.sub_row_column_id IS NOT NULL))
+      ),
+      non_creation AS (
+        SELECT
+          attributed_row_id,
+          changed_at,
+          changed_by_name,
+          ROW_NUMBER() OVER (PARTITION BY attributed_row_id ORDER BY changed_at DESC, id DESC) AS rn
+        FROM cell_audit
+        WHERE seq > 1
+      )
+      SELECT attributed_row_id AS row_id, changed_at, changed_by_name FROM non_creation WHERE rn = 1
+    `;
+    const map = new Map();
+    for (const r of db.prepare(sql).all()) {
+      map.set(r.row_id, { changedAt: r.changed_at, changedByName: r.changed_by_name });
+    }
+    return map;
+  }
+
   // The master grid -- every row x every column's current status, shaped
   // the same way tc-elite-rollout/server.js's own GET / already shapes
   // its response (columns[] carrying `kind`/`cellType`, rows[] now also
@@ -1465,7 +1548,15 @@ function createRolloutTrackerDb(dbPath) {
       if (!cellsByRow.has(cell.row_id)) cellsByRow.set(cell.row_id, {});
       cellsByRow.get(cell.row_id)[cell.column_id] = { status: cell.status, reason: cell.reason };
     }
-    const rows = rowRows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, isTextRow: !!r.is_text_row, cells: cellsByRow.get(r.id) || {} }));
+    const lastActionByRow = getLastActionPerRow();
+    const rows = rowRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      kind: r.kind,
+      isTextRow: !!r.is_text_row,
+      cells: cellsByRow.get(r.id) || {},
+      lastAction: lastActionByRow.get(r.id) || null,
+    }));
     return { columns: columns.map((c) => ({ id: c.id, key: c.key, label: c.label, kind: c.kind, cellType: c.cell_type })), rows, totalRows: rows.length };
   }
 

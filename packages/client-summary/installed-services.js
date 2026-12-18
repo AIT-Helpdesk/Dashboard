@@ -6,6 +6,8 @@ const { hasAutoElevateCredentials, findCompanyMatch: findAutoElevateMatch } = re
 const { hasHuntressCredentials, findOrganizationMatch: findHuntressMatch } = require('./huntress.js');
 const { hasRewstCredentials, findCustomerMatch: findRewstMatch } = require('./rewst.js');
 const { hasInkyCredentials, findTeamMatch: findInkyMatch } = require('./inky.js');
+const easydmarc = require('@dashboard/easydmarc-client');
+const { hasDarkWebCredentials, findOrganizationMatch: findDarkWebMatch, findDomainMonitorCount } = require('./darkweb.js');
 
 // Resolved once at server start, from the central shell reference table --
 // not hardcoded as a literal string, same convention live-reports/server.js
@@ -69,10 +71,16 @@ async function findSaasAlertsCustomerId(companyId, force) {
 //     that side) -- "installed: false" below can mean either genuinely not
 //     a SaaS Protection client, or a name that didn't line up well enough to
 //     match confidently; this can't currently tell those two apart.
-// Dark Web ID is left out for now -- by request -- it has no live
-// subscription API, only sparse manually-parsed monthly report files for a
-// handful of clients, which isn't a reliable "installed or not" signal for
-// the whole client base. INKY (Email
+// Bullphish ID / Dark Web ID (both ID Agent/Kaseya products, confirmed live
+// against the real account's own in-product API docs -- see ./darkweb.js's
+// own header comment) share ONE organization match below
+// (findDarkWebOrganizationMatch()) -- Bullphish's own subscription flags
+// live right on that same OrganizationModel record (subscriptions.
+// bullphish_simulation/bullphish_training), so there's no separate
+// Bullphish vendor file or API call at all, just a second badge derived
+// from the one Dark Web ID match. NOT sourced from @dashboard/tc-elite-
+// rollout's own staff-maintained tracker, same "would be circular" reasoning
+// the AutoElevate/Huntress comment below already gives. INKY (Email
 // Security) DOES now have a live API (confirmed working this session) --
 // see ./inky.js's own findTeamMatch(), a NAME match against INKY's own
 // Teams list, same reasoning/convention as every other vendor below.
@@ -104,6 +112,71 @@ async function findSaasProtectionMatch(company) {
   return (udfValue && (await saasProtectionRouter.findDomainMatchExact(udfValue))) || saasProtectionRouter.findDomainMatch(company.companyName);
 }
 
+// Companies.webAddress -> a bare domain ("https://www.pacgold.com.au/" ->
+// "pacgold.com.au") -- EasyDMARC is tracked per-domain, not per-company-name
+// like every other vendor above, so this is the one match in this file that
+// isn't a name/UDF lookup. Returns null for a blank/unparsable webAddress
+// rather than guessing.
+function extractDomainFromWebAddress(webAddress) {
+  const raw = (webAddress || '').trim();
+  if (!raw) return null;
+  const withoutProtocol = raw.replace(/^[a-z]+:\/\//i, '');
+  const host = withoutProtocol.split('/')[0].split(':')[0].replace(/^www\./i, '').toLowerCase();
+  return host || null;
+}
+
+// EasyDMARC: ./packages/easydmarc-client's own getDomainOverview() -- a
+// DOMAIN match (Companies.webAddress), not a company-name match like every
+// other vendor above, since EasyDMARC has no concept of a customer name at
+// all, only domains it tracks. "not-configured" until EASYDMARC_API_CLIENT_ID/
+// EASYDMARC_API_SECRET are both set, same convention as every other vendor;
+// a company with no webAddress on file is its own "no-domain" status (not a
+// false "No") since there's nothing to check.
+async function findEasyDmarcMatch(company) {
+  const domain = extractDomainFromWebAddress(company.webAddress);
+  if (!domain) return { status: 'no-domain' };
+  const overview = await easydmarc.getDomainOverview(domain);
+  return { status: 'ok', domain, installed: overview !== null };
+}
+
+// Dark Web ID: ./darkweb.js's own findOrganizationMatch() -- a NAME match
+// against Dark Web ID's own Organizations (same reasoning/shape as
+// Huntress's own findOrganizationMatch(), including the same distinct
+// "ambiguous" state for a multi-location franchise). Called ONCE and shared
+// by both the darkWeb and bullphish result keys below -- see this section's
+// own header comment for why Bullphish needs no separate match of its own.
+async function findDarkWebOrganizationMatch(company) {
+  return findDarkWebMatch(company.companyName);
+}
+
+// Shapes one findDarkWebOrganizationMatch() result into the darkWeb badge's
+// own {status, installed, domainCount} shape -- "installed" means this
+// organization has at least one domain actually under watch (see
+// darkweb.js's own findDomainMonitorCount() comment), not just an
+// organization record existing. The domain-monitor count is a SECOND, live,
+// per-organization call (only made for a real match) -- same "fine for
+// Client Summary, worth skipping for TC Services' bulk fan-out" reasoning
+// SaaS Protection's own billable-seat count uses below, via the same
+// `includeDomainMonitorCount` flag.
+async function buildDarkWebResult(matchResult, includeDomainMonitorCount) {
+  if (matchResult.status === 'none') return { status: 'ok', installed: false };
+  if (matchResult.status === 'ambiguous') return { status: 'ambiguous', candidateCount: matchResult.candidateCount };
+  const domainCount = includeDomainMonitorCount ? await findDomainMonitorCount(matchResult.organization.id) : null;
+  return { status: 'ok', installed: domainCount === null ? true : domainCount > 0, domainCount };
+}
+
+// Shapes the SAME findDarkWebOrganizationMatch() result into the bullphish
+// badge's own shape -- "installed" here means either subscription flag
+// (simulation or training) is true on the matched organization's own
+// record; no live Dark Web ID coverage to speak of (status 'none') reads as
+// a plain "not installed" the same way every other vendor badge does.
+function buildBullphishResult(matchResult) {
+  if (matchResult.status === 'none') return { status: 'ok', installed: false };
+  if (matchResult.status === 'ambiguous') return { status: 'ambiguous', candidateCount: matchResult.candidateCount };
+  const subs = matchResult.organization.subscriptions || {};
+  return { status: 'ok', installed: !!(subs.bullphish_simulation || subs.bullphish_training), simulation: !!subs.bullphish_simulation, training: !!subs.bullphish_training };
+}
+
 // `includeBillableSeatCount` defaults to true (Client Summary's own
 // single-client page, unaffected either way) -- TC Elite Services/TC
 // Services passes false, by request ("we aren't showing the billable
@@ -117,7 +190,7 @@ async function findSaasProtectionMatch(company) {
 // companies, for a number that page only ever surfaced in a hover
 // tooltip, never as visible text.
 async function buildInstalledServices(company, { includeBillableSeatCount = true } = {}) {
-  const [saasAlertsCustomerId, saasProtectionMatch, inkyMatch, dattoEdrMatches, autoElevateMatch, huntressMatch, rewstMatch] = await Promise.all([
+  const [saasAlertsCustomerId, saasProtectionMatch, inkyMatch, dattoEdrMatches, autoElevateMatch, huntressMatch, rewstMatch, easyDmarcResult] = await Promise.all([
     findSaasAlertsCustomerId(company.id),
     findSaasProtectionMatch(company),
     hasInkyCredentials() ? findInkyMatch(company.companyName) : Promise.resolve(undefined),
@@ -125,6 +198,7 @@ async function buildInstalledServices(company, { includeBillableSeatCount = true
     hasAutoElevateCredentials() ? findAutoElevateMatch(company.companyName) : Promise.resolve(undefined),
     hasHuntressCredentials() ? findHuntressMatch(company.companyName) : Promise.resolve(undefined),
     hasRewstCredentials() ? findRewstMatch(company.companyName) : Promise.resolve(undefined),
+    easydmarc.hasCredentials() ? findEasyDmarcMatch(company) : Promise.resolve(undefined),
   ]);
   // SaaS Protection's own billable-seat count needs a SECOND live call
   // (per-customer /seats, not the bulk /domains list findDomainMatch()
@@ -176,6 +250,7 @@ async function buildInstalledServices(company, { includeBillableSeatCount = true
       rewstMatch === undefined
         ? { status: 'not-configured' }
         : { status: 'ok', installed: rewstMatch !== null, rewstCompanyName: rewstMatch ? rewstMatch.company_name : null },
+    easyDmarc: easyDmarcResult === undefined ? { status: 'not-configured' } : easyDmarcResult,
   };
 }
 
@@ -257,6 +332,10 @@ async function checkInstalledService(key, company) {
         if (!hasRewstCredentials()) return { status: 'not-configured' };
         const match = await findRewstMatch(company.companyName);
         return { status: 'ok', installed: match !== null, rewstCompanyName: match ? match.company_name : null };
+      }
+      case 'easyDmarc': {
+        if (!easydmarc.hasCredentials()) return { status: 'not-configured' };
+        return findEasyDmarcMatch(company);
       }
       default:
         throw new Error(`Unknown service check "${key}".`);

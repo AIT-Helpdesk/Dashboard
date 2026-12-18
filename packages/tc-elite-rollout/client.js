@@ -332,6 +332,7 @@ export function mount(container) {
       <thead>
         <tr class="shaded-row">
           <th>Client (${clients.length}/${totalClients})</th>
+          <th>Last Action</th>
           ${columns.map((col) => `<th>${col.kind === 'simple' ? `<button type="button" class="tcr-bulk-col-btn" data-column-id="${col.id}" title="Set every currently visible client in this column to the same value">⚙</button> ` : ''}${escapeHtml(col.label)}</th>`).join('')}
         </tr>
       </thead>
@@ -341,6 +342,7 @@ export function mount(container) {
             (client) => `
           <tr>
             <td><button type="button" class="tcr-bulk-row-btn" data-client-id="${client.id}" title="Set every column in this row to the same value">⚙</button> <button type="button" class="tcr-rename-btn" data-client-id="${client.id}" data-client-name="${escapeHtml(client.name)}" title="Rename client">${RENAME_ICON_SVG}</button> ${escapeHtml(client.name)}</td>
+            <td class="rt-last-action-cell">${lastActionCellHtml(client.lastAction)}</td>
             ${columns.map((col) => masterCellHtml(client, col)).join('')}
           </tr>`
           )
@@ -353,6 +355,21 @@ export function mount(container) {
     wireBulkRowButtons(table, 'master');
     wireBulkColumnButtons(table, 'master');
     wireRenameButtons(table);
+  }
+
+  // "Last Action" column -- column 2, by request ("add a column to the
+  // Rollout Tracker pages (add as column 2)... show the User first name
+  // and a date of the last action performed on any column for that row.
+  // Do not include initial creation. Leave those untouched entries
+  // blank"), ported to this page's own bespoke grid the same way
+  // @dashboard/shell/public/rollout-tracker-client.js's own
+  // lastActionCellHtml() does for the generated trackers -- read-only,
+  // synthetic (not a real `columns` entry), so it never gets a bulk-set
+  // gear button or any of the real columns' own edit affordances.
+  function lastActionCellHtml(lastAction) {
+    if (!lastAction) return '';
+    const firstName = (lastAction.changedByName || '').trim().split(/\s+/)[0] || lastAction.changedByName;
+    return `<span title="${escapeHtml(lastAction.changedByName)} -- ${escapeHtml(formatDateTime(lastAction.changedAt))}">${escapeHtml(firstName)} &middot; ${escapeHtml(formatDateOnly(lastAction.changedAt))}</span>`;
   }
 
   function masterCellHtml(client, col) {
@@ -1110,6 +1127,14 @@ export function mount(container) {
 function formatDateTime(iso) {
   if (!iso) return '';
   return new Date(iso).toLocaleString();
+}
+
+// Date only, no time -- by request, for the "Last Action" column's own
+// visible text (lastActionCellHtml above) -- its hover tooltip still uses
+// formatDateTime() above for the full timestamp.
+function formatDateOnly(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString();
 }
 
 function escapeHtml(str) {

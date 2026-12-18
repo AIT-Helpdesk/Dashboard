@@ -260,6 +260,13 @@ export function mount(container) {
       services.rewst.status === 'not-configured'
         ? { label: 'Rewst', installed: null }
         : { label: 'Rewst', installed: services.rewst.installed, detail: services.rewst.rewstCompanyName ? `Rewst: ${services.rewst.rewstCompanyName}` : null },
+      // "no-domain" (no Companies.webAddress on file) is its own grey/
+      // unknown state, same as "not-configured" -- see Client Summary's
+      // own buildServiceItem() comment for why EasyDMARC needs a domain,
+      // not a company name, to check at all.
+      services.easyDmarc.status === 'not-configured' || services.easyDmarc.status === 'no-domain'
+        ? { label: 'EasyDMARC', installed: null, detail: services.easyDmarc.status === 'no-domain' ? 'No website/domain on file to check' : null }
+        : { label: 'EasyDMARC', installed: services.easyDmarc.installed, detail: services.easyDmarc.domain ? `EasyDMARC: ${services.easyDmarc.domain}` : null },
     ];
 
     // "ambiguous" (orange/yellow -- multiple real matches, not a plain

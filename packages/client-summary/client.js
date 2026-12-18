@@ -395,6 +395,7 @@ export function mount(container) {
     { key: 'autoElevate', label: 'AutoElevate' },
     { key: 'huntress', label: 'Huntress' },
     { key: 'rewst', label: 'Rewst' },
+    { key: 'easyDmarc', label: 'EasyDMARC' },
   ];
   let installedServicesCache = null; // { companyId, items: { [key]: item } }
 
@@ -436,6 +437,14 @@ export function mount(container) {
       // one Rewst workflow this reuses (see server.js's own comment).
       case 'rewst':
         return result.status === 'not-configured' ? { label, installed: null } : { label, installed: result.installed, detail: result.rewstCompanyName ? `Rewst: ${result.rewstCompanyName}` : null };
+      // "no-domain" (no Companies.webAddress on file to check) is its own
+      // grey/unknown state, same as "not-configured" -- EasyDMARC is a
+      // domain match, not a company-name match like every other vendor
+      // here, so there's genuinely nothing to check without one.
+      case 'easyDmarc':
+        return result.status === 'not-configured' || result.status === 'no-domain'
+          ? { label, installed: null, detail: result.status === 'no-domain' ? 'No website/domain on file to check' : null }
+          : { label, installed: result.installed, detail: result.domain ? `EasyDMARC: ${result.domain}` : null };
       default:
         return { label, installed: null };
     }

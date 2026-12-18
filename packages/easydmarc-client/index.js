@@ -15,6 +15,14 @@ const axios = require('axios');
 const { EASYDMARC_API_CLIENT_ID: CLIENT_ID, EASYDMARC_API_SECRET: CLIENT_SECRET } = process.env;
 const BASE_URL = 'https://api2.easydmarc.com';
 
+// Same "quietly not there" convention every other vendor credential check on
+// this dashboard uses (hasHuntressCredentials(), hasRewstCredentials(), etc)
+// -- lets a caller show "not-configured" instead of a false "No" when these
+// two env vars simply aren't set yet.
+function hasCredentials() {
+  return !!(CLIENT_ID && CLIENT_SECRET);
+}
+
 let tokenCache = null; // { token, organizationId, expiresAt }
 
 // Token lifetime is short (expires_in: 300s / 5 minutes, confirmed live --
@@ -211,4 +219,4 @@ async function getDomainOverview(domainName) {
   return map.get(needle) || null;
 }
 
-module.exports = { getDomainOverview, getAllDomainsOverview, listWorkspaces, getDmarcAggregateOverview };
+module.exports = { getDomainOverview, getAllDomainsOverview, listWorkspaces, getDmarcAggregateOverview, hasCredentials };

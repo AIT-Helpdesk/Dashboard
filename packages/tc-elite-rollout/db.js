@@ -258,6 +258,62 @@ function recordAudit({ entityType, clientId = null, columnId = null, stageId = n
   });
 }
 
+// Per-client "last action" -- the same aggregate
+// @dashboard/shell/rollout-tracker-db.js's own getLastActionPerRow() computes
+// for the generated trackers, ported here since this page predates that
+// shared engine and keeps its own independent schema/queries (see this
+// file's own header comment). By request ("add a column to the Rollout
+// Tracker pages (add as column 2)... show the User first name and a date
+// of the last action performed on any column for that row. Do not include
+// initial creation. Leave those untouched entries blank").
+//
+// Scoped to 'cell' and 'stage_cell' audit rows only (both always carry
+// client_id -- 'client' entity_type rows, e.g. a rename, carry client_id
+// with column_id AND stage_id both null and so fall outside this query's
+// WHERE clause already, same exclusion the shared engine's row-level-only
+// events get). "Initial creation" is excluded per CELL, not via
+// entity_type (seeding and a later real edit both write the same
+// entity_type, 'cell'/'stage_cell' -- there's no separate marker, and a
+// text-type stage's own old_status is always null on every edit, same
+// "can't use old_status IS NULL" problem the shared engine's own comment
+// explains). Same type-agnostic rule instead: the chronologically-FIRST
+// audit_log row for one (client_id, column_id, stage_id) cell is always
+// its seed event (seedNewClient/seedNewColumn/seedOneStageStatus always
+// write exactly one, before any real edit can reach it) -- partition per
+// cell, drop seq=1, then take the most recent survivor per client_id.
+function getLastActionPerClient() {
+  const sql = `
+    WITH cell_audit AS (
+      SELECT
+        client_id,
+        changed_at,
+        changed_by_name,
+        id,
+        ROW_NUMBER() OVER (
+          PARTITION BY client_id, column_id, stage_id
+          ORDER BY changed_at ASC, id ASC
+        ) AS seq
+      FROM audit_log
+      WHERE client_id IS NOT NULL AND (column_id IS NOT NULL OR stage_id IS NOT NULL)
+    ),
+    non_creation AS (
+      SELECT
+        client_id,
+        changed_at,
+        changed_by_name,
+        ROW_NUMBER() OVER (PARTITION BY client_id ORDER BY changed_at DESC, id DESC) AS rn
+      FROM cell_audit
+      WHERE seq > 1
+    )
+    SELECT client_id, changed_at, changed_by_name FROM non_creation WHERE rn = 1
+  `;
+  const map = new Map();
+  for (const r of db.prepare(sql).all()) {
+    map.set(r.client_id, { changedAt: r.changed_at, changedByName: r.changed_by_name });
+  }
+  return map;
+}
+
 // The rollup rule (see the plan/README for the full reasoning): over a
 // compound column's status-type stages only (text-type stages never
 // participate) --
@@ -616,6 +672,7 @@ module.exports = {
   db,
   nowIso,
   recordAudit,
+  getLastActionPerClient,
   computeRollupStatus,
   recomputeRollup,
   seedNewClient,

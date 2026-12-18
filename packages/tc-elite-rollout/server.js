@@ -4,6 +4,7 @@ const {
   db,
   nowIso,
   recordAudit,
+  getLastActionPerClient,
   recomputeRollup,
   seedNewClient,
   seedNewColumn,
@@ -118,6 +119,7 @@ router.get('/', (req, res) => {
       };
     }
 
+    const lastActionByClient = getLastActionPerClient();
     let clients = clientRows.map((c) => ({
       id: c.id,
       name: c.name,
@@ -125,6 +127,7 @@ router.get('/', (req, res) => {
       comment: c.comment,
       contractSigned: c.contract_signed,
       cells: cellsByClient.get(c.id) || {},
+      lastAction: lastActionByClient.get(c.id) || null,
     }));
     let shapedColumns = columns.map((col) => ({ id: col.id, key: col.key, label: col.label, kind: col.kind }));
 
