@@ -894,12 +894,13 @@ function vendorSummariesHtml(vendors) {
   // the same section. Mail Domain Protection DNS Check and Mail Domain
   // Protection Monitoring (both live now -- loadEmailDomainProtection()/
   // loadMailDomainProtection() below each fill in their own placeholder
-  // slot once their own fetch resolves) sit together inside the same
-  // .live-reports-domain-protection-alert wrapper (no longer styled as a
-  // red/pink alert box -- see that class's own comment in styles.css --
-  // just a shared flex grouping now), not a PDF concept
-  // (pdf-template.js's own drawCybersecurityLayers() just packs them as 2
-  // plain cards like everything else there).
+  // slot once their own fetch resolves) are now plain sibling flex items in
+  // the same live-reports-other-systems row, same as mdp-stats-card-slot/
+  // mdp-trend-card-slot/mdp-reporters-card-slot below -- no longer grouped
+  // in their own shared wrapper (that wrapper, and the red/pink alert-box
+  // styling it originally carried, were both removed by request), not a
+  // PDF concept either way (pdf-template.js's own drawCybersecurityLayers()
+  // just packs them as 2 plain cards like everything else there).
   // id/class repeated here (not just on the loading placeholder in the main
   // template) because loadVendorSummaries() below replaces that placeholder
   // WHOLESALE (vendorEl.outerHTML = ...), so this returned string is the
@@ -907,14 +908,7 @@ function vendorSummariesHtml(vendors) {
   // without its own id="vendor-summaries" class="lr-section-box" here, the
   // border box (and the ability to find this element again) would vanish
   // the moment this replaces the loading placeholder.
-  // mdp-stats-card-slot sits OUTSIDE the red alert box, by design -- unlike
-  // EDP/MDP, it's purely informational (no "needs manual attention" case of
-  // its own), so it shouldn't borrow their alert-box styling. It's still a
-  // sibling flex item in the same live-reports-other-systems row, so it
-  // lands immediately to the right of the alert box (which ends with the
-  // Mail Domain Protection Monitoring card) -- by request ("same size and
-  // to the right of the MDPM section").
-  return `<div class="lr-section-box" id="vendor-summaries"><h2 class="client-summary-section-heading">Cybersecurity Systems ${sectionToggleHtml('cybersecurity', 'Cybersecurity Systems')}</h2><div class="mtg-widget-grid live-reports-other-systems">${vendorWidgetsHtml(vendors)}<div class="live-reports-domain-protection-alert"><div id="edp-card-slot">${emailDomainProtectionCardHtml({ status: 'loading' })}</div><div id="mdp-card-slot">${mdpCardHtml({ status: 'loading' })}</div></div><div id="mdp-stats-card-slot"></div><div id="mdp-trend-card-slot"></div><div id="mdp-reporters-card-slot"></div></div></div>`;
+  return `<div class="lr-section-box" id="vendor-summaries"><h2 class="client-summary-section-heading">Cybersecurity Systems ${sectionToggleHtml('cybersecurity', 'Cybersecurity Systems')}</h2><div class="mtg-widget-grid live-reports-other-systems">${vendorWidgetsHtml(vendors)}<div id="edp-card-slot">${emailDomainProtectionCardHtml({ status: 'loading' })}</div><div id="mdp-card-slot">${mdpCardHtml({ status: 'loading' })}</div><div id="mdp-stats-card-slot"></div><div id="mdp-trend-card-slot"></div><div id="mdp-reporters-card-slot"></div></div></div>`;
 }
 
 // Generate Summary / edit-before-PDF, by request -- see server.js's own
