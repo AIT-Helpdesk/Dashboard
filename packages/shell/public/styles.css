@@ -7057,6 +7057,19 @@ tr.row-text-highlight-blue td {
   font-size: 0.75rem;
 }
 
+/* tc-elite-rollout's own Last Action filter row -- same neutral-tint band
+   as .rt-table's own thead tr.rt-filter-row th, just without that rule's
+   position/z-index override, since .tcr-table has no sticky header of its
+   own to protect. */
+.tcr-table thead tr.tcr-filter-row th {
+  background: color-mix(in srgb, #6b7280 12%, var(--card));
+  padding: 0.15rem 0.3rem;
+  font-size: 0.75rem;
+  font-weight: normal;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 /* Sticky header row, by request -- every generated tracker can run long
    (rows keep piling up as items get added), so the column headers pin to
    the top of .page-content's own scroll container (the same overflow-y:
@@ -7155,7 +7168,10 @@ tr.row-text-highlight-blue td {
   letter-spacing: normal;
 }
 .rt-row-filter-input,
-.rt-column-text-filter-input {
+.rt-column-text-filter-input,
+.rt-last-action-filter-input,
+.tcr-last-action-filter-input,
+.tcr-client-filter-input {
   width: 100%;
   box-sizing: border-box;
   padding: 0.15rem 0.4rem;
@@ -7176,7 +7192,8 @@ tr.row-text-highlight-blue td {
    and rendered off in the wrong part of the page entirely -- confirmed
    the hard way ("Filter... looks like a link and does nothing", when it
    was actually opening, just somewhere never seen). */
-.rt-table thead tr.rt-filter-row th.rt-status-filter-cell {
+.rt-table thead tr.rt-filter-row th.rt-status-filter-cell,
+.tcr-table thead tr.tcr-filter-row th.rt-status-filter-cell {
   position: relative;
 }
 .rt-status-filter-popup {

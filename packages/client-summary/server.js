@@ -430,10 +430,10 @@ router.get('/', async (req, res) => {
   }
 });
 
-const SERVICE_CHECK_KEYS = new Set(['saasAlerts', 'saasProtection', 'inky', 'dattoEdr', 'autoElevate', 'huntress', 'rewst']);
+const SERVICE_CHECK_KEYS = new Set(['saasAlerts', 'saasProtection', 'inky', 'dattoEdr', 'autoElevate', 'huntress', 'rewst', 'easyDmarc', 'darkWeb', 'bullphish']);
 
 // One vendor's own "is this client using it" check, called independently by
-// client.js for each of the seven pills -- see this route's own comment
+// client.js for each vendor pill -- see this route's own comment
 // above the GET / handler's Promise.all, and checkInstalledService()'s own
 // comment in installed-services.js. `{ timedOut: true }` (a vendor that
 // didn't answer in time, or any other failure) is a normal 200 response, by

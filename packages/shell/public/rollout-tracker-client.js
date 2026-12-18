@@ -38,6 +38,12 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
   // request, row bulk-update does NOT need this (it already always
   // applies to every column of its own row, filters or not).
   let rowNameFilterText = '';
+  // Plain wildcard text against the "Last Action" column's own visible
+  // text ("Firstname · date") -- by request. Same wildcard semantics and
+  // same "narrows what loadGrid() already loaded" convention as
+  // rowNameFilterText above and columnTextFilters below, just for this
+  // one synthetic column instead of a real one.
+  let lastActionFilterText = '';
   const columnStatusFilters = new Map();
   // columnId -> lowercased search text, only meaningful (and only shown in
   // the filter popup) while that column's own Note status checkbox is
@@ -763,7 +769,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
           </tr>
           <tr class="rt-filter-row">
             <th><input type="text" class="rt-row-filter-input" placeholder="e.g. Acme* (wildcards with *)" value="${escapeHtml(rowNameFilterText)}" /></th>
-            <th></th>
+            <th><input type="text" class="rt-last-action-filter-input" placeholder="e.g. Amber* (wildcards with *)" value="${escapeHtml(lastActionFilterText)}" /></th>
             ${columns
               .map(
                 (col) =>
@@ -802,6 +808,7 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
       wireDeleteColumnButtons(table);
       renderTbodyRows(columns, rows);
       wireRowNameFilterInput(table, columns, rows);
+      wireLastActionFilterInput(table, columns, rows);
       wireColumnTextFilterInputs(table, columns, rows);
       wireStatusFilterButtons(table, columns, rows);
       wireHeaderDragReorder(table, columns.map((c) => c.id), 'columnId', `${apiBase}/columns/order`, loadGrid);
@@ -822,6 +829,14 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
     function applyLocalFilters(rows, columns) {
       return rows.filter((row) => {
         if (rowNameFilterText && !matchesWildcard(row.name, rowNameFilterText)) return false;
+        // Matches against the column's own visible text ("Firstname ·
+        // date"), not the raw changedByName -- a wildcard like "Amber*"
+        // still matches since the first name IS the start of that text,
+        // but this also means a date-shaped wildcard would work the same
+        // way, same as any other wildcard filter on this page. A row with
+        // no lastAction at all (never touched since creation) only passes
+        // an EMPTY filter, same as every other filter here.
+        if (lastActionFilterText && !matchesWildcard(lastActionVisibleText(row.lastAction), lastActionFilterText)) return false;
         // A text row's own cell in every simple column is free text, not
         // a real status (see masterCellHtml's own isTextRow branch) --
         // its underlying placeholder status is always 'not_done' and
@@ -871,20 +886,28 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
     // Do not include initial creation. Leave those untouched entries
     // blank"). Read-only, synthetic (not a real `columns` entry -- see
     // renderGrid()'s own hardcoded <th>Last Action</th>, not a
-    // columns.map() iteration), so it never gets a bulk-set gear button, a
-    // filter-row cell, rename/delete buttons, drag-reorder, or a CSV-export
-    // column -- none of those apply to a value this grid doesn't actually
-    // store. First-name split follows the same convention
-    // helpdesk-mailbox/server.js's own actorFirstName derivation uses
-    // (first whitespace-separated token of the full session display name).
-    // row.lastAction is null for a row never touched since creation --
-    // getLastActionPerRow() in rollout-tracker-db.js already excludes each
-    // cell's own creation/seed event, so null here genuinely means
-    // untouched, not just "no audit data yet".
-    function lastActionCellHtml(lastAction) {
+    // columns.map() iteration), so it never gets a bulk-set gear button,
+    // rename/delete buttons, drag-reorder, or a CSV-export column -- none
+    // of those apply to a value this grid doesn't actually store. It DOES
+    // get its own wildcard filter-row cell (lastActionVisibleText/
+    // wireLastActionFilterInput below), by request, same wildcard
+    // convention as every other filterable column. First-name split
+    // follows the same convention helpdesk-mailbox/server.js's own
+    // actorFirstName derivation uses (first whitespace-separated token of
+    // the full session display name). row.lastAction is null for a row
+    // never touched since creation -- getLastActionPerRow() in
+    // rollout-tracker-db.js already excludes each cell's own creation/seed
+    // event, so null here genuinely means untouched, not just "no audit
+    // data yet".
+    function lastActionVisibleText(lastAction) {
       if (!lastAction) return '';
       const firstName = (lastAction.changedByName || '').trim().split(/\s+/)[0] || lastAction.changedByName;
-      return `<span title="${escapeHtml(lastAction.changedByName)} -- ${escapeHtml(formatDateTime(lastAction.changedAt))}">${escapeHtml(firstName)} &middot; ${escapeHtml(formatDateOnly(lastAction.changedAt))}</span>`;
+      return `${firstName} · ${formatDateOnly(lastAction.changedAt)}`;
+    }
+
+    function lastActionCellHtml(lastAction) {
+      if (!lastAction) return '';
+      return `<span title="${escapeHtml(lastAction.changedByName)} -- ${escapeHtml(formatDateTime(lastAction.changedAt))}">${escapeHtml(lastActionVisibleText(lastAction))}</span>`;
     }
 
     function renderTbodyRows(columns, allRows) {
@@ -930,6 +953,17 @@ export function createRolloutTrackerMount({ id, label, apiBase, rowNoun = 'Item'
       const input = table.querySelector('.rt-row-filter-input');
       input.addEventListener('input', () => {
         rowNameFilterText = input.value.trim();
+        renderTbodyRows(columns, rows);
+      });
+    }
+
+    // The "Last Action" column's own mirror of wireRowNameFilterInput
+    // above -- same wildcard semantics, against lastActionVisibleText()'s
+    // plain "Firstname · date" text rather than the row name.
+    function wireLastActionFilterInput(table, columns, rows) {
+      const input = table.querySelector('.rt-last-action-filter-input');
+      input.addEventListener('input', () => {
+        lastActionFilterText = input.value.trim();
         renderTbodyRows(columns, rows);
       });
     }

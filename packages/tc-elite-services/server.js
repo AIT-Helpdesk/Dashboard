@@ -114,8 +114,13 @@ async function buildServicesForSpec(client, spec, companies, parentNameById) {
     // API call, unlike every other vendor check here, see
     // buildInstalledServices()'s own comment). Confirmed live by request
     // ("we aren't showing the billable seat count on the TC Services page
-    // -- why are we getting this?").
-    mapWithConcurrency(companies, FAN_OUT_CONCURRENCY, async (c) => [c.id, await buildInstalledServices(c, { includeBillableSeatCount: false })]),
+    // -- why are we getting this?"). includeDomainMonitorCount: false is
+    // the same reasoning applied to Dark Web ID's own domain-monitor
+    // count -- also a second, genuinely live, per-organization call.
+    mapWithConcurrency(companies, FAN_OUT_CONCURRENCY, async (c) => [
+      c.id,
+      await buildInstalledServices(c, { includeBillableSeatCount: false, includeDomainMonitorCount: false }),
+    ]),
   ]);
   const installedServicesByCompany = new Map(installedServicesPairs);
 

@@ -12,6 +12,30 @@ let lastDetailData = null;
 // A detail sheet's own Show All, separate from the master grid's -- see
 // buildAddStageSection().
 let showAllDetail = false;
+// Last Action's own wildcard filter -- by request ("Last Action on the
+// rollout trackers needs a filter capability"), same wildcard convention
+// (leading/trailing *) as packages/shell/public/rollout-tracker-client.js's
+// own row-name/Last-Action filters, ported here as this page's own small
+// pure copy (parseWildcard/matchesWildcard below) rather than a shared
+// import -- this is a separate, bespoke grid (no columns/rows config, no
+// drag-reorder, etc), so it never imported from that file to begin with.
+// Purely client-side, narrowing whatever loadGrid() already fetched -- no
+// new server round trip per keystroke, and nothing written back to the
+// database, so this can't touch/overwrite any production content.
+let lastActionFilterText = '';
+// Client name's own wildcard filter -- same convention as
+// lastActionFilterText above, and the shared engine's own rowNameFilterText.
+let clientNameFilterText = '';
+// columnId -> Set of allowed statuses (absent/empty = no filter for that
+// column) -- the per-column mirror of the shared engine's own
+// columnStatusFilters, minus that file's 'note'-specific text-search
+// extra (tc-elite-rollout's own STATUS_ORDER below has no 'note' state).
+const columnStatusFilters = new Map();
+// Kept in sync on every renderTbodyRows() call (including a filter-input
+// keystroke), so wireBulkColumnButtons' own "Set Column (N visible)" --
+// see its own comment -- respects every local filter too, not just
+// whatever lastGridData.clients happened to hold before they were applied.
+let currentVisibleClientIds = [];
 // Fetched fresh on every mount() from /api/me's own `isAdmin` (ADMIN_FULL_
 // ACCESS, packages/shell/registry.js) -- used only to give an immediate
 // "see Amber" message on click rather than a wasted form-open + round
@@ -331,30 +355,167 @@ export function mount(container) {
     table.innerHTML = `
       <thead>
         <tr class="shaded-row">
-          <th>Client (${clients.length}/${totalClients})</th>
+          <th>Client (<span class="tcr-visible-count"></span>/${totalClients})</th>
           <th>Last Action</th>
           ${columns.map((col) => `<th>${col.kind === 'simple' ? `<button type="button" class="tcr-bulk-col-btn" data-column-id="${col.id}" title="Set every currently visible client in this column to the same value">⚙</button> ` : ''}${escapeHtml(col.label)}</th>`).join('')}
         </tr>
+        <tr class="tcr-filter-row">
+          <th><input type="text" class="tcr-client-filter-input" placeholder="e.g. Acme* (wildcards with *)" value="${escapeHtml(clientNameFilterText)}" /></th>
+          <th><input type="text" class="tcr-last-action-filter-input" placeholder="e.g. Amber* (wildcards with *)" value="${escapeHtml(lastActionFilterText)}" /></th>
+          ${columns
+            .map(
+              (col) =>
+                `<th class="rt-status-filter-cell" data-column-id="${col.id}"><button type="button" class="link-button rt-status-filter-btn" data-column-id="${col.id}">Filter${statusFilterCountLabel(col.id)}</button></th>`
+            )
+            .join('')}
+        </tr>
       </thead>
-      <tbody>
-        ${clients
-          .map(
-            (client) => `
+      <tbody></tbody>
+    `;
+    gridContainer.innerHTML = '';
+    gridContainer.appendChild(table);
+    renderTbodyRows(table, columns, clients);
+    wireCellInteractions(table);
+    wireBulkColumnButtons(table, 'master');
+    wireClientFilterInput(table, columns, clients);
+    wireLastActionFilterInput(table, columns, clients);
+    wireStatusFilterButtons(table, columns, clients);
+  }
+
+  // Same shape as packages/shell/public/rollout-tracker-client.js's own
+  // applyLocalFilters() -- Client name wildcard, Last Action wildcard,
+  // then each column's own status multi-select (columnStatusFilters) --
+  // minus that file's 'note'-status text-search extra, since tc-elite-
+  // rollout's own STATUS_ORDER has no 'note' state to narrow further.
+  function applyLocalFilters(clients, columns) {
+    return clients.filter((client) => {
+      if (clientNameFilterText && !matchesWildcard(client.name, clientNameFilterText)) return false;
+      if (lastActionFilterText && !matchesWildcard(lastActionVisibleText(client.lastAction), lastActionFilterText)) return false;
+      for (const col of columns) {
+        const selected = columnStatusFilters.get(col.id);
+        if (!selected || selected.size === 0) continue;
+        const cell = client.cells[col.id] || { status: 'not_done' };
+        if (!selected.has(cell.status)) return false;
+      }
+      return true;
+    });
+  }
+
+  function statusFilterCountLabel(columnId) {
+    const selected = columnStatusFilters.get(columnId);
+    return selected && selected.size > 0 ? ` (${selected.size})` : '';
+  }
+
+  // Rebuilds ONLY <tbody>, filtered by applyLocalFilters() above -- called
+  // on every filter-input keystroke/checkbox change (wire*FilterInput/
+  // wireStatusFilterButtons below) as well as once from renderGrid()
+  // itself, so the filter row's own inputs/buttons never get torn down/
+  // recreated (and so never lose focus/an open popup) just from typing or
+  // ticking a box. Same split packages/shell/public/rollout-tracker-
+  // client.js's own renderTbodyRows() already uses for the shared engine's
+  // grid.
+  function renderTbodyRows(table, columns, clients) {
+    const visibleClients = applyLocalFilters(clients, columns);
+    currentVisibleClientIds = visibleClients.map((c) => c.id);
+    const visibleCountEl = table.querySelector('.tcr-visible-count');
+    if (visibleCountEl) visibleCountEl.textContent = String(visibleClients.length);
+    const tbody = table.querySelector('tbody');
+    tbody.innerHTML =
+      visibleClients.length > 0
+        ? visibleClients
+            .map(
+              (client) => `
           <tr>
             <td><button type="button" class="tcr-bulk-row-btn" data-client-id="${client.id}" title="Set every column in this row to the same value">⚙</button> <button type="button" class="tcr-rename-btn" data-client-id="${client.id}" data-client-name="${escapeHtml(client.name)}" title="Rename client">${RENAME_ICON_SVG}</button> ${escapeHtml(client.name)}</td>
             <td class="rt-last-action-cell">${lastActionCellHtml(client.lastAction)}</td>
             ${columns.map((col) => masterCellHtml(client, col)).join('')}
           </tr>`
-          )
-          .join('')}
-      </tbody>
-    `;
-    gridContainer.innerHTML = '';
-    gridContainer.appendChild(table);
-    wireCellInteractions(table);
+            )
+            .join('')
+        : `<tr><td colspan="${columns.length + 2}" class="status">No clients matching these filters.</td></tr>`;
+    // Only the buttons that live INSIDE tbody rows (destroyed/recreated
+    // every time this runs) need re-wiring here -- wireCellInteractions/
+    // wireBulkColumnButtons/the filter-row's own inputs and buttons are
+    // all delegated straight onto `table`/thead in renderGrid(), so they
+    // survive a tbody-only rebuild untouched.
     wireBulkRowButtons(table, 'master');
-    wireBulkColumnButtons(table, 'master');
     wireRenameButtons(table);
+  }
+
+  // Client name's own wildcard filter -- the row-name mirror of
+  // wireLastActionFilterInput below, same convention as the shared
+  // engine's own wireRowNameFilterInput().
+  function wireClientFilterInput(table, columns, clients) {
+    const input = table.querySelector('.tcr-client-filter-input');
+    input.addEventListener('input', () => {
+      clientNameFilterText = input.value.trim();
+      renderTbodyRows(table, columns, clients);
+    });
+  }
+
+  // Last Action filter's own wildcard match against the SAME plain-text
+  // shape lastActionCellHtml() renders (factored out below) -- mirrors
+  // packages/shell/public/rollout-tracker-client.js's own
+  // wireLastActionFilterInput(), just rebuilding this page's own tbody
+  // instead of the shared grid's.
+  function wireLastActionFilterInput(table, columns, clients) {
+    const input = table.querySelector('.tcr-last-action-filter-input');
+    input.addEventListener('input', () => {
+      lastActionFilterText = input.value.trim();
+      renderTbodyRows(table, columns, clients);
+    });
+  }
+
+  // Per-column status multi-select popup -- same shape as the shared
+  // engine's own wireStatusFilterButtons(), minus its 'note'-status text-
+  // search extra (no 'note' state exists in this page's own STATUS_ORDER).
+  function wireStatusFilterButtons(table, columns, clients) {
+    table.querySelectorAll('.rt-status-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation(); // otherwise this same click immediately re-triggers the outside-click handler being registered below, on the very popup it just opened
+        const filterCell = btn.closest('th');
+        const existing = filterCell.querySelector('.rt-status-filter-popup');
+        if (existing) {
+          existing.remove();
+          return;
+        }
+        const columnId = Number(btn.dataset.columnId);
+        if (!columnStatusFilters.has(columnId)) columnStatusFilters.set(columnId, new Set());
+        const selected = columnStatusFilters.get(columnId);
+        const popup = document.createElement('div');
+        popup.className = 'rt-status-filter-popup';
+        popup.innerHTML = `
+          ${STATUS_ORDER.map(
+            (s) => `<label class="rt-status-filter-option"><input type="checkbox" value="${s}"${selected.has(s) ? ' checked' : ''} /> ${STATUS_SYMBOLS[s]} ${STATUS_LABELS[s]}</label>`
+          ).join('')}
+          <button type="button" class="link-button rt-status-filter-clear">Clear</button>
+        `;
+        popup.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+          cb.addEventListener('change', () => {
+            if (cb.checked) selected.add(cb.value);
+            else selected.delete(cb.value);
+            btn.textContent = `Filter${statusFilterCountLabel(columnId)}`;
+            renderTbodyRows(table, columns, clients);
+          });
+        });
+        popup.querySelector('.rt-status-filter-clear').addEventListener('click', () => {
+          selected.clear();
+          popup.querySelectorAll('input[type="checkbox"]').forEach((cb) => (cb.checked = false));
+          btn.textContent = 'Filter';
+          renderTbodyRows(table, columns, clients);
+        });
+        filterCell.appendChild(popup);
+        // Close on an outside click -- see the shared engine's own
+        // wireStatusFilterButtons() for why this is safe to register
+        // right here (not deferred).
+        function onOutsideClick(ev) {
+          if (popup.isConnected && popup.contains(ev.target)) return;
+          popup.remove();
+          document.removeEventListener('click', onOutsideClick);
+        }
+        document.addEventListener('click', onOutsideClick);
+      });
+    });
   }
 
   // "Last Action" column -- column 2, by request ("add a column to the
@@ -368,8 +529,17 @@ export function mount(container) {
   // gear button or any of the real columns' own edit affordances.
   function lastActionCellHtml(lastAction) {
     if (!lastAction) return '';
+    return `<span title="${escapeHtml(lastAction.changedByName)} -- ${escapeHtml(formatDateTime(lastAction.changedAt))}">${escapeHtml(lastActionVisibleText(lastAction))}</span>`;
+  }
+
+  // Plain-text "Firstname · date" -- factored out of lastActionCellHtml
+  // above so the Last Action filter (wireLastActionFilterInput) can match
+  // against the exact same text the cell actually shows, not a re-derived
+  // guess at it.
+  function lastActionVisibleText(lastAction) {
+    if (!lastAction) return '';
     const firstName = (lastAction.changedByName || '').trim().split(/\s+/)[0] || lastAction.changedByName;
-    return `<span title="${escapeHtml(lastAction.changedByName)} -- ${escapeHtml(formatDateTime(lastAction.changedAt))}">${escapeHtml(firstName)} &middot; ${escapeHtml(formatDateOnly(lastAction.changedAt))}</span>`;
+    return `${firstName} · ${formatDateOnly(lastAction.changedAt)}`;
   }
 
   function masterCellHtml(client, col) {
@@ -801,13 +971,15 @@ export function mount(container) {
   // currently-open compound column -- status or text type).
   //
   // Scoped to whichever rows are CURRENTLY RENDERED, by request -- not
-  // literally every client. lastGridData/lastDetailData already hold
-  // exactly the filtered set the table was just built from (the server
-  // did that filtering for GET /, see applyDefaultFilter in server.js),
-  // so reading client ids off there IS "the visible rows", whatever the
-  // Show All toggle is currently set to. Applying to everyone is still
-  // possible -- just turn Show All on first, which makes every row (and
-  // so every client id) visible, then Set Column as usual.
+  // literally every client. For 'master', that's currentVisibleClientIds
+  // (kept in sync by renderTbodyRows() on every render, including the
+  // Last Action filter -- see its own comment up top), not lastGridData.
+  // clients directly, since that still holds the server's own "Show All"-
+  // filtered set (applyDefaultFilter in server.js) BEFORE this page's own
+  // client-side Last Action filter narrows it further. lastDetailData.
+  // clients plays the equivalent role for 'detail' (no local filter there
+  // to narrow further yet). Applying to everyone is still possible -- turn
+  // Show All on and clear the Last Action filter first, then Set Column.
   function wireBulkColumnButtons(table, kind) {
     table.querySelectorAll('.tcr-bulk-col-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -816,7 +988,7 @@ export function mount(container) {
           existing.remove();
           return;
         }
-        const visibleClientIds = (kind === 'master' ? lastGridData.clients : lastDetailData.clients).map((c) => c.id);
+        const visibleClientIds = kind === 'master' ? currentVisibleClientIds : lastDetailData.clients.map((c) => c.id);
         const isText = btn.dataset.stageType === 'text';
         const editor = document.createElement('div');
         editor.className = 'tcr-bulk-row-editor';
@@ -1135,6 +1307,36 @@ function formatDateTime(iso) {
 function formatDateOnly(iso) {
   if (!iso) return '';
   return new Date(iso).toLocaleDateString();
+}
+
+// Leading/trailing "*" wildcard parsing -- own small pure copy of
+// packages/shell/public/rollout-tracker-client.js's own parseWildcard()/
+// matchesWildcard(), same "independent copy per file" convention this
+// dashboard already uses for these (see normalize() elsewhere on this
+// dashboard for the same reasoning).
+function parseWildcard(term) {
+  if (!term) return null;
+  const startsWithStar = term.startsWith('*');
+  const endsWithStar = term.endsWith('*');
+  let value = term;
+  if (startsWithStar) value = value.slice(1);
+  if (endsWithStar) value = value.slice(0, -1);
+  value = value.trim();
+  if (!value) return null;
+  if (startsWithStar && endsWithStar) return { op: 'contains', value };
+  if (endsWithStar) return { op: 'beginsWith', value };
+  if (startsWithStar) return { op: 'endsWith', value };
+  return { op: 'contains', value };
+}
+
+function matchesWildcard(value, term) {
+  const parsed = parseWildcard(term);
+  if (!parsed) return true;
+  const v = (value || '').toLowerCase();
+  const needle = parsed.value.toLowerCase();
+  if (parsed.op === 'beginsWith') return v.startsWith(needle);
+  if (parsed.op === 'endsWith') return v.endsWith(needle);
+  return v.includes(needle);
 }
 
 function escapeHtml(str) {

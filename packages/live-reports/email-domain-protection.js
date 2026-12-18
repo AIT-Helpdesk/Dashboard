@@ -35,12 +35,15 @@
 // than silently doing nothing.
 //
 // The "Primary Domain" Flexible Asset helpers themselves (type lookup,
-// per-org read, write) now live in @dashboard/itglue-client, shared with
-// @dashboard/domain-itglue-gap's own "clients missing a Primary Domain"
-// section -- both need to agree on exactly the same Flexible Asset
-// Type/trait, so neither keeps its own copy any more.
+// per-org read, write), plus resolveOrganization()/getDomains()/
+// findPrimaryDomainFallback()/resolvePrimaryDomain() (this file's own
+// resolution logic above, now promoted there too, Dec 2026, so
+// @dashboard/client-summary's own EasyDMARC badge can reuse the exact
+// same "this client's real domain" resolution instead of guessing from
+// Companies.webAddress) now all live in @dashboard/itglue-client -- this
+// file keeps none of its own copies any more.
 const dns = require('dns').promises;
-const { get, getPrimaryDomainForOrganization, setPrimaryDomain } = require('@dashboard/itglue-client');
+const { getPrimaryDomainForOrganization, setPrimaryDomain, resolveOrganization, getDomains, resolvePrimaryDomain } = require('@dashboard/itglue-client');
 
 // Resolves the organisation + the real Domains-record id for `domainName`
 // (by name, case-insensitive), then tags it as Primary. `domainName` must
@@ -62,36 +65,6 @@ async function setPrimaryDomainForSite(siteName, domainName) {
     throw new Error(`"${domainName}" isn't in IT Glue's own Domain Tracker for this client yet -- add it there first, then it can be tagged as Primary.`);
   }
   await setPrimaryDomain(orgResult.organization.id, match.id);
-}
-
-// Organizations are matched by NAME only (same "no stored id mapping,
-// resolved fresh every time" convention this whole package already
-// follows for Autotask company matches) -- IT Glue's own filter[name]
-// does a partial/contains match, so more than one hit is treated the same
-// "don't guess past an ambiguous match" way resolveSingleCompany()
-// (Autotask) does elsewhere in this package, falling back to an exact
-// (case-insensitive) name match among them before giving up.
-async function resolveOrganization(siteName) {
-  const res = await get('/organizations', { 'filter[name]': siteName, 'page[size]': 10 });
-  const matches = res.data || [];
-  if (matches.length === 0) return { status: 'not-found' };
-  if (matches.length === 1) return { status: 'ok', organization: matches[0] };
-  const exact = matches.find((o) => (o.attributes.name || '').toLowerCase() === siteName.toLowerCase());
-  if (exact) return { status: 'ok', organization: exact };
-  return { status: 'ambiguous', matches };
-}
-
-async function getDomains(orgId) {
-  const res = await get(`/organizations/${orgId}/relationships/domains`, { 'page[size]': 200 });
-  return (res.data || []).map((d) => ({ id: d.id, name: d.attributes.name, notes: d.attributes.notes || '' }));
-}
-
-// The only remaining IMPLICIT tier -- an org with exactly one domain on
-// file needs no explicit Primary tag to be unambiguous. Anything else
-// (0, or >1 with no Flexible Asset tag) is genuinely unresolved now that
-// the Notes-field tier is gone.
-function findPrimaryDomainFallback(domains) {
-  return domains.length === 1 ? domains[0] : null;
 }
 
 // --- DNS checks -------------------------------------------------------------
@@ -196,21 +169,18 @@ async function runDnsChecks(domain) {
 // --- Public status -----------------------------------------------------
 
 async function getStatus(siteName) {
-  const orgResult = await resolveOrganization(siteName);
-  if (orgResult.status !== 'ok') return { status: orgResult.status === 'ambiguous' ? 'org-ambiguous' : 'org-not-found' };
-  const organizationId = orgResult.organization.id;
-  const domains = await getDomains(organizationId);
-  const flexAssetPrimary = await getPrimaryDomainForOrganization(organizationId);
-  const primary = flexAssetPrimary || findPrimaryDomainFallback(domains);
-  if (!primary) return { status: 'needs-domain', organizationId, domains };
-  const checks = await runDnsChecks(primary.name);
+  const result = await resolvePrimaryDomain(siteName);
+  if (result.status === 'ambiguous') return { status: 'org-ambiguous' };
+  if (result.status === 'not-found') return { status: 'org-not-found' };
+  if (result.status === 'needs-domain') return { status: 'needs-domain', organizationId: result.organizationId, domains: result.domains };
+  const checks = await runDnsChecks(result.domain);
   // `primarySource` tells client.js whether this is an EXPLICIT, already-
   // authoritative Flexible Asset tag (no need to offer an override picker
   // at all, by request -- "if a primary domain is found we don't need this
   // part") or just the IMPLICIT single-domain fallback (no Flexible Asset
   // set yet, so the override picker + "Set this Domain as Primary"
   // checkbox still make sense, to let an admin promote it properly).
-  return { status: 'ok', organizationId, domainId: primary.id, domains, primarySource: flexAssetPrimary ? 'flexible-asset' : 'single-domain', ...checks };
+  return { status: 'ok', organizationId: result.organizationId, domainId: result.domainId, domains: result.domains, primarySource: result.primarySource, ...checks };
 }
 
 module.exports = { getStatus, runDnsChecks, setPrimaryDomainForSite };

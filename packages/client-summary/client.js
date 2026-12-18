@@ -378,14 +378,14 @@ export function mount(container) {
   // shown as a plain red "not installed" either way, same as every other
   // not-installed badge, since this page has no way to tell those two
   // apart.
-  // The 7 vendor checks, fetched independently (GET .../service-check) so
-  // the row fills in pill-by-pill as each vendor answers, rather than
+  // The vendor checks below, fetched independently (GET .../service-check)
+  // so the row fills in pill-by-pill as each vendor answers, rather than
   // waiting on the slowest one -- by request, after a real case where SaaS
   // Alerts alone could take 60-70+ seconds (see server.js's own comment on
   // why this is no longer part of the main /api/client-summary response at
   // all). Cached at module scope once a company's full row has loaded, same
   // "remount restores instantly" convention lastData above already uses --
-  // without it, navigating away and back would re-query all 7 vendors again
+  // without it, navigating away and back would re-query every vendor again
   // for no reason.
   const SERVICE_CHECKS = [
     { key: 'saasAlerts', label: 'SaaS Alerts' },
@@ -396,6 +396,8 @@ export function mount(container) {
     { key: 'huntress', label: 'Huntress' },
     { key: 'rewst', label: 'Rewst' },
     { key: 'easyDmarc', label: 'EasyDMARC' },
+    { key: 'darkWeb', label: 'Dark Web ID' },
+    { key: 'bullphish', label: 'Bullphish ID' },
   ];
   let installedServicesCache = null; // { companyId, items: { [key]: item } }
 
@@ -437,14 +439,48 @@ export function mount(container) {
       // one Rewst workflow this reuses (see server.js's own comment).
       case 'rewst':
         return result.status === 'not-configured' ? { label, installed: null } : { label, installed: result.installed, detail: result.rewstCompanyName ? `Rewst: ${result.rewstCompanyName}` : null };
-      // "no-domain" (no Companies.webAddress on file to check) is its own
-      // grey/unknown state, same as "not-configured" -- EasyDMARC is a
-      // domain match, not a company-name match like every other vendor
-      // here, so there's genuinely nothing to check without one.
+      // EasyDMARC itself has no concept of a customer name, only domains --
+      // domain resolution is @dashboard/itglue-client's own
+      // resolvePrimaryDomain(company name) -- IT Glue's native Domain
+      // Tracker, not Companies.webAddress (see installed-services.js's own
+      // findEasyDmarcMatch() comment for why that was wrong). "ambiguous"
+      // (company name matches more than one real IT Glue organisation) is
+      // its own orange state, same as Huntress/Dark Web ID below; "no-domain"
+      // covers both no IT Glue organisation match at all AND one with no
+      // resolvable primary domain.
       case 'easyDmarc':
         return result.status === 'not-configured' || result.status === 'no-domain'
-          ? { label, installed: null, detail: result.status === 'no-domain' ? 'No website/domain on file to check' : null }
-          : { label, installed: result.installed, detail: result.domain ? `EasyDMARC: ${result.domain}` : null };
+          ? { label, installed: null, detail: result.status === 'no-domain' ? 'No resolvable domain in IT Glue' : null }
+          : result.status === 'ambiguous'
+            ? { label, installed: 'ambiguous', detail: `${result.candidateCount} matching IT Glue organizations -- check manually` }
+            : { label, installed: result.installed, detail: result.domain ? `EasyDMARC: ${result.domain}` : null };
+      // Dark Web ID and Bullphish ID share ONE organization match on the
+      // server (see installed-services.js's own findDarkWebOrganizationMatch()) --
+      // same "ambiguous" treatment as Huntress above for a name matching
+      // more than one real Dark Web ID organization. domainCount is null
+      // when it wasn't fetched at all (TC Services' own bulk fan-out, see
+      // buildInstalledServices()'s includeDomainMonitorCount), not just
+      // when it's genuinely zero -- only show the count when it's a real
+      // number.
+      case 'darkWeb':
+        return result.status === 'not-configured'
+          ? { label, installed: null }
+          : result.status === 'ambiguous'
+            ? { label, installed: 'ambiguous', detail: `${result.candidateCount} matching Dark Web ID organizations -- check manually` }
+            : { label, installed: result.installed, detail: result.domainCount != null ? `${result.domainCount} domain${result.domainCount === 1 ? '' : 's'} monitored` : null };
+      // Bullphish's own subscription flags (simulation/training) ride on
+      // the SAME matched organization Dark Web ID above already found --
+      // see buildBullphishResult()'s own comment.
+      case 'bullphish':
+        return result.status === 'not-configured'
+          ? { label, installed: null }
+          : result.status === 'ambiguous'
+            ? { label, installed: 'ambiguous', detail: `${result.candidateCount} matching Dark Web ID organizations -- check manually` }
+            : {
+                label,
+                installed: result.installed,
+                detail: result.installed ? [result.simulation ? 'Simulation' : null, result.training ? 'Training' : null].filter(Boolean).join(' + ') || null : null,
+              };
       default:
         return { label, installed: null };
     }

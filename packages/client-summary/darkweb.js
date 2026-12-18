@@ -13,9 +13,9 @@ const axios = require('axios');
 // industry/employee_count/subscriptions (subscriptions.bullphish_simulation/
 // bullphish_training -- Bullphish's own subscription flags live right on
 // this SAME record, so Bullphish needs no separate vendor file/API call at
-// all, see ./bullphish.js... actually no separate file exists; see
-// installed-services.js's own comment on reusing findDarkWebOrganizationMatch()
-// for both badges).
+// all -- see installed-services.js's own findDarkWebOrganizationMatch()/
+// buildBullphishResult() for how the one match here is reused for both
+// badges).
 //
 // A failed-login 429 ("Too many failed login attempts... try again in 5
 // hours 45 minutes or reset your password") was hit live while probing

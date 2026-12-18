@@ -245,6 +245,49 @@ async function getDomains(organizationId) {
   return (res.data || []).map((d) => ({ id: d.id, name: d.attributes.name, notes: d.attributes.notes || '' }));
 }
 
+// The only remaining IMPLICIT primary-domain tier, once a Flexible Asset
+// tag isn't set -- an org with exactly one domain on file needs no
+// explicit Primary tag to be unambiguous. Anything else (0, or >1 with no
+// Flexible Asset tag) is genuinely unresolved. Promoted here from
+// email-domain-protection.js's own original copy, alongside
+// resolveOrganization()/getDomains() above, for resolvePrimaryDomain()
+// below.
+function findPrimaryDomainFallback(domains) {
+  return domains.length === 1 ? domains[0] : null;
+}
+
+// One client's real email/DNS domain, by COMPANY NAME (not Autotask's own
+// Companies.webAddress, which is the client's WEBSITE and isn't
+// necessarily the same domain their mail runs on) -- the same resolution
+// order email-domain-protection.js's own getStatus() already established
+// for Mail/Email Domain Protection (an explicit "Primary Domain" Flexible
+// Asset tag, else the one-and-only domain on file if there's no ambiguity),
+// promoted here so any OTHER vendor check needing "this client's real
+// domain" (first consumer: @dashboard/client-summary's own EasyDMARC
+// badge, Dec 2026 -- it was wrongly using Companies.webAddress before)
+// doesn't have to re-derive it or guess from an unrelated field.
+// `status`: 'ok' (domain resolved), 'not-found' (no IT Glue organisation
+// matches this name at all), 'ambiguous' (name matches more than one real
+// IT Glue organisation, matches: [...] -- same "can't tell which one"
+// state Huntress/Dark Web ID's own name matches already surface
+// elsewhere), or 'needs-domain' (organisation found, but no Primary tag
+// AND more than one domain on file, so which one is primary is genuinely
+// unresolved without a human picking).
+async function resolvePrimaryDomain(companyName) {
+  const orgResult = await resolveOrganization(companyName);
+  if (orgResult.status !== 'ok') return { status: orgResult.status, matches: orgResult.matches };
+  const organizationId = orgResult.organization.id;
+  const domains = await getDomains(organizationId);
+  const flexAssetPrimary = await getPrimaryDomainForOrganization(organizationId);
+  const primary = flexAssetPrimary || findPrimaryDomainFallback(domains);
+  if (!primary) return { status: 'needs-domain', organizationId, domains };
+  // `domains` (the full list, not just the resolved one) rides along on
+  // the 'ok' case too -- email-domain-protection.js's own getStatus() needs
+  // it for client.js's override picker, and returning it here means that
+  // caller doesn't need a second getDomains() call to get it.
+  return { status: 'ok', domain: primary.name, organizationId, domainId: primary.id, domains, primarySource: flexAssetPrimary ? 'flexible-asset' : 'single-domain' };
+}
+
 module.exports = {
   get,
   patch,
@@ -257,6 +300,8 @@ module.exports = {
   resolveOrganizationUrlByName,
   resolveOrganization,
   getDomains,
+  findPrimaryDomainFallback,
+  resolvePrimaryDomain,
   normalizeDomainName,
   fetchAllDomainsGroupedByOrg,
 };

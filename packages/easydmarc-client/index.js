@@ -125,21 +125,38 @@ async function listDomainsOverviewForWorkspace(workspaceId, dateRange) {
 // Every domain across every workspace, cached a short while -- same TTL-
 // cache convention other pages' own warm caches already use. There are
 // only a handful of workspaces/~30 domains total on this account, so
-// refetching all of them is cheap, and it means one cache serves every
-// client's own Mail Domain Protection Monitoring lookup instead of a live
-// call per client per report.
+// refetching all of them is cheap ONCE it's running, but the fetch itself
+// is genuinely slow (confirmed live, 18-22 seconds -- token + every
+// workspace + every workspace's own paginated domain-overview list) --
+// means one cache serves every client's own Mail Domain Protection
+// Monitoring/EasyDMARC badge lookup instead of a live call per client per
+// report. `inFlight` de-dupes concurrent callers onto the SAME promise
+// (same pattern darkweb.js/huntress.js's own getOrganizations() already
+// use) -- confirmed live this was a real bug, not hypothetical: without
+// it, every call that lands before the first slow fetch finishes kicks
+// off its OWN redundant 18-22s fetch, each independently racing (and
+// often losing) Client Summary's own 20s per-vendor-check timeout, even
+// though they'd all resolve to the exact same data once cached.
 const ALL_DOMAINS_TTL_MS = 10 * 60 * 1000;
 let allDomainsCache = null; // { data: Map<domainNameLower, overview>, expiresAt }
+let inFlight = null;
 
 async function getAllDomainsOverview(force) {
   if (!force && allDomainsCache && Date.now() < allDomainsCache.expiresAt) return allDomainsCache.data;
-  const dateRange = defaultDateRange();
-  const workspaces = await listWorkspaces();
-  const perWorkspace = await Promise.all(workspaces.map((w) => listDomainsOverviewForWorkspace(w.id, dateRange)));
-  const map = new Map();
-  perWorkspace.flat().forEach((d) => map.set((d.domainName || '').toLowerCase(), d));
-  allDomainsCache = { data: map, expiresAt: Date.now() + ALL_DOMAINS_TTL_MS };
-  return map;
+  if (!inFlight) {
+    inFlight = (async () => {
+      const dateRange = defaultDateRange();
+      const workspaces = await listWorkspaces();
+      const perWorkspace = await Promise.all(workspaces.map((w) => listDomainsOverviewForWorkspace(w.id, dateRange)));
+      const map = new Map();
+      perWorkspace.flat().forEach((d) => map.set((d.domainName || '').toLowerCase(), d));
+      allDomainsCache = { data: map, expiresAt: Date.now() + ALL_DOMAINS_TTL_MS };
+      return map;
+    })().finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
 }
 
 function buildDayRange(start, end) {

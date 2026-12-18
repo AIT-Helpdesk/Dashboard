@@ -260,13 +260,44 @@ export function mount(container) {
       services.rewst.status === 'not-configured'
         ? { label: 'Rewst', installed: null }
         : { label: 'Rewst', installed: services.rewst.installed, detail: services.rewst.rewstCompanyName ? `Rewst: ${services.rewst.rewstCompanyName}` : null },
-      // "no-domain" (no Companies.webAddress on file) is its own grey/
-      // unknown state, same as "not-configured" -- see Client Summary's
-      // own buildServiceItem() comment for why EasyDMARC needs a domain,
-      // not a company name, to check at all.
+      // Domain resolution is @dashboard/itglue-client's own
+      // resolvePrimaryDomain(company name) -- IT Glue's native Domain
+      // Tracker, not Companies.webAddress -- see Client Summary's own
+      // buildServiceItem() comment for the full reasoning (and why
+      // webAddress was wrong). "ambiguous" is its own orange state, same
+      // as Huntress/Dark Web ID below; "no-domain" covers both no IT Glue
+      // organisation match at all AND one with no resolvable primary
+      // domain.
       services.easyDmarc.status === 'not-configured' || services.easyDmarc.status === 'no-domain'
-        ? { label: 'EasyDMARC', installed: null, detail: services.easyDmarc.status === 'no-domain' ? 'No website/domain on file to check' : null }
-        : { label: 'EasyDMARC', installed: services.easyDmarc.installed, detail: services.easyDmarc.domain ? `EasyDMARC: ${services.easyDmarc.domain}` : null },
+        ? { label: 'EasyDMARC', installed: null, detail: services.easyDmarc.status === 'no-domain' ? 'No resolvable domain in IT Glue' : null }
+        : services.easyDmarc.status === 'ambiguous'
+          ? { label: 'EasyDMARC', installed: 'ambiguous', detail: `${services.easyDmarc.candidateCount} matching IT Glue organizations -- check manually` }
+          : { label: 'EasyDMARC', installed: services.easyDmarc.installed, detail: services.easyDmarc.domain ? `EasyDMARC: ${services.easyDmarc.domain}` : null },
+      // Dark Web ID and Bullphish ID share ONE organization match on the
+      // server (see installed-services.js's own findDarkWebOrganizationMatch())
+      // -- domainCount is null here (not shown) since this page's own bulk
+      // fan-out skips that second live call, see buildInstalledServices()'s
+      // includeDomainMonitorCount.
+      services.darkWeb.status === 'not-configured'
+        ? { label: 'Dark Web ID', installed: null }
+        : services.darkWeb.status === 'ambiguous'
+          ? { label: 'Dark Web ID', installed: 'ambiguous', detail: `${services.darkWeb.candidateCount} matching Dark Web ID organizations -- check manually` }
+          : {
+              label: 'Dark Web ID',
+              installed: services.darkWeb.installed,
+              detail: services.darkWeb.domainCount != null ? `${services.darkWeb.domainCount} domain${services.darkWeb.domainCount === 1 ? '' : 's'} monitored` : null,
+            },
+      services.bullphish.status === 'not-configured'
+        ? { label: 'Bullphish ID', installed: null }
+        : services.bullphish.status === 'ambiguous'
+          ? { label: 'Bullphish ID', installed: 'ambiguous', detail: `${services.bullphish.candidateCount} matching Dark Web ID organizations -- check manually` }
+          : {
+              label: 'Bullphish ID',
+              installed: services.bullphish.installed,
+              detail: services.bullphish.installed
+                ? [services.bullphish.simulation ? 'Simulation' : null, services.bullphish.training ? 'Training' : null].filter(Boolean).join(' + ') || null
+                : null,
+            },
     ];
 
     // "ambiguous" (orange/yellow -- multiple real matches, not a plain

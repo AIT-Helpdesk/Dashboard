@@ -7,6 +7,7 @@ const { hasHuntressCredentials, findOrganizationMatch: findHuntressMatch } = req
 const { hasRewstCredentials, findCustomerMatch: findRewstMatch } = require('./rewst.js');
 const { hasInkyCredentials, findTeamMatch: findInkyMatch } = require('./inky.js');
 const easydmarc = require('@dashboard/easydmarc-client');
+const itglueClient = require('@dashboard/itglue-client');
 const { hasDarkWebCredentials, findOrganizationMatch: findDarkWebMatch, findDomainMonitorCount } = require('./darkweb.js');
 
 // Resolved once at server start, from the central shell reference table --
@@ -112,31 +113,31 @@ async function findSaasProtectionMatch(company) {
   return (udfValue && (await saasProtectionRouter.findDomainMatchExact(udfValue))) || saasProtectionRouter.findDomainMatch(company.companyName);
 }
 
-// Companies.webAddress -> a bare domain ("https://www.pacgold.com.au/" ->
-// "pacgold.com.au") -- EasyDMARC is tracked per-domain, not per-company-name
-// like every other vendor above, so this is the one match in this file that
-// isn't a name/UDF lookup. Returns null for a blank/unparsable webAddress
-// rather than guessing.
-function extractDomainFromWebAddress(webAddress) {
-  const raw = (webAddress || '').trim();
-  if (!raw) return null;
-  const withoutProtocol = raw.replace(/^[a-z]+:\/\//i, '');
-  const host = withoutProtocol.split('/')[0].split(':')[0].replace(/^www\./i, '').toLowerCase();
-  return host || null;
-}
-
 // EasyDMARC: ./packages/easydmarc-client's own getDomainOverview() -- a
-// DOMAIN match (Companies.webAddress), not a company-name match like every
-// other vendor above, since EasyDMARC has no concept of a customer name at
-// all, only domains it tracks. "not-configured" until EASYDMARC_API_CLIENT_ID/
-// EASYDMARC_API_SECRET are both set, same convention as every other vendor;
-// a company with no webAddress on file is its own "no-domain" status (not a
-// false "No") since there's nothing to check.
+// DOMAIN match, not a company-name match like every other vendor above,
+// since EasyDMARC has no concept of a customer name at all, only domains
+// it tracks. The domain itself comes from @dashboard/itglue-client's own
+// resolvePrimaryDomain(company.companyName) -- IT Glue's native Domain
+// Tracker + its "Primary Domain" Flexible Asset tag, the SAME resolution
+// packages/live-reports/email-domain-protection.js's own Mail/Email Domain
+// Protection cards already use. NOT Companies.webAddress (an EARLIER,
+// WRONG version of this match used that -- a client's website domain
+// isn't necessarily the same domain their mail runs on; corrected by
+// request, Dec 2026, after a real case (QSAN) where this surfaced a grey
+// "no domain" pill when the real question was "what's actually in IT
+// Glue", not "is there a website on file"). "not-configured" until
+// EASYDMARC_API_CLIENT_ID/EASYDMARC_API_SECRET are both set, same
+// convention as every other vendor; "ambiguous" (company name matches
+// more than one real IT Glue organisation) and "no-domain" (no IT Glue
+// organisation match at all, or one with no resolvable primary domain)
+// are both their own distinct non-green/red states, same reasoning
+// Huntress/Dark Web ID's own name-match ambiguity already gets.
 async function findEasyDmarcMatch(company) {
-  const domain = extractDomainFromWebAddress(company.webAddress);
-  if (!domain) return { status: 'no-domain' };
-  const overview = await easydmarc.getDomainOverview(domain);
-  return { status: 'ok', domain, installed: overview !== null };
+  const domainResult = await itglueClient.resolvePrimaryDomain(company.companyName);
+  if (domainResult.status === 'ambiguous') return { status: 'ambiguous', candidateCount: (domainResult.matches || []).length };
+  if (domainResult.status !== 'ok') return { status: 'no-domain' };
+  const overview = await easydmarc.getDomainOverview(domainResult.domain);
+  return { status: 'ok', domain: domainResult.domain, installed: overview !== null };
 }
 
 // Dark Web ID: ./darkweb.js's own findOrganizationMatch() -- a NAME match
@@ -189,8 +190,8 @@ function buildBullphishResult(matchResult) {
 // multiplied across TC Services' own concurrency-5 fan-out of dozens of
 // companies, for a number that page only ever surfaced in a hover
 // tooltip, never as visible text.
-async function buildInstalledServices(company, { includeBillableSeatCount = true } = {}) {
-  const [saasAlertsCustomerId, saasProtectionMatch, inkyMatch, dattoEdrMatches, autoElevateMatch, huntressMatch, rewstMatch, easyDmarcResult] = await Promise.all([
+async function buildInstalledServices(company, { includeBillableSeatCount = true, includeDomainMonitorCount = true } = {}) {
+  const [saasAlertsCustomerId, saasProtectionMatch, inkyMatch, dattoEdrMatches, autoElevateMatch, huntressMatch, rewstMatch, easyDmarcResult, darkWebMatch] = await Promise.all([
     findSaasAlertsCustomerId(company.id),
     findSaasProtectionMatch(company),
     hasInkyCredentials() ? findInkyMatch(company.companyName) : Promise.resolve(undefined),
@@ -199,6 +200,7 @@ async function buildInstalledServices(company, { includeBillableSeatCount = true
     hasHuntressCredentials() ? findHuntressMatch(company.companyName) : Promise.resolve(undefined),
     hasRewstCredentials() ? findRewstMatch(company.companyName) : Promise.resolve(undefined),
     easydmarc.hasCredentials() ? findEasyDmarcMatch(company) : Promise.resolve(undefined),
+    hasDarkWebCredentials() ? findDarkWebOrganizationMatch(company) : Promise.resolve(undefined),
   ]);
   // SaaS Protection's own billable-seat count needs a SECOND live call
   // (per-customer /seats, not the bulk /domains list findDomainMatch()
@@ -210,6 +212,14 @@ async function buildInstalledServices(company, { includeBillableSeatCount = true
   // there, only 52 actually billable).
   const billableSeatCount =
     saasProtectionMatch && includeBillableSeatCount ? await saasProtectionRouter.getBillableSeatCount(saasProtectionMatch.customerId) : null;
+  // darkWeb and bullphish both derive from the SAME findDarkWebOrganizationMatch()
+  // call above -- see that function's own comment for why Bullphish needs no
+  // match of its own. includeDomainMonitorCount mirrors includeBillableSeatCount's
+  // own "skip the second live per-company call on TC Services' bulk fan-out"
+  // reasoning -- Dark Web ID's own domain-monitor count is a second, genuinely
+  // live, per-organization call, same cost shape as SaaS Protection's seat count.
+  const darkWebResult = darkWebMatch === undefined ? { status: 'not-configured' } : await buildDarkWebResult(darkWebMatch, includeDomainMonitorCount);
+  const bullphishResult = darkWebMatch === undefined ? { status: 'not-configured' } : buildBullphishResult(darkWebMatch);
   return {
     saasAlerts: { installed: saasAlertsCustomerId !== null },
     saasProtection: saasProtectionMatch
@@ -251,6 +261,8 @@ async function buildInstalledServices(company, { includeBillableSeatCount = true
         ? { status: 'not-configured' }
         : { status: 'ok', installed: rewstMatch !== null, rewstCompanyName: rewstMatch ? rewstMatch.company_name : null },
     easyDmarc: easyDmarcResult === undefined ? { status: 'not-configured' } : easyDmarcResult,
+    darkWeb: darkWebResult,
+    bullphish: bullphishResult,
   };
 }
 
@@ -272,7 +284,12 @@ async function buildInstalledServices(company, { includeBillableSeatCount = true
 // Here, each individual check genuinely needs its own bound, since a hung
 // vendor would otherwise leave that ONE pill "loading" forever -- same 20s
 // window @dashboard/saasalerts-client's own comment already settled on.
-const SERVICE_CHECK_TIMEOUT_MS = 20000;
+// Bumped to 30s, Dec 2026 -- confirmed live that EasyDMARC's own COLD
+// (uncached) getDomainOverview() call genuinely takes 18-22s by itself
+// (see @dashboard/easydmarc-client's own getAllDomainsOverview() comment),
+// which the plain 20s bound here was clipping on every first check after
+// its 10-min cache expires, even with that fetch itself working correctly.
+const SERVICE_CHECK_TIMEOUT_MS = 30000;
 
 function withTimeout(promise, ms) {
   return new Promise((resolve, reject) => {
@@ -336,6 +353,16 @@ async function checkInstalledService(key, company) {
       case 'easyDmarc': {
         if (!easydmarc.hasCredentials()) return { status: 'not-configured' };
         return findEasyDmarcMatch(company);
+      }
+      case 'darkWeb': {
+        if (!hasDarkWebCredentials()) return { status: 'not-configured' };
+        const match = await findDarkWebOrganizationMatch(company);
+        return buildDarkWebResult(match, true);
+      }
+      case 'bullphish': {
+        if (!hasDarkWebCredentials()) return { status: 'not-configured' };
+        const match = await findDarkWebOrganizationMatch(company);
+        return buildBullphishResult(match);
       }
       default:
         throw new Error(`Unknown service check "${key}".`);
