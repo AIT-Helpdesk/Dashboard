@@ -100,18 +100,38 @@ const CLIENT_SUMMARY_RESPONSE_SHAPE = `{
 const CLIENT_SUMMARY_CONTEXT = `CONTEXT, always keep in mind:
 - This scan is run by ViCyber, an independent third party, specifically to check Ambient IT's own ongoing maintenance of this client's machines. The reader may see a finding as "what did our IT provider miss" -- explain calmly and honestly what's already being handled and why, never alarm them, and never pretend something is fixed when it isn't.
 - Ambient IT's standing policy deliberately holds back non-critical workstation updates for a short validation window after release, to avoid rolling out a patch that turns out to have a problem -- a considered trade-off, not neglect. Mention this policy ONCE, briefly, only where genuinely relevant -- never as a blanket excuse for every item, and never claim a specific number of days since release (that isn't data available here).
-- Each finding below may carry an "rmmStatus" field with LIVE data read directly from Datto RMM for that exact device: { checked: true, matched: true, rebootRequired, patchStatus, online } means the update's real current state on that machine is known -- say so specifically (e.g. already installed, just needs a restart; or still pending). { checked: true, matched: false } means that device couldn't be found in Datto RMM for this client -- say its current status will be checked, never guess. No rmmStatus field, or { checked: false }, means live status wasn't available at all for that finding -- treat the same way, honestly, as unconfirmed.`;
+- Each finding below may carry an "rmmStatus" field with LIVE data read directly from Datto RMM for that exact device: { checked: true, matched: true, rebootRequired, patchStatus, online } means the update's real current state on that machine is known -- say so specifically (e.g. already installed, just needs a restart; or still pending). { checked: true, matched: false } means that device couldn't be found in Datto RMM for this client -- say its current status will be checked, never guess. No rmmStatus field, or { checked: false }, means live status wasn't available at all for that finding -- treat the same way, honestly, as unconfirmed.
+- Many Endpoint findings (ViCyber's own monthly Windows Update advisories, in particular) list a large BATCH of Microsoft KB article numbers covering every Windows edition/build released that month, not just this one device's own -- most of them genuinely don't apply to this specific machine. rmmStatus's own "relevantKbArticles" array has already been narrowed down for you: it only ever lists a KB that Datto RMM's own patch management confirms IS relevant to this exact device, with its real installStatus (INSTALLED/APPROVED_PENDING/NOT_APPROVED) straight from Datto RMM. "kbArticlesNotApplicableToThisDevice" is a plain count of how many of the finding's OTHER cited KBs don't apply to this device (different Windows edition/build) -- mention that count only if it's genuinely useful context (e.g. "of the dozen or so updates Microsoft released that advisory covers, only one applies to your machine"), never list those irrelevant ones individually.`;
 
 const CLIENT_SUMMARY_RULES = `RULES, always follow:
-- Write for someone with no technical background -- no CVE ids, no jargon, no severity scores or counts for their own sake.
-- Group related findings into a SMALL number of plain-language items by theme, not one entry per individual finding -- a dozen similar patch findings across different machines is ONE item, not twelve.
+- Write for someone with no technical background -- no CVE ids, no jargon, no severity scores or counts for their own sake. The ONE exception: when rmmStatus.relevantKbArticles names a specific KB number, ALWAYS cite that exact KB number in parentheses next to the plain-English description of what it fixes and its real status (e.g. "a Windows security update (KB5127648) is already installed") -- this is the one piece of technical detail the client specifically wants confirmed, not vague jargon to avoid.
+- Group related findings into a SMALL number of plain-language items by theme, not one entry per individual finding -- a dozen similar patch findings across different machines is ONE item, not twelve. When several machines each have their own relevant KB(s) for the same theme, name each device and its own specific KB number(s) and status, don't collapse them into one unattributed sentence.
 - For each item: say what it broadly affects in plain terms, why it's at this stage (scheduled under standard policy, already applied pending a restart per Datto RMM, still needs attention), and a brief pros/cons of acting immediately vs. on the normal schedule where that's a genuine trade-off.
-- Never invent a device name, date, or status not present in the data below. Only state an update is already applied when rmmStatus actually confirms it.
+- Never invent a device name, date, status, or KB number not present in the data below. Only state an update is already applied when rmmStatus (or, more precisely, a relevantKbArticles entry) actually confirms it. Where Datto RMM confirms a specific KB is already installed, say so plainly, by KB number, and don't lump it in with genuinely outstanding items just because it shares a theme with them.
 - Keep the whole report short -- a business owner should be able to read it in under a minute. Omit "recommendations" entries entirely if there's genuinely nothing for the client to do.`;
 
+// Narrows rmmStatus.kbArticles (every KB candidate a finding's own text
+// mentioned, found or not -- see datto-match.js) down to just the ones
+// Datto RMM confirms actually apply to THIS device, plus a plain count of
+// the rest -- by request, Dec 2026 ("the KB articles ... whether they are
+// relevant to the device ... and whether they are now applied ... via
+// Datto RMM"). Sending the LLM a raw list of 20+ mostly-not-found KB
+// candidates (a real ViCyber monthly Windows Update advisory, confirmed
+// live, routinely lists every edition's own KB in one finding) reads as
+// noise rather than a signal -- it summarized the whole thing away into
+// vague prose the first time this went live, rather than naming anything
+// concrete. A short, pre-filtered "this is what's actually relevant here"
+// list is what both the LLM and a business owner can actually use.
 function clientSummaryFindingPayload(f, rmmStatus) {
   const payload = { category: f.category, severity: f.severity, title: f.title, recommendation: f.recommendation };
-  if (rmmStatus) payload.rmmStatus = rmmStatus;
+  if (!rmmStatus) return payload;
+  const { kbArticles, ...rest } = rmmStatus;
+  payload.rmmStatus = rest;
+  if (kbArticles) {
+    const relevant = kbArticles.filter((k) => k.found);
+    payload.rmmStatus.relevantKbArticles = relevant.map(({ kb, installStatus, title, rebootRequired }) => ({ kb, installStatus, title, rebootRequired }));
+    payload.rmmStatus.kbArticlesNotApplicableToThisDevice = kbArticles.length - relevant.length;
+  }
   return payload;
 }
 

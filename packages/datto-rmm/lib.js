@@ -314,6 +314,33 @@ async function getDeviceAudit(deviceUid) {
   };
 }
 
+// Every individual patch Datto RMM tracks for one device -- added for
+// ViCyber Reports' own per-KB-article cross-check (by request, Dec 2026:
+// "whether they are now applied to the device via Datto RMM"), which
+// needs the EXACT patch-level record, not just the device's own rolled-up
+// patch.status summary getAllDevices() already exposes. CONFIRMED live
+// against a real device this session -- `/v2/device/{uid}/patches`,
+// paginated the same pageDetails.nextPageUrl way as every other list
+// endpoint in this file, list key `patches`. `kbArticleId` is the bare
+// numeric KB number as a string (e.g. "5031354", never "KB5031354"), ""
+// for a patch with no KB article (a driver update, for example).
+// `installStatus` is one of (confirmed live) INSTALLED, NOT_APPROVED,
+// APPROVED_PENDING -- passed through raw rather than re-labelled, same
+// "the caller's own job" convention mapDeviceSummary's own patchStatusRaw
+// already follows.
+async function getDevicePatches(deviceUid) {
+  const raw = await fetchAllPages(`/v2/device/${deviceUid}/patches`, {}, 'patches', MAX_DEVICE_PAGES);
+  return raw.map((p) => ({
+    patchId: p.patchId,
+    title: p.title,
+    kbArticleId: p.kbArticleId || '',
+    installStatus: p.installStatus,
+    severity: p.severity ?? null,
+    rebootRequired: Boolean(p.rebootRequired),
+    releaseDate: p.releaseDate ?? null,
+  }));
+}
+
 const MONITORING_PRIORITIES = ['Critical', 'High', 'Moderate', 'Low', 'Information'];
 
 async function fetchAllSiteAlerts(siteUid, status) {
@@ -756,6 +783,7 @@ module.exports = {
   getAllDevices,
   getAllSites,
   getDeviceAudit,
+  getDevicePatches,
   getSiteAlertsBreakdown,
   getAllFilters,
   getAllDevicesForFilter,

@@ -69,6 +69,24 @@ everything else category-specific (CVE ID/Threat/Ref/Impact/Description/
 Found Location) goes into a single `details` JSON column rather than a
 sparse table of mostly-NULL columns.
 
+## Microsoft KB article cross-check (Client Report only)
+
+`datto-match.js`'s `buildRmmStatusMap()` additionally pulls any Microsoft KB
+article number(s) out of a finding's own title/Recommendation/details text
+(e.g. "KB5127690") and, for an Endpoint finding matched to a real Datto RMM
+device, fetches that exact device's own patch list
+(`@dashboard/datto-rmm/lib.js`'s `getDevicePatches()`, confirmed live against
+`/v2/device/{uid}/patches`) to report that SPECIFIC KB's own `installStatus`
+(`INSTALLED`/`APPROVED_PENDING`/`NOT_APPROVED`) -- more precise than the
+device's general `patchStatus` rollup, since a device can be "RebootRequired"
+overall while the one KB a given finding cites is already fully installed. A
+KB Datto RMM has no record of at all is reported as `found: false`, never as
+"not applicable" or "already handled" -- it may simply not be in Datto's own
+catalogue for that device. Only ever computed for the Client Report (the
+simplified, client-facing summary) -- a device-patches fetch per distinct
+device actually cited is cheap enough there, but it's not run for the base
+report/compare views, which stay purely local/synchronous.
+
 ## Comparison
 
 Diffed on `category + device + title` -- the only stable identifying triple

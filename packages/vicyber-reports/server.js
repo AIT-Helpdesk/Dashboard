@@ -30,7 +30,7 @@ const { generateReportNarrative } = require('./narrative/generate-report-narrati
 const { generateCompareNarrative } = require('./narrative/generate-compare-narrative');
 const { generateClientSummary } = require('./narrative/generate-client-summary');
 const { generateClientSummaryCompare } = require('./narrative/generate-client-summary-compare');
-const { buildRmmStatusByHostname, rmmStatusForFinding } = require('./datto-match');
+const { buildRmmStatusMap } = require('./datto-match');
 
 // In-memory only -- a scan spreadsheet is parsed once, right here, never
 // written to disk itself (only the rows it produces are, into data.db).
@@ -418,8 +418,7 @@ router.post('/reports/:id/client-summary/generate', async (req, res) => {
   try {
     const findings = listFindingsForReport(reportId);
     if (findings.length === 0) return res.status(400).json({ error: 'This report has no findings to report on.' });
-    const rmmResult = await buildRmmStatusByHostname(report.client_id);
-    const rmmByFinding = new Map(findings.map((f) => [f, rmmStatusForFinding(f, rmmResult)]));
+    const rmmByFinding = await buildRmmStatusMap(findings, report.client_id);
     const result = await generateClientSummary(report, findings, rmmByFinding);
     if (!result.ok) return res.status(502).json({ error: result.error });
     upsertClientSummaryNarrativeDraft(reportId, result.json, req.session.user.email, req.session.user.name);
@@ -471,11 +470,8 @@ router.post('/compare/client-summary/generate', async (req, res) => {
     if (!hasAnyFindings) return res.status(400).json({ error: 'There is nothing to report -- these two scans have no overlapping or differing findings.' });
     // Both reports in a compare pair are always the same client (one
     // Client's own report history) -- client_id is read off either report.
-    const rmmResult = await buildRmmStatusByHostname(pair.earlierReport.client_id);
-    const rmmByFinding = new Map();
-    for (const c of Object.values(compareData.categories)) {
-      for (const f of [...c.fixed, ...c.added, ...c.stillOpen]) rmmByFinding.set(f, rmmStatusForFinding(f, rmmResult));
-    }
+    const allFindings = Object.values(compareData.categories).flatMap((c) => [...c.fixed, ...c.added, ...c.stillOpen]);
+    const rmmByFinding = await buildRmmStatusMap(allFindings, pair.earlierReport.client_id);
     const result = await generateClientSummaryCompare(compareData, rmmByFinding);
     if (!result.ok) return res.status(502).json({ error: result.error });
     upsertClientSummaryCompareNarrativeDraft(pair.earlierReport.id, pair.laterReport.id, result.json, req.session.user.email, req.session.user.name);
