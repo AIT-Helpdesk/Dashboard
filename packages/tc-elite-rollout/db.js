@@ -282,19 +282,31 @@ function recordAudit({ entityType, clientId = null, columnId = null, stageId = n
 // write exactly one, before any real edit can reach it) -- partition per
 // cell, drop seq=1, then take the most recent survivor per client_id.
 function getLastActionPerClient() {
+  // Text-field changes never count as a "Last Action" (by request, Dec
+  // 2026) -- only a STATUS change should move a client to the top/bottom
+  // of a "most recently touched" sort. Every plain column_id entry here
+  // is already status-only (this package has no text-type simple column
+  // or compound rollup -- see columns' own schema comment above, no
+  // cell_type at all), so the only text-type entries possible are
+  // stage_id ones where stages.type = 'text' -- joined and excluded.
   const sql = `
     WITH cell_audit AS (
       SELECT
-        client_id,
-        changed_at,
-        changed_by_name,
-        id,
+        a.client_id,
+        a.changed_at,
+        a.changed_by_name,
+        a.id,
         ROW_NUMBER() OVER (
-          PARTITION BY client_id, column_id, stage_id
-          ORDER BY changed_at ASC, id ASC
+          PARTITION BY a.client_id, a.column_id, a.stage_id
+          ORDER BY a.changed_at ASC, a.id ASC
         ) AS seq
-      FROM audit_log
-      WHERE client_id IS NOT NULL AND (column_id IS NOT NULL OR stage_id IS NOT NULL)
+      FROM audit_log a
+      LEFT JOIN stages st ON st.id = a.stage_id
+      WHERE a.client_id IS NOT NULL
+        AND (
+          (a.column_id IS NOT NULL AND a.stage_id IS NULL)
+          OR (a.stage_id IS NOT NULL AND st.type = 'status')
+        )
     ),
     non_creation AS (
       SELECT

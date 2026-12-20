@@ -1484,6 +1484,19 @@ function createRolloutTrackerDb(dbPath) {
   // any of its sub-rows' cells) correctly has no entry at all, which
   // callers read as blank.
   function getLastActionPerRow() {
+    // Text-field changes never count as a "Last Action" (by request, Dec
+    // 2026) -- only a STATUS change should move a row to the top/bottom
+    // of a "most recently touched" sort. A cell is text (and excluded)
+    // when: a plain column cell whose own column.cell_type = 'text', OR
+    // ANY simple column cell on a text ROW (row.is_text_row overrides
+    // every simple column's cell to free text for that row, regardless
+    // of the column's own cell_type -- see seedNewRow's own isTextRow
+    // comment above), OR a compound column's stage whose stage.type =
+    // 'text'. A sub-row's OWN column cell ('subcol') is always status --
+    // seedOneSubRowStatus only ever seeds status-type-simple columns, so
+    // it needs no filter. A sub-row's free-text sub_row_column
+    // ('subtext') is always text, so it's dropped from the CTE entirely
+    // rather than filtered -- there's no status-type case to keep.
     const sql = `
       WITH cell_audit AS (
         SELECT
@@ -1497,15 +1510,18 @@ function createRolloutTrackerDb(dbPath) {
                 WHEN a.row_id IS NOT NULL AND a.column_id IS NOT NULL THEN 'col:' || a.row_id || ':' || a.column_id
                 WHEN a.row_id IS NOT NULL AND a.stage_id IS NOT NULL THEN 'stage:' || a.row_id || ':' || a.stage_id
                 WHEN a.sub_row_id IS NOT NULL AND a.column_id IS NOT NULL THEN 'subcol:' || a.sub_row_id || ':' || a.column_id
-                WHEN a.sub_row_id IS NOT NULL AND a.sub_row_column_id IS NOT NULL THEN 'subtext:' || a.sub_row_id || ':' || a.sub_row_column_id
               END
             ORDER BY a.changed_at ASC, a.id ASC
           ) AS seq
         FROM audit_log a
         LEFT JOIN sub_rows sr ON sr.id = a.sub_row_id
+        LEFT JOIN rows r ON r.id = a.row_id
+        LEFT JOIN columns c ON c.id = a.column_id
+        LEFT JOIN stages st ON st.id = a.stage_id
         WHERE
-          (a.row_id IS NOT NULL AND (a.column_id IS NOT NULL OR a.stage_id IS NOT NULL))
-          OR (a.sub_row_id IS NOT NULL AND (a.column_id IS NOT NULL OR a.sub_row_column_id IS NOT NULL))
+          (a.row_id IS NOT NULL AND a.column_id IS NOT NULL AND c.cell_type = 'status' AND COALESCE(r.is_text_row, 0) = 0)
+          OR (a.row_id IS NOT NULL AND a.stage_id IS NOT NULL AND st.type = 'status')
+          OR (a.sub_row_id IS NOT NULL AND a.column_id IS NOT NULL)
       ),
       non_creation AS (
         SELECT
