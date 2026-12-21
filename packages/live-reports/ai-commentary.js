@@ -43,6 +43,16 @@ function buildPromptData(report, vendors) {
       antivirusLegend: report.server.antivirus.legend,
     },
     deviceFreshness: report.dattoLive && report.dattoLive.summary,
+    // Real per-device-name OS support breakdown (server.js's own
+    // isOsSupported()/OS_EOL_PATTERNS, now including Windows 10 -- see
+    // that file's own comment) -- added by request, Dec 2026 ("detect
+    // Windows operating systems out of support and raise them in the
+    // generated issues... Windows 10 devices... can't be updated so
+    // that's bad"). Only the UNSUPPORTED names are sent (never the
+    // supported ones) -- this is the one data point this prompt must
+    // never let slide past without comment, so it's kept small and
+    // impossible to miss rather than buried in the full osByName list.
+    unsupportedOperatingSystems: report.hardwareLifecycle?.osSupport?.byName?.filter((o) => !o.supported).map((o) => ({ name: o.name, deviceCount: o.count })) || [],
     openAlerts: { total: report.alertsTotalCount, byPriority: report.alertsByPriority },
     saasAlerts: vendors.saasAlerts,
     saasProtection: vendors.saasProtection,
@@ -60,6 +70,8 @@ Never name the specific vendor/product behind a data point (the JSON keys "saasA
 
 DATA:
 ${JSON.stringify(data, null, 2)}
+
+If "unsupportedOperatingSystems" is non-empty, you MUST include one "actionNeeded" bullet (never "watch" or "onTrack") naming each listed OS and how many devices run it, stating plainly that Microsoft no longer provides security updates for it and that this is a real, ongoing risk -- never soften this into a "watch" item or omit it for brevity. If it's empty, say nothing about operating system support at all.
 
 Return ONLY a single JSON object (no markdown fences, no commentary outside the JSON) with exactly this shape:
 {

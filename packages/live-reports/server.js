@@ -321,13 +321,23 @@ function groupSummary(devices, weights = { patch: 0.4, antivirus: 0.4, software:
 //
 // Datto's own real "unsupported OS" definition, confirmed off its own
 // canned report: Windows 8.1 and under, or Windows Server 2012/2012 R2 and
-// under -- Windows 10 is explicitly NOT included (unlike this list's own
-// earlier version, which wrongly flagged it as EOL).
+// under. An earlier version of this list wrongly flagged Windows 10 as EOL
+// (ahead of its real end-of-support date) and was corrected to match
+// Datto's own definition -- but Windows 10 genuinely DID reach Microsoft's
+// real end of mainstream security support on 2025-10-14, and is now (as of
+// this update, Dec 2026) over a year past it, so it's added back here by
+// request ("they can't be updated so that's bad") -- this is now ahead of
+// Datto's own canned report, not behind it, on this one OS. Devices
+// enrolled in Microsoft's separate paid Extended Security Updates program
+// aren't distinguishable from this OS string alone, so this deliberately
+// treats every Windows 10 device the same -- a device actually covered by
+// ESU is a rare exception worth a human noting, not the default assumption.
 const OS_EOL_PATTERNS = [
   /windows\s*xp/i,
   /windows\s*vista/i,
   /windows\s*7\b/i,
   /windows\s*8(\.1)?\b/i,
+  /windows\s*10\b/i,
   /windows\s*server\s*2003/i,
   /windows\s*server\s*2008/i,
   /windows\s*server\s*2012\b/i, // matches both plain 2012 and "2012 R2"
