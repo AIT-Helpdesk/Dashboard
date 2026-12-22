@@ -2691,11 +2691,34 @@ router.get('/messages/:id/eml', async (req, res) => {
 // Falls back to the Graph id only if a caller somehow has no
 // internetMessageId to send (shouldn't happen for anything /messages
 // itself returned), so the feature degrades rather than hard-fails.
+//
+// Logged to the Activity Log (by request, Dec 2026 -- "can we log
+// that", after it turned out Who changes weren't tracked anywhere,
+// unlike move/categories/flag/ticket) -- reuses category_flag_log via
+// action: 'who', same "client sends subject/fromAddress/categories
+// purely for this audit row, never for the actual save" reasoning the
+// categories/flag routes above already use. beforeWho is whatever the
+// client had displayed before the edit; not re-verified against the
+// database (a stale value here only mis-states the log's "before", it
+// can never cause the wrong who to be SAVED).
 router.post('/messages/:id/who', express.json(), (req, res) => {
   const who = typeof req.body?.who === 'string' ? req.body.who : '';
   const key = req.body?.internetMessageId || req.params.id;
+  const { beforeWho, subject, fromAddress, categories } = req.body || {};
   const actor = actorFrom(req);
   const saved = db.setWho(key, who, { userEmail: actor.email, userName: actor.name });
+  db.recordCategoryFlagChange({
+    userEmail: actor.email,
+    userName: actor.name,
+    messageId: req.params.id,
+    internetMessageId: req.body?.internetMessageId || null,
+    subject: subject || null,
+    fromAddress: fromAddress || null,
+    action: 'who',
+    before: (beforeWho || '').trim() || '(none)',
+    after: saved || '(none)',
+    categories: Array.isArray(categories) ? categories : [],
+  });
   res.json({ ok: true, who: saved });
 });
 
@@ -4708,12 +4731,17 @@ function parseRuleBody(body) {
 // Activity Log (by request, Dec 2026 -- "do we have any tracking on who
 // did what with emails", then "yes please do both"/"I'd like to view
 // the create and append to ticket changes too") -- merges all 4 of this
-// page's own local audit trails (move, categories/flag, create/add-to-
-// ticket) into one combined, newest-first list, rather than 4 separate
-// views. Who/when + what moved/learned-rule-changed were ALREADY
-// tracked before this; this route's new work is just the merge, plus
-// closing the "categories/flag/ticket-actions aren't tracked at all"
-// gap via the category_flag_log/ticket_action_log tables above.
+// page's own local audit trails (move, categories/flag/who, create/add-
+// to-ticket) into one combined, newest-first list, rather than 4
+// separate views. Who/when + what moved/learned-rule-changed were
+// ALREADY tracked before this; this route's new work is just the
+// merge, plus closing the "categories/flag/ticket-actions aren't
+// tracked at all" gap via the category_flag_log/ticket_action_log
+// tables above. The Who COLUMN's own field (db.js's message_who) is
+// still a plain editable value, not an audit trail -- only changes TO
+// it are logged here (as action: 'who' in category_flag_log, by
+// request, Dec 2026 -- "is setting the Who field logged... can we log
+// that"), not a history of every value it has ever held.
 // Categories at log time (by request, Dec 2026 -- "is it possible to
 // show the Categories here") -- stored as a JSON-encoded array
 // (categories column, all 3 log tables); blank/malformed on anything
@@ -4754,7 +4782,9 @@ router.get('/activity-log', (req, res) => {
       detail:
         r.action === 'flag'
           ? `Flag: ${r.before_value || '(none)'} → ${r.after_value}`
-          : `Categories: ${r.before_value || '(none)'} → ${r.after_value}`,
+          : r.action === 'who'
+            ? `Who: ${r.before_value || '(none)'} → ${r.after_value}`
+            : `Categories: ${r.before_value || '(none)'} → ${r.after_value}`,
       internetMessageId: r.internet_message_id || null,
       categories: parseLoggedCategories(r.categories),
     }));
@@ -4840,7 +4870,20 @@ router.post('/activity-log/restore', express.json(), async (req, res) => {
     // on this page. The displayed Who value is first-name-only; the
     // audit metadata (userName) still keeps the actor's full name.
     const actorFirstName = (actor.name || '').trim().split(/\s+/)[0] || actor.name;
+    const beforeWho = db.getWhoMap([internetMessageId])[internetMessageId] || '';
     db.setWho(internetMessageId, actorFirstName, { userEmail: actor.email, userName: actor.name });
+    db.recordCategoryFlagChange({
+      userEmail: actor.email,
+      userName: actor.name,
+      messageId: newMessageId || internetMessageId,
+      internetMessageId,
+      subject: subject || null,
+      fromAddress: fromAddress || null,
+      action: 'who',
+      before: beforeWho.trim() || '(none)',
+      after: actorFirstName || '(none)',
+      categories: afterCategories,
+    });
 
     res.json({ ok: true, categories: afterCategories });
   } catch (err) {

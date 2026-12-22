@@ -391,6 +391,13 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_category_flag_log_at ON category_flag_lo
 const hasCategoryFlagLogCategories = db.prepare("SELECT 1 FROM pragma_table_info('category_flag_log') WHERE name = 'categories'").get();
 if (!hasCategoryFlagLogCategories) db.exec('ALTER TABLE category_flag_log ADD COLUMN categories TEXT');
 
+// Also used for action==='who' (by request, Dec 2026 -- "can we log
+// that", after confirming Who changes weren't in the Activity Log at
+// all -- see server.js's own /messages/:id/who route). Who has no
+// Graph-side categories of its own to snapshot the way flag does, but
+// the caller passes the message's current ones anyway for the same
+// "what else was true about this email at the time" context the other
+// two actions already show.
 function recordCategoryFlagChange({ userEmail, userName, messageId, internetMessageId, subject, fromAddress, action, before, after, categories }) {
   db.prepare(
     `INSERT INTO category_flag_log (at, user_email, user_name, message_id, internet_message_id, subject, from_address, action, before_value, after_value, categories)

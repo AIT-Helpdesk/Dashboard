@@ -15,6 +15,8 @@ By request (Dec 2026): a yellow-shaded button per row, styled like a plain name 
 
 Keyed on `internetMessageId` (the RFC 5322 Message-ID header), NOT Graph's own `id` -- that one is folder-scoped (Exchange's own item identifiers change on a move; Graph returns a brand-new `id` after `/move`, by design, not a bug), which was spotted as a real problem (Dec 2026): a "Who" assignment keyed on `id` would be silently orphaned the moment that same message got moved, since move-to-folder is a feature already on this page. `internetMessageId` is part of the message's content, not its storage location, so it survives a move -- `listInboxMessages()` now selects it, `/messages` returns it, and both the Who and move requests carry it through so `move_log` captures it too, for any future email-tracking need that has to follow one message across more than one move.
 
+`message_who` itself stays a plain current-value table (no history), but every CHANGE to it is now logged to the Activity Log too (by request, Dec 2026 -- "is setting the Who field logged in Activities? ... can we log that") -- `POST /messages/:id/who` writes an `action: 'who'` row to `db.js`'s `category_flag_log` (the same table categories/flag changes already use) alongside the actual save, so "Who: Amber → Sam" shows up in the Activity Log window the same way a categories or flag change does.
+
 ## Attached column -- what's filtered out
 
 By request (Dec 2026): two kinds of attachment never show up in the Attached column or its hover list, via `server.js`'s own `realAttachmentNames()` --

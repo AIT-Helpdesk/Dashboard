@@ -1874,14 +1874,22 @@ export function mount(container) {
 
     // Who -- identical shape to wireSelectionAndMoves()'s own version
     // (same /messages/:id/who route, mailbox-agnostic -- see server.js's
-    // own comment on that route).
+    // own comment on that route, including the Activity Log row it now
+    // writes).
     async function saveWho(button, messageId, m, who) {
       button.disabled = true;
       try {
         const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(messageId)}/who`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ who, internetMessageId: m?.internetMessageId || null }),
+          body: JSON.stringify({
+            who,
+            internetMessageId: m?.internetMessageId || null,
+            beforeWho: m?.who || '',
+            subject: m?.subject || null,
+            fromAddress: m?.fromAddress || null,
+            categories: m?.categories || [],
+          }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -2919,14 +2927,25 @@ export function mount(container) {
     // Shared by showWhoPopup()'s own Save and Clear actions -- `who` is
     // '' for Clear, the typed value for Save; db.setWho() (server-side)
     // treats a blank the same way either way, so there's no separate
-    // "clear" request shape needed here.
+    // "clear" request shape needed here. subject/fromAddress/categories/
+    // beforeWho are sent purely for the Activity Log row server.js now
+    // writes (by request, Dec 2026 -- "can we log that") -- same "never
+    // trusted for the actual save, only for the caller's own audit row"
+    // reasoning the move/categories/flag routes already use.
     async function saveWho(button, messageId, m, who) {
       button.disabled = true;
       try {
         const res = await fetch(`/api/helpdesk-mailbox/messages/${encodeURIComponent(messageId)}/who`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ who, internetMessageId: m?.internetMessageId || null }),
+          body: JSON.stringify({
+            who,
+            internetMessageId: m?.internetMessageId || null,
+            beforeWho: m?.who || '',
+            subject: m?.subject || null,
+            fromAddress: m?.fromAddress || null,
+            categories: m?.categories || [],
+          }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -3563,6 +3582,7 @@ export function mount(container) {
     move: 'Moved',
     categories: 'Categories',
     flag: 'Flag',
+    who: 'Who',
     'create-ticket': 'Created Ticket',
     'add-to-ticket': 'Added to Ticket',
     'send-to-ticket': 'Filed to Ticket',
