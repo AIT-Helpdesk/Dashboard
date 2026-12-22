@@ -452,6 +452,72 @@ function verifyLearnedRules() {
 const LEARNED_RULE_EXPENSIVE_CHECK_CAP = 40;
 const LEARNED_RULE_EXPENSIVE_CONCURRENCY = 4;
 
+// SMS-via-email rows on the main Inbound tab (by request, Dec 2026) --
+// Access4's own SMS-to-email gateway (see packages/access4-sms's own
+// README on the "real inbound receiving is not built yet" state of that
+// unrelated package -- this is a DIFFERENT thing, a plain forwarded
+// email with this exact subject shape, confirmed live off real .eml
+// samples: "SMS Received From <number> -  - <date> <time>"). Blue by
+// default; red instead when it's a SaaS Alerts notification specifically.
+//
+// Confirmed live against 4 real samples from the same SaaS Alerts alert
+// chain (all texted within 8 seconds of each other): only the first
+// ("SaaS Alerts rule ... triggered for GFA Wealth (Azari Financial
+// Advice Pty Ltd); account ams@gfawealth.com.au") and the opt-in
+// confirmation literally say "SaaS Alerts" in the body -- the "Respond
+// action taken ... on account ..." and "Remediation Status ... action(s)
+// have completed" messages in the SAME chain say neither "SaaS Alerts"
+// nor "account" consistently, only a manage.saasalerts.com link. So this
+// checks for the saasalerts.com domain (any link) as well as the literal
+// phrase, not the phrase alone -- a literal-phrase-only check misses 2 of
+// the 4 real messages in one single alert's own chain.
+const SMS_SUBJECT_RE = /^SMS Received From /i;
+const SMS_SAAS_ALERTS_RE = /saas\s*alerts/i;
+// "triggered for X; account Y" / "... on account Y" -- confirmed live,
+// only the "rule ... triggered for" message carries a client name; the
+// "Respond action taken"/"Remediation Status" follow-ups in the same
+// chain carry at most the account email, sometimes neither. Extraction
+// is best-effort per message, by design ("if found").
+const SMS_CLIENT_RE = /triggered for ([^;]+)/i;
+const SMS_ACCOUNT_RE = /\baccount\s+([\w.+-]+@[\w.-]+\.[A-Za-z]{2,})/i;
+const SMS_ENRICH_CAP = 40;
+const SMS_ENRICH_CONCURRENCY = 4;
+// Fetches the body ONLY for messages whose subject already matches the
+// SMS format (almost always a small fraction of an Inbox load) -- never
+// the bulk bodyPreview field graph-client.js's own comment explains was
+// removed for performance, just this package's existing "per-message
+// call for a small subset" idiom (see matchLearnedRulesForTab() above).
+async function enrichSmsMessages(candidates) {
+  const result = new Map();
+  const smsCandidates = candidates.filter((m) => SMS_SUBJECT_RE.test(m.subject));
+  const capped = smsCandidates.slice(0, SMS_ENRICH_CAP);
+  if (smsCandidates.length > capped.length) {
+    console.error(
+      `Helpdesk Inbound: SMS body-enrichment cap (${SMS_ENRICH_CAP}) reached -- ${smsCandidates.length - capped.length} SMS message(s) were not checked for SaaS Alerts content this load.`
+    );
+  }
+  let i = 0;
+  async function worker() {
+    while (i < capped.length) {
+      const m = capped[i++];
+      try {
+        const { body } = await getMessageBody(m.id);
+        const clientMatch = body.match(SMS_CLIENT_RE);
+        const accountMatch = body.match(SMS_ACCOUNT_RE);
+        result.set(m.id, {
+          isSaasAlerts: SMS_SAAS_ALERTS_RE.test(body),
+          clientName: clientMatch ? clientMatch[1].trim() : null,
+          accountEmail: accountMatch ? accountMatch[1].trim() : null,
+        });
+      } catch (err) {
+        console.error(`Helpdesk Inbound: failed to fetch body for SMS enrichment on message ${m.id}:`, err.message);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: SMS_ENRICH_CONCURRENCY }, worker));
+  return result;
+}
+
 // Evaluates ONE target tab's active rules against every message in one
 // Inbox load. Rule order = priority -- the FIRST rule (by id) whose
 // cheap fields match AND (if it has one) whose expensive check passes
@@ -729,6 +795,12 @@ router.get('/messages', async (req, res) => {
         return new Map();
       }),
     ]);
+    // SMS-via-email row colouring (by request, Dec 2026) -- see
+    // enrichSmsMessages()'s own header comment.
+    const smsInfoMap = await enrichSmsMessages(ruleCandidates).catch((err) => {
+      console.error('Helpdesk Inbound: failed to evaluate SMS body enrichment:', err.message);
+      return new Map();
+    });
     // Default Categories (by request, Dec 2026) -- the one real mailbox
     // action a Learned Rule can take, see this function's own header
     // comment. Mutates raw[].categories in place for anything it writes,
@@ -807,6 +879,10 @@ router.get('/messages', async (req, res) => {
         // their Probable Action note ... needs an icon in the Learned
         // column"), lowest precedence of the 4 below.
         actionHelperRule: learnedActionHelperMap.get(m.id) || null,
+        // SMS-via-email row colouring (by request, Dec 2026) -- see
+        // enrichSmsMessages()'s own header comment.
+        isSms: SMS_SUBJECT_RE.test(subject),
+        smsInfo: smsInfoMap.get(m.id) || null,
       };
     });
     res.json({ mailbox: MAILBOX, messages });

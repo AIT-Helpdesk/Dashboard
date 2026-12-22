@@ -2491,6 +2491,46 @@ export function mount(container) {
     return escapeHtml(str).replace(/\r\n|\r|\n/g, '<br>');
   }
 
+  // SaaS Alerts' own SMS gateway number (by request, Dec 2026) --
+  // confirmed live, every one of SaaS Alerts' own real SMS samples
+  // (opt-in confirmation, rule-triggered, Respond action taken,
+  // Remediation Status -- all 4 kinds seen so far) came from this exact
+  // number. Display-only: swaps the raw, meaningless "SMS Received From
+  // 19107658953 -  - <date> <time>" subject for a plain "SMS From SaaS
+  // Alerts (19107658953)" -- the date/time is already its own column,
+  // so it isn't repeated here. Separate from m.smsInfo.isSaasAlerts
+  // (which reads the BODY and drives the text colour) -- this is purely
+  // about this one specific, confirmed sender number.
+  const SAAS_ALERTS_SMS_NUMBER = '19107658953';
+  function smsDisplaySubject(m) {
+    const match = /^SMS Received From (\d+)/i.exec(m.subject || '');
+    if (match && match[1] === SAAS_ALERTS_SMS_NUMBER) return `SMS From SaaS Alerts (${SAAS_ALERTS_SMS_NUMBER})`;
+    return m.subject;
+  }
+  // SMS-via-email Subject text (by request, Dec 2026) -- just the "SMS
+  // Received From <number> ..." text itself, blue by default, red
+  // instead when the body was a SaaS Alerts notification (see
+  // server.js's own enrichSmsMessages() header comment for how that's
+  // detected). Text colour only -- never the row/cell background.
+  function smsSubjectHtml(m) {
+    const text = escapeHtml(smsDisplaySubject(m)) || '—';
+    if (m.smsInfo && m.smsInfo.isSaasAlerts) return `<span class="hdm-sms-subject hdm-sms-subject--alert">${text}</span>`;
+    if (m.isSms) return `<span class="hdm-sms-subject">${text}</span>`;
+    return text;
+  }
+  // The client name/affected account SaaS Alerts' own SMS text named
+  // (if either was found -- see server.js's own SMS_CLIENT_RE/
+  // SMS_ACCOUNT_RE), shown above the raw "SMS Received From ..." subject
+  // so a technician sees who's affected without opening the message.
+  // Only for the red (SaaS Alerts) case -- a plain blue SMS has nothing
+  // extracted to show here.
+  function smsExtractedInfoHtml(m) {
+    if (!m.smsInfo || !m.smsInfo.isSaasAlerts) return '';
+    const parts = [m.smsInfo.clientName, m.smsInfo.accountEmail].filter(Boolean);
+    if (parts.length === 0) return '';
+    return `<div class="hdm-sms-extracted-info">${parts.map(escapeHtml).join(' — ')}</div>`;
+  }
+
   function messageRowHtml(m) {
     return `
       <tr>
@@ -2506,7 +2546,7 @@ export function mount(container) {
           <button type="button" class="button-link button-link--small hdm-open-ticket-btn" data-id="${escapeHtml(m.id)}" title="Open Ticket in Autotask"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>&#8599;</button>
         </td>
         <td class="hdm-col-center hdm-learned-cell" data-id="${escapeHtml(m.id)}">${learnedBadgeHtml(m)}</td>
-        <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${escapeHtml(m.subject) || '—'}${actionHelperHintHtml(m)}</td>
+        <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${smsExtractedInfoHtml(m)}${smsSubjectHtml(m)}${actionHelperHintHtml(m)}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
         <td class="hdm-col-center"><input type="checkbox" class="hdm-row-select" data-id="${escapeHtml(m.id)}" /></td>
         <td class="hdm-col-move">${moveButtonsHtml(m)}</td>

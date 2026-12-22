@@ -10047,6 +10047,41 @@ tbody tr[draggable="true"] {
 .hdm-mymail-unread {
   font-weight: 700;
 }
+/* SMS-via-email Subject text on the main Inbound tab (by request, Dec
+   2026) -- just the "SMS Received From <number> ..." text itself, blue
+   by default (Access4's own SMS-to-email gateway), red instead when the
+   body is a SaaS Alerts notification -- see server.js's own
+   enrichSmsMessages() header comment for the detection, confirmed live
+   against 4 real samples. Text colour only, by request -- no row/cell
+   shading. */
+.hdm-sms-subject {
+  color: #1d4ed8;
+}
+.hdm-sms-subject--alert {
+  color: #b91c1c;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .hdm-sms-subject {
+    color: #60a5fa;
+  }
+  :root:not([data-theme="light"]) .hdm-sms-subject--alert {
+    color: #f87171;
+  }
+}
+:root[data-theme="dark"] .hdm-sms-subject {
+  color: #60a5fa;
+}
+:root[data-theme="dark"] .hdm-sms-subject--alert {
+  color: #f87171;
+}
+/* The client name/affected account SaaS Alerts' own SMS text named (if
+   found), shown above the raw subject -- see client.js's own
+   smsExtractedInfoHtml(). Bold, same "most important line first"
+   convention as the Subject column itself. */
+.hdm-sms-extracted-info {
+  font-weight: 700;
+  margin-bottom: 0.15rem;
+}
 .pgr-form-body {
   padding: 0.75rem 1rem 1rem;
   display: flex;
