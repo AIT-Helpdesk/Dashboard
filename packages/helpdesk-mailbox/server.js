@@ -851,15 +851,20 @@ router.get('/messages', async (req, res) => {
         isMonitoring: isMonitoringMessage(fromAddress, subject) || learnedMonitoringMap.has(m.id),
         isCritical: isCriticalMessage(subject, importance) || learnedCriticalMap.has(m.id),
         // FYI/Discuss tab (Dec 2026) -- purely category-driven (the real
-        // "FYI/Discuss" category, not a keyword/importance heuristic like
+        // category/categories, not a keyword/importance heuristic like
         // Monitoring/Critical above), matched case-insensitively/trimmed
-        // (same reasoning as HIDDEN_CATEGORIES below). isUrgentCategory
+        // (same reasoning as HIDDEN_CATEGORIES below). Split (Dec 2026,
+        // "I've split FYI/Discuss into 2 Categories") into two separate
+        // real Outlook categories, "FYI" and "Discuss" -- the TAB stays
+        // named "FYI/Discuss" and shows either one (by request, "Keep the
+        // tab named FYI/Discuss and show both categories in there"), this
+        // flag is just true if the message carries either. isUrgentCategory
         // is the real "URGENT" category specifically (distinct from
         // isCritical's own keyword/importance/learned-rule heuristic) --
         // used by messageMatchesTab()'s own FYI/Discuss-suppression rule
         // client-side ("show it only on that tab unless it is also
         // flagged as URGENT, then show it also on Critical/Urgent").
-        isFyiDiscuss: hasCategory(m.categories, 'FYI/Discuss'),
+        isFyiDiscuss: hasCategory(m.categories, 'FYI') || hasCategory(m.categories, 'Discuss'),
         isUrgentCategory: hasCategory(m.categories, 'URGENT'),
         // Classification-only, same as Monitoring/Critical -- NEVER
         // actually deletes anything itself (by request, Dec 2026: "just
