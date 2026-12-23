@@ -6747,6 +6747,57 @@ tr.row-text-highlight-blue td {
   max-width: min(54.6rem, 90vw);
 }
 
+/* SaaS Protection's per-client popup (openClientModal() in client.js) --
+   wider again than the shared .saas-widget-modal-panel above (54.6rem),
+   by request ("make the page a little wider to fit the data"): its Seats
+   table has 5 columns, the last of which is a full date/time, and that
+   was still forcing a horizontal scrollbar at 54.6rem. Added as a second
+   class alongside .saas-widget-modal-panel (not a replacement for it --
+   see openClientModal()), so this rule has to come AFTER it in the file
+   to win the equal-specificity tie, same gotcha every other widened-modal
+   comment in this file documents. */
+.history-modal-panel.sp-client-modal-panel {
+  max-width: min(70rem, 92vw);
+}
+
+/* SaaS Protection's per-client popup Print button (by request -- "a
+   little print button or screen capture ... for a client"), wired in
+   wirePrintButton() (client.js). Printing happens in place -- the button
+   toggles this class on <body> and calls window.print() -- rather than
+   via a separate print-only document, so the popup's own tables/bars
+   keep every style class (.saas-protection-detail-table, .saas-history-
+   bar*, cell-flag-*, etc.) they already have. Scoped under
+   body.sp-printing-modal, not a bare .history-modal-overlay rule, so
+   this never changes what printing the page looks like when no modal
+   is open or for any OTHER popup on this dashboard. */
+@media print {
+  body.sp-printing-modal > *:not(.history-modal-overlay) {
+    display: none !important;
+  }
+  body.sp-printing-modal .history-modal-overlay {
+    position: static;
+    background: none;
+    display: block;
+  }
+  body.sp-printing-modal .history-modal-panel {
+    width: auto;
+    max-width: 100%;
+    max-height: none;
+    overflow: visible;
+    box-shadow: none;
+    border: none;
+  }
+  body.sp-printing-modal .history-modal-panel-header {
+    position: static;
+  }
+  body.sp-printing-modal .history-modal-header-actions {
+    display: none;
+  }
+  body.sp-printing-modal .history-modal-body {
+    overflow: visible;
+  }
+}
+
 /* Tickets Dashboard's own widget-click popup (openTicketsModal() in
    client.js) -- widened past the shared 30rem default, same reasoning as
    .saas-widget-modal-panel above: its ticket table's 5 columns (Status,

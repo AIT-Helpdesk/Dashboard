@@ -502,7 +502,15 @@ export function mount(container) {
   // Check Client/Contract Checks already use for their own Info/History
   // popups, reused here rather than building a new one.
   async function openClientModal(client) {
-    const overlay = openModal(`${client.clientName} -- SaaS Protection`, true);
+    const overlay = openModal(`${client.clientName} -- SaaS Protection`, true, printButtonHtml());
+    // Wider still than the shared .saas-widget-modal-panel this popup
+    // already gets from `wide` above -- by request ("make the page a
+    // little wider to fit the data"), since the Seats table's 5 columns
+    // (incl. a full date/time in the last column) were still forcing a
+    // horizontal scrollbar at that width. See .sp-client-modal-panel in
+    // styles.css.
+    overlay.querySelector('.history-modal-panel').classList.add('sp-client-modal-panel');
+    wirePrintButton(overlay);
     try {
       const res = await fetch(`/api/saas-protection/detail?customerId=${encodeURIComponent(client.customerId)}`);
       const data = await res.json();
@@ -511,6 +519,36 @@ export function mount(container) {
     } catch (err) {
       overlay.querySelector('.history-modal-body').innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
     }
+  }
+
+  // Print button for the per-client popup (by request -- "a little print
+  // button or screen capture ... for a client"). Deliberately prints the
+  // modal in place via the browser's own print dialog (which already
+  // offers "Save as PDF") rather than opening a separate print-specific
+  // window/document like Workshop's job-card print does -- that page builds
+  // its own tiny standalone HTML document because a job card is simple
+  // enough to restyle inline; this popup's tables and Backup Status bars
+  // already lean on a lot of shared styles.css classes (.saas-protection-
+  // detail-table, .saas-history-bar*, cell-flag-*, etc.) that would
+  // otherwise have to be duplicated into a second document. Toggling
+  // body.sp-printing-modal and letting @media print rules in styles.css
+  // hide everything else keeps all of that styling for free.
+  function printButtonHtml() {
+    return '<button type="button" class="button-link button-link--small sp-print-btn">Print</button>';
+  }
+
+  function wirePrintButton(overlay) {
+    const btn = overlay.querySelector('.sp-print-btn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      document.body.classList.add('sp-printing-modal');
+      window.addEventListener(
+        'afterprint',
+        () => document.body.classList.remove('sp-printing-modal'),
+        { once: true },
+      );
+      window.print();
+    });
   }
 
   // Shared modal shell (overlay/panel/close-on-Escape-or-click-outside),
