@@ -58,6 +58,7 @@ const {
   getAutoAttachMessageAttachments,
   getAutoAttachMessageAttachmentContent,
   moveAutoAttachMessageToSentFolder,
+  moveAutoAttachMessageToDeletedItems,
   AUTO_ATTACH_MAILBOX,
   listMyMailInboxMessages,
   getMyMailMessageBodyWithRecipients,
@@ -66,6 +67,7 @@ const {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
+  moveMyMailMessageToDeletedItems,
   atCloseMailboxConfigured,
   AT_CLOSE_MAILBOX,
   listAtCloseInboxMessages,
@@ -76,6 +78,7 @@ const {
   getAtCloseMessageAttachments,
   getAtCloseMessageAttachmentContent,
   moveAtCloseMessageToSentFolder,
+  moveAtCloseMessageToDeletedItems,
 } = require('./graph-client.js');
 
 // Sentinel destinationKey for the Activity Log's Restore button on a
@@ -1078,6 +1081,7 @@ const FILING_SOURCES = {
     getAttachments: getAutoAttachMessageAttachments,
     getAttachmentContent: getAutoAttachMessageAttachmentContent,
     moveToSentFolder: moveAutoAttachMessageToSentFolder,
+    moveToDeletedItems: moveAutoAttachMessageToDeletedItems,
     moveAfterSendEnvHint: 'AUTO_ATTACH_MOVE_AFTER_SEND',
     isCloseSource: false,
   },
@@ -1096,6 +1100,7 @@ const FILING_SOURCES = {
     getAttachments: getAtCloseMessageAttachments,
     getAttachmentContent: getAtCloseMessageAttachmentContent,
     moveToSentFolder: moveAtCloseMessageToSentFolder,
+    moveToDeletedItems: moveAtCloseMessageToDeletedItems,
     moveAfterSendEnvHint: 'AT_CLOSE_MOVE_AFTER_SEND',
     isCloseSource: true,
     noCutoff: true,
@@ -1241,6 +1246,73 @@ router.get('/filing-messages/:id/body', async (req, res) => {
   }
 });
 
+// Filing's own "No Action" button (by request, Dec 2026 -- "Just add the
+// 'No Action' option and move the email to the Deleted Items"). Deletes
+// the message outright (a move to Graph's well-known Deleted Items
+// folder in whichever of the two Filing source mailboxes it's actually
+// in -- see FILING_SOURCES' own moveToDeletedItems above), not a
+// mailbox-specific "no action" folder the way the main Inbound tab's own
+// "NO Act" button has -- neither Filing source mailbox has one of those,
+// and nothing here was asked to add one.
+router.post('/filing-messages/:id/delete', async (req, res) => {
+  let source, rawId;
+  try {
+    ({ source, rawId } = parseFilingId(req.params.id));
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!source.configured()) {
+    return res.status(500).json({
+      error: `The Filing tab's ${source.label} mailbox is not configured -- see .env.example (${source.envHint}) and this package's README.md.`,
+    });
+  }
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
+  try {
+    await source.moveToDeletedItems(rawId, delegatedToken);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to delete Filing message:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to delete the message.' });
+  }
+});
+
+// Filing's own "Open Email" button (by request, Dec 2026) -- same .eml
+// download shape as the main Inbound tab's own /messages/:id/eml (see
+// safeEmlFilename() below), just via whichever Filing source mailbox
+// this id belongs to and its own getRawMime(), through the delegated
+// token the rest of this Filing section already needs.
+router.get('/filing-messages/:id/eml', async (req, res) => {
+  let source, rawId;
+  try {
+    ({ source, rawId } = parseFilingId(req.params.id));
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!source.configured()) {
+    return res.status(500).json({
+      error: `The Filing tab's ${source.label} mailbox is not configured -- see .env.example (${source.envHint}) and this package's README.md.`,
+    });
+  }
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired for the Filing tab. Please sign out and back in, then try again.' });
+  }
+  try {
+    const rawMime = await source.getRawMime(rawId, delegatedToken);
+    const buffer = Buffer.from(rawMime, 'base64');
+    const filename = safeEmlFilename(req.query.subject, req.params.id);
+    res.setHeader('Content-Type', 'message/rfc822');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, "'")}"`);
+    res.send(buffer);
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to download Filing .eml:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to download the email.' });
+  }
+});
+
 // ---- My Mail tab (Dec 2026) --------------------------------------------
 // The signed-in technician's own Inbox -- delegated token only (see
 // packages/shell/auth.js's own comment: the base Mail.ReadWrite.Shared
@@ -1318,6 +1390,45 @@ router.get('/my-mail-messages/:id/body', async (req, res) => {
   } catch (err) {
     console.error('Helpdesk Inbound: failed to load My Mail message body:', err.response?.data || err.message);
     res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to load the email body.' });
+  }
+});
+
+// My Mail's own "No Action" button -- same shape/reasoning as Filing's
+// own /filing-messages/:id/delete above, just against /me (the signed-in
+// technician's own mailbox) via moveMyMailMessageToDeletedItems().
+router.post('/my-mail-messages/:id/delete', async (req, res) => {
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired. Please sign out and back in, then try again.' });
+  }
+  try {
+    await moveMyMailMessageToDeletedItems(req.params.id, delegatedToken);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to delete My Mail message:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to delete the message.' });
+  }
+});
+
+// My Mail's own "Open Email" button -- same .eml download shape as the
+// main Inbound tab's own /messages/:id/eml and Filing's own
+// /filing-messages/:id/eml above, just against /me via
+// getMyMailMessageRawMime().
+router.get('/my-mail-messages/:id/eml', async (req, res) => {
+  const delegatedToken = await getGraphTokenForSession(req);
+  if (!delegatedToken) {
+    return res.status(401).json({ error: 'Your Microsoft 365 sign-in has expired. Please sign out and back in, then try again.' });
+  }
+  try {
+    const rawMime = await getMyMailMessageRawMime(req.params.id, delegatedToken);
+    const buffer = Buffer.from(rawMime, 'base64');
+    const filename = safeEmlFilename(req.query.subject, req.params.id);
+    res.setHeader('Content-Type', 'message/rfc822');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, "'")}"`);
+    res.send(buffer);
+  } catch (err) {
+    console.error('Helpdesk Inbound: failed to download My Mail .eml:', err.response?.data || err.message);
+    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to download the email.' });
   }
 });
 

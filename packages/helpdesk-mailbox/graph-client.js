@@ -754,6 +754,23 @@ async function moveAtCloseMessageToSentFolder(messageId, delegatedToken) {
   return res.data;
 }
 
+// Filing's own "No Action" button (by request, Dec 2026 -- "Just add the
+// 'No Action' option and move the email to the Deleted Items"), against
+// at.close -- same /move shape as moveAtCloseMessageToSentFolder above,
+// but to Graph's well-known "deleteditems" folder name directly, same as
+// deleteJunkMessage() above does for the main mailbox. No
+// resolveDestinationFolderId()-style lookup needed: "deleteditems" is a
+// well-known folder id Graph resolves itself, valid in any mailbox.
+async function moveAtCloseMessageToDeletedItems(messageId, delegatedToken) {
+  const token = atCloseToken(delegatedToken);
+  const res = await axios.post(
+    `${baseUrlForMailbox(AT_CLOSE_MAILBOX)}/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: 'deleteditems' },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data;
+}
+
 // `sinceIso` (by request, Dec 2026: "Only look back to 'now' to ignore
 // old emails in this mailbox") is applied as a Graph $filter, not a
 // client-side cut after the fact -- this mailbox has real mail dating
@@ -885,6 +902,20 @@ async function moveAutoAttachMessageToSentFolder(messageId, delegatedToken) {
   return res.data;
 }
 
+// Filing's own "No Action" button (by request, Dec 2026) against
+// at.ticket -- see moveAtCloseMessageToDeletedItems() above for the full
+// reasoning (same well-known "deleteditems" destination, no folder
+// lookup needed).
+async function moveAutoAttachMessageToDeletedItems(messageId, delegatedToken) {
+  const token = await autoAttachToken(delegatedToken);
+  const res = await axios.post(
+    `${baseUrlForMailbox(AUTO_ATTACH_MAILBOX)}/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: 'deleteditems' },
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  return res.data;
+}
+
 // ---- My Mail tab (Dec 2026) --------------------------------------------
 // The SIGNED-IN technician's own mailbox, delegated token only -- there's
 // no app-only equivalent here since /me is, by definition, whoever's
@@ -1005,6 +1036,18 @@ async function moveMyMailMessageToTicketFolder(messageId, delegatedToken) {
   return res.data;
 }
 
+// My Mail's own "No Action" button (by request, Dec 2026) -- same
+// well-known "deleteditems" destination as moveAutoAttachMessageToDeletedItems/
+// moveAtCloseMessageToDeletedItems above, just against /me.
+async function moveMyMailMessageToDeletedItems(messageId, delegatedToken) {
+  const res = await axios.post(
+    `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(messageId)}/move`,
+    { destinationId: 'deleteditems' },
+    { headers: { Authorization: `Bearer ${delegatedToken}` } }
+  );
+  return res.data;
+}
+
 // Same shape as getMessageBody()/getAutoAttachMessageBodyWithRecipients()
 // above, just against /me via the delegated token -- for Create/Append
 // Ticket's own body-preview + To/Cc header, reused unchanged from this
@@ -1092,6 +1135,7 @@ module.exports = {
   getAutoAttachMessageAttachments,
   getAutoAttachMessageAttachmentContent,
   moveAutoAttachMessageToSentFolder,
+  moveAutoAttachMessageToDeletedItems,
   AUTO_ATTACH_MAILBOX,
   listMyMailInboxMessages,
   getMyMailMessageBodyWithRecipients,
@@ -1100,6 +1144,7 @@ module.exports = {
   getMyMailMessageAttachments,
   getMyMailMessageAttachmentContent,
   moveMyMailMessageToTicketFolder,
+  moveMyMailMessageToDeletedItems,
   atCloseMailboxConfigured,
   AT_CLOSE_MAILBOX,
   listAtCloseInboxMessages,
@@ -1110,4 +1155,5 @@ module.exports = {
   getAtCloseMessageAttachments,
   getAtCloseMessageAttachmentContent,
   moveAtCloseMessageToSentFolder,
+  moveAtCloseMessageToDeletedItems,
 };

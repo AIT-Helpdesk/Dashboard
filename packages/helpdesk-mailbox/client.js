@@ -1241,7 +1241,29 @@ export function mount(container) {
         <td class="hdm-col-center">
           <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-send-to-ticket-btn" data-id="${escapeHtml(m.id)}"${isValidTicketNumber(m.ticket) ? '' : ' hidden'}>${escapeHtml(sendBtnLabel)}</button>
         </td>
+        <td class="hdm-col-center hdm-nowrap">${filingActionsHtml(m)}</td>
       </tr>`;
+  }
+
+  // Filing/My Mail's own small Actions cell (by request, Dec 2026 --
+  // "The Filing and My Mail tabs need these buttons": No Action (moves
+  // the email to Deleted Items -- see server.js's own /filing-messages/
+  // :id/delete and /my-mail-messages/:id/delete, Filing resolving to
+  // whichever of its two source mailboxes the row is actually in) and
+  // Open Email (downloads the real .eml, same convention as the main
+  // Inbox tab's own downloadEmlButtonHtml()/.hdm-download-eml-btn, just
+  // against each tab's own /eml route). Deliberately NOT the main tab's
+  // full DONE/NO Act/OK/Invoice set -- confirmed first ("oh yeah ... that
+  // was silly of me"): neither Filing's two source mailboxes nor any
+  // individual technician's own mailbox (My Mail) has those folders, so
+  // only this one destination (a well-known Graph folder id, no lookup
+  // needed) was actually asked for.
+  function filingActionsHtml(m) {
+    const emlUrl = `/api/helpdesk-mailbox/filing-messages/${encodeURIComponent(m.id)}/eml?subject=${encodeURIComponent(m.subject || '')}`;
+    return `
+      <button type="button" class="hdm-move-btn hdm-move-btn--grey hdm-filing-no-action-btn" data-id="${escapeHtml(m.id)}" title="Move to Deleted Items">No Action</button>
+      <a class="hdm-learn-btn hdm-download-eml-btn" href="${escapeHtml(emlUrl)}" title="Download this email (.eml) to open in your mail app">✉️</a>
+    `;
   }
 
   function buildFilingTableGroup(messages) {
@@ -1254,6 +1276,7 @@ export function mount(container) {
           <tr class="hdm-bulk-row">
             <th colspan="9" class="hdm-bulk-bar-count">No messages selected</th>
             <th class="hdm-col-center"><button type="button" class="button-link button-link--small refresh-button--emphasis hdm-filing-bulk-send-btn" disabled>Send to Ticket</button></th>
+            <th></th>
           </tr>
           <tr class="shaded-row">
             <th>Received</th>
@@ -1266,6 +1289,7 @@ export function mount(container) {
             <th>Subject</th>
             <th class="hdm-col-center"><input type="checkbox" class="hdm-filing-select-all" title="Select all" /></th>
             <th></th>
+            <th class="hdm-col-center">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -1516,6 +1540,7 @@ export function mount(container) {
               <span class="hdm-mymail-bulk-count-text">No messages selected</span>
               <button type="button" class="button-link button-link--small refresh-button--emphasis hdm-mymail-bulk-append-btn" disabled>Append to Ticket</button>
             </th>
+            <th></th>
           </tr>
           <tr class="shaded-row">
             <th>Received</th>
@@ -1525,6 +1550,7 @@ export function mount(container) {
             <th><input type="checkbox" class="hdm-mymail-select-all" title="Select all" /> Ticket</th>
             <th>Subject</th>
             <th class="hdm-col-center">Files</th>
+            <th class="hdm-col-center">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -1555,7 +1581,20 @@ export function mount(container) {
         </td>
         <td class="hdm-col-subject hdm-subject-cell" data-id="${escapeHtml(m.id)}">${subjectHtml}${m.hasAttachments ? ' &#128206;' : ''}</td>
         <td class="hdm-col-center">${attachmentsHtml(m.attachmentNames)}</td>
+        <td class="hdm-col-center hdm-nowrap">${myMailActionsHtml(m)}</td>
       </tr>`;
+  }
+
+  // My Mail's own Actions cell -- same No Action (Deleted Items)/Open
+  // Email pair as Filing's own filingActionsHtml() above, just against
+  // /my-mail-messages' own routes (the signed-in technician's own
+  // mailbox, via /me).
+  function myMailActionsHtml(m) {
+    const emlUrl = `/api/helpdesk-mailbox/my-mail-messages/${encodeURIComponent(m.id)}/eml?subject=${encodeURIComponent(m.subject || '')}`;
+    return `
+      <button type="button" class="hdm-move-btn hdm-move-btn--grey hdm-mymail-no-action-btn" data-id="${escapeHtml(m.id)}" title="Move to Deleted Items">No Action</button>
+      <a class="hdm-learn-btn hdm-download-eml-btn" href="${escapeHtml(emlUrl)}" title="Download this email (.eml) to open in your mail app">✉️</a>
+    `;
   }
 
   // My Mail's own Ticket column/Create+Append/Open Ticket wiring --
@@ -1783,6 +1822,31 @@ export function mount(container) {
         },
         'Append'
       );
+    });
+
+    // No Action -- moves to Deleted Items (by request, Dec 2026). Same
+    // "remove the row from the list on success" treatment as Filing's
+    // own equivalent above.
+    group.querySelectorAll('.hdm-mymail-no-action-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const row = btn.closest('tr');
+        const m = lastMyMailMessages.find((x) => x.id === btn.dataset.id);
+        if (!m) return;
+        showMoveConfirmPopup(btn, 'Move to <strong>Deleted Items</strong>?', 'hdm-move-btn--grey', async () => {
+          row.querySelectorAll('button, input, a').forEach((el) => (el.disabled = true));
+          try {
+            const res = await fetch(`/api/helpdesk-mailbox/my-mail-messages/${encodeURIComponent(m.id)}/delete`, { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+            lastMyMailMessages = lastMyMailMessages.filter((x) => x.id !== m.id);
+            row.remove();
+            updateMyMailSelectionState();
+          } catch (err) {
+            row.querySelectorAll('button, input, a').forEach((el) => (el.disabled = false));
+            alert(`Error: ${err.message}`);
+          }
+        });
+      });
     });
   }
 
@@ -2161,6 +2225,34 @@ export function mount(container) {
           () => sendOne(row, m),
           'Send to Ticket'
         );
+      });
+    });
+
+    // No Action -- moves to Deleted Items (by request, Dec 2026). Same
+    // "remove the row from the list on success" treatment as
+    // sendOne()/createAndSendOne() above and Junk Mail's own
+    // runJunkAction(), since this is also a one-way action that takes
+    // the message out of this list for good.
+    group.querySelectorAll('.hdm-filing-no-action-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const row = btn.closest('tr');
+        const m = messages.find((x) => x.id === btn.dataset.id);
+        if (!m) return;
+        showMoveConfirmPopup(btn, 'Move to <strong>Deleted Items</strong>?', 'hdm-move-btn--grey', async () => {
+          row.querySelectorAll('button, input, a').forEach((el) => (el.disabled = true));
+          try {
+            const res = await fetch(`/api/helpdesk-mailbox/filing-messages/${encodeURIComponent(m.id)}/delete`, { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+            lastFilingMessages = lastFilingMessages.filter((x) => x.id !== m.id);
+            row.remove();
+            updateSelectionState();
+            renderTabs(lastMessages || []);
+          } catch (err) {
+            row.querySelectorAll('button, input, a').forEach((el) => (el.disabled = false));
+            alert(`Error: ${err.message}`);
+          }
+        });
       });
     });
 
