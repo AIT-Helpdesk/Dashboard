@@ -156,7 +156,12 @@ const ACTION_COLOR_HEX = { general: 'var(--fg)', notewell: '#dc2626', blue: 'var
 // still the separate, explicit Mark Complete tick (see
 // rowActionButtonsHtml/wireRowActions below).
 const WORKFLOW_STAGE_LABELS = {
-  new: 'New',
+  // Blank, by request -- the board shows the matching Workshop Status
+  // (priority) legend label instead for a job still on this default
+  // stage (see workflowStageLabel() below), rather than a generic "New"
+  // that doesn't say anything the colour dot doesn't already. Also makes
+  // this the dropdown's own blank/default option, same effect.
+  new: '',
   free_text: 'Free Text',
   in_car: 'In Car',
   take_onsite: 'Take Onsite',
@@ -888,7 +893,7 @@ export function mount(container) {
     if (SPLIT_COLOR_STAGES.includes(job.workflowStage) && job.workflowStageText) {
       return `${WORKFLOW_STAGE_LABELS[job.workflowStage]} -- ${job.workflowStageText}`;
     }
-    return WORKFLOW_STAGE_LABELS[job.workflowStage] || job.workflowStage;
+    return WORKFLOW_STAGE_LABELS[job.workflowStage] || PRIORITY_LABELS[job.priority] || job.workflowStage;
   }
 
   // Green text for the stages that read as "done and on its way
