@@ -31,6 +31,16 @@ const { extractDocument, extractFromEmailBody, htmlToPlainText } = require('./ex
 const { resolveDocumentDate, buildFilename, dedupeFilename } = require('./filename.js');
 const { buildPdfFromEmailBody } = require('./email-pdf.js');
 const db = require('./db.js');
+const {
+  FOXIT_SUPPLIER_NAME,
+  AUSSIE_BROADBAND_SUPPLIER_NAME,
+  EASYDMARC_SUPPLIER_NAME,
+  supplierFolderPath,
+  monthPrefixedFilename,
+  stripLeadingDatePrefix,
+  recognizeByContent,
+  matchSupplierByText,
+} = require('./reconcile-match.js');
 
 const STATE_PATH = path.join(__dirname, 'invoice-intake-state.json');
 
@@ -134,26 +144,93 @@ async function fileExtractedDocument({ extracted, receivedDateTime, buffer, cont
 async function copyReconcileAttachments({ message, attachments, driveId, existingNames, runId }) {
   const candidates = attachments.filter((a) => !a.isInline && RECONCILE_EXTENSIONS.has(extensionOf(a.name)) && (a.size || 0) > 0);
   for (const attachment of candidates) {
+    let destinationLabel = 'Reconcile/Incoming'; // overwritten below once/if this gets routed to Loaded instead -- only used by the catch block's own error message
     try {
       const buffer = await mailbox.downloadAttachmentBytes(message.id, attachment.id);
+      const receivedDateAestKey = isoDateAest(message.receivedDateTime);
+
+      // Recognise a known Supplier Reconciliation supplier BEFORE deciding
+      // where this lands (by request, Dec 2026 -- "have the Invoices-In
+      // handling put them in the right spot instead of... Incoming.
+      // Unidentified things can still be put in Incoming."). Foxit's own
+      // CSV carries its real period (end_period) directly -- Aussie
+      // Broadband/EasyDMARC/Netsip/Manage Protect do not, so for those the
+      // period instead comes from the SAME AI date-extraction this
+      // function already runs below to name an Incoming-staged copy -- a
+      // deliberate, necessary difference from sortIncomingFiles()'s own
+      // version of this test (reconcile-match.js's own header comment),
+      // which reads the period off a FILENAME prefix this app itself
+      // already stamped on there during an earlier Incoming stop -- a
+      // fresh email attachment has no such prefix yet.
+      const byContent = recognizeByContent(buffer);
+      let loadedSupplier = byContent?.supplierName === FOXIT_SUPPLIER_NAME ? byContent.supplierName : null;
+      let loadedMonthKey = loadedSupplier ? byContent.monthKey : null;
 
       let desiredName = attachment.name;
       let extracted = null;
-      try {
-        extracted = await extractDocument({
-          buffer,
-          contentType: attachment.contentType,
-          filename: attachment.name,
-          emailSubject: message.subject,
-          emailBodyPreview: message.bodyPreview,
-        });
-        const receivedDateAestKey = isoDateAest(message.receivedDateTime);
-        const date = resolveDocumentDate(extracted, receivedDateAestKey);
-        desiredName = buildFilename({ date, supplier: extracted.supplier, customer: extracted.customer, description: extracted.description, ext: extensionOf(attachment.name) });
-      } catch (err) {
-        console.error(`[reconcile] "${message.subject}" -- could not read supplier/client for "${attachment.name}", using its original name: ${err.message}`);
+      // Foxit never needs AI extraction at all (period comes straight off
+      // its own CSV rows). Every other case -- unmatched by content,
+      // Aussie Broadband/EasyDMARC matched but still needing a period, or
+      // a possible Netsip/Manage Protect text match -- needs it anyway:
+      // either for Incoming's own filename, or as the period source these
+      // suppliers have no content date for.
+      if (!(loadedSupplier && loadedMonthKey)) {
+        try {
+          extracted = await extractDocument({
+            buffer,
+            contentType: attachment.contentType,
+            filename: attachment.name,
+            emailSubject: message.subject,
+            emailBodyPreview: message.bodyPreview,
+          });
+          const date = resolveDocumentDate(extracted, receivedDateAestKey);
+          desiredName = buildFilename({ date, supplier: extracted.supplier, customer: extracted.customer, description: extracted.description, ext: extensionOf(attachment.name) });
+
+          if (byContent && (byContent.supplierName === AUSSIE_BROADBAND_SUPPLIER_NAME || byContent.supplierName === EASYDMARC_SUPPLIER_NAME)) {
+            loadedSupplier = byContent.supplierName;
+            loadedMonthKey = date ? date.slice(0, 7) : null;
+          } else if (!byContent) {
+            const textMatch = matchSupplierByText(extracted.supplier);
+            if (textMatch) {
+              loadedSupplier = textMatch;
+              loadedMonthKey = date ? date.slice(0, 7) : null;
+            }
+          }
+        } catch (err) {
+          console.error(`[reconcile] "${message.subject}" -- could not read supplier/client for "${attachment.name}", using its original name: ${err.message}`);
+        }
       }
 
+      if (loadedSupplier && loadedMonthKey) {
+        const year = loadedMonthKey.slice(0, 4);
+        const month = loadedMonthKey.slice(5, 7);
+        const folderPath = supplierFolderPath(loadedSupplier, year);
+        destinationLabel = `Loaded/${loadedSupplier}/${year}`;
+        await sp.ensureFolderPath(driveId, folderPath);
+        const loadedExistingNames = (await sp.listFolderChildren(driveId, folderPath)).map((f) => f.name);
+        const loadedDesiredName = monthPrefixedFilename(year, month, stripLeadingDatePrefix(attachment.name));
+        const finalName = dedupeFilename(loadedDesiredName, loadedExistingNames);
+        const uploaded = await sp.uploadFile(driveId, folderPath, finalName, buffer, attachment.contentType);
+        console.log(`[reconcile] "${message.subject}" -- recognised "${attachment.name}" as ${loadedSupplier} (${loadedMonthKey}) -- routed straight to ${destinationLabel}/"${finalName}"`);
+        db.recordOutcome(runId, {
+          messageId: message.id,
+          emailSubject: message.subject,
+          attachmentName: attachment.name,
+          status: 'ok',
+          kind: 'reconcile',
+          finalFilename: finalName,
+          finalFileUrl: uploaded.webUrl || null,
+          supplier: loadedSupplier,
+          customer: extracted?.customer || null,
+          description: extracted?.description || null,
+        });
+        continue;
+      }
+
+      // Unidentified (or recognised with no determinable period, same as
+      // sortIncomingFiles() leaving that case in Incoming too) -- unchanged
+      // behaviour, staged in Incoming for a human (or a later Supplier
+      // Reconciliation button click) to sort.
       const finalName = dedupeFilename(desiredName, existingNames);
       const uploaded = await sp.uploadFile(driveId, RECONCILE_INCOMING_PATH, finalName, buffer, attachment.contentType);
       existingNames.push(finalName); // keeps the dedupe check correct across several attachments/emails in the SAME run
@@ -172,7 +249,7 @@ async function copyReconcileAttachments({ message, attachments, driveId, existin
       });
     } catch (err) {
       const reason = err.response?.data?.error?.message || err.message;
-      console.error(`[reconcile] "${message.subject}" -- failed to copy "${attachment.name}" to Reconcile/Incoming: ${reason}`);
+      console.error(`[reconcile] "${message.subject}" -- failed to copy "${attachment.name}" to ${destinationLabel}: ${reason}`);
       db.recordOutcome(runId, {
         messageId: message.id,
         emailSubject: message.subject,

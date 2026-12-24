@@ -71,6 +71,7 @@ const STARTER_SUPPLIERS = [
   'SLIDE',
   'TPG',
   'TelcoInABox',
+  'Manage Protect',
 ];
 
 // The one supplier with real reconciliation logic so far -- matched
