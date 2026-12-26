@@ -919,11 +919,19 @@ export function mount(container) {
       outerColorClass = '';
     } else {
       innerHtml = escapeHtml(workflowStageLabel(job));
-      outerColorClass = GREEN_WORKFLOW_STAGES.includes(job.workflowStage)
-        ? ' wsp-status-stage--green'
-        : RED_WORKFLOW_STAGES.includes(job.workflowStage)
-          ? ' wsp-status-stage--red'
-          : '';
+      // 'new' shows the Workshop Status (priority) legend label instead of
+      // its own name (see workflowStageLabel() above) -- by request, that
+      // text is coloured to match its own priority dot/side-bar colour
+      // (wsp-dot--*/wsp-bar-left--*) rather than falling through to the
+      // generic uniform-red RED_WORKFLOW_STAGES treatment below, since the
+      // text itself now IS the priority, not a workflow stage.
+      outerColorClass = job.workflowStage === 'new'
+        ? ` wsp-status-stage-legend--${job.priority}`
+        : GREEN_WORKFLOW_STAGES.includes(job.workflowStage)
+          ? ' wsp-status-stage--green'
+          : RED_WORKFLOW_STAGES.includes(job.workflowStage)
+            ? ' wsp-status-stage--red'
+            : '';
     }
     // The dot itself is its own click target -- by request, priority can
     // be re-triaged straight from the list (see openPriorityEditor()

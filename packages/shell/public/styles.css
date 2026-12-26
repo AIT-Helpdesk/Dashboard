@@ -8561,6 +8561,38 @@ tbody tr[draggable="true"] {
 .wsp-status-stage--red {
   color: #dc2626;
 }
+/* Status text colour for a job still on the 'new' stage, where the cell
+   shows the Workshop Status (priority) legend label instead (see
+   workflowStageLabel()/statusStageCellHtml() in client.js) -- by request,
+   coloured to match that same priority's own dot (.wsp-dot--*) and side
+   bar (.wsp-bar-left--*) elsewhere on the row, same hex values as those,
+   rather than the plain uniform red every other RED_WORKFLOW_STAGES case
+   gets. Hover still wins (see .wsp-status-stage:hover above), same as
+   every other stage. */
+.wsp-status-stage-legend--urgent {
+  color: #dc2626;
+}
+.wsp-status-stage-legend--complete {
+  color: #16a34a;
+}
+.wsp-status-stage-legend--nearly_complete {
+  color: #2563eb;
+}
+.wsp-status-stage-legend--waiting {
+  color: #eab308;
+}
+.wsp-status-stage-legend--in_progress {
+  color: #f97316;
+}
+.wsp-status-stage-legend--next_up {
+  color: #8b5cf6;
+}
+.wsp-status-stage-legend--coming {
+  color: #eab308;
+}
+.wsp-status-stage-legend--not_started {
+  color: #6b7280;
+}
 .wsp-status-stage-text-wrap {
   display: inline-flex;
   align-items: center;
@@ -15946,4 +15978,58 @@ tr.accrued-time-yellow-row th {
   color: var(--fg);
   padding: 0.4rem 0.6rem;
   font-size: 0.9rem;
+}
+
+/* Orders Manager (Kaseya Quote Manager -- Quotes/Sales Orders/Purchase
+   Orders). Tables shrink to fit their own content rather than stretching
+   full width (by request, dashboard-wide convention -- same width:auto
+   override as .at-status-fit-table/.rt-table elsewhere), wrapped in a
+   horizontally-scrollable container for a narrow screen since several of
+   these tables have 7-9 columns. */
+.ordm-table-wrap {
+  overflow-x: auto;
+}
+.ordm-table {
+  width: auto;
+}
+.ordm-table th,
+.ordm-table td {
+  white-space: nowrap;
+}
+/* Item/description cells are the one exception -- a long product
+   description shouldn't force the whole table wider than it needs to be. */
+.ordm-table td:has(.cell-subtext) {
+  white-space: normal;
+}
+/* The inline "Lines" expand row under a Purchase Order row (see
+   toggleLines() in client.js) -- no border of its own between it and the
+   PO row above it, so the two visually read as one unit, same as a
+   details/summary pairing. */
+.ordm-lines-row > td {
+  padding: 0.5rem 0.75rem 0.75rem;
+  background: var(--row-alt-bg);
+}
+.ordm-lines-table {
+  margin: 0;
+}
+.ordm-lines-table th,
+.ordm-lines-table td {
+  font-size: 0.82rem;
+  padding: 0.25rem 0.6rem;
+}
+/* Quotes tab's "Orders" popup (openRelatedOrdersModal() in client.js) --
+   widened past the shared .history-modal-panel default (30rem), same
+   reasoning as every other widened popup on this dashboard (at-status's
+   own Sub-Issue Types popup, SaaS Protection's widget popups): it holds
+   three stacked tables (Quote/Sales Order/Purchase Orders), the widest of
+   which (Purchase Orders) has 7 columns and was still forcing a
+   horizontal scrollbar even at an earlier, narrower widen (44rem) -- by
+   request, widened further so the last column (Received) is visible
+   without scrolling on a normal desktop window. Compound selector, not
+   just the one class -- same equal-specificity gotcha those other
+   widened-modal comments document (a single-class rule here would tie
+   with whichever other page's own widened-modal rule sits later in this
+   file). */
+.history-modal-panel.ordm-related-modal-panel {
+  max-width: min(56rem, 94vw);
 }

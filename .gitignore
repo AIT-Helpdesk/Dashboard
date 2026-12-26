@@ -252,3 +252,14 @@ packages/helpdesk-mailbox/data.db-wal
 packages/saasalerts-smartview/data.db
 packages/saasalerts-smartview/data.db-shm
 packages/saasalerts-smartview/data.db-wal
+
+# Orders Manager's own SQLite database (db.js) -- the persisted
+# Quote/Sales Order/Purchase Order cache pulled from Kaseya Quote Manager,
+# not source, same "live operational data never committed" reasoning as
+# every other data.db in this section. Fully rebuildable from the vendor
+# API on a cold start (nothing here is the only copy of anything), but
+# kept off a restart's critical path -- see server.js's own comment on why
+# this is persisted rather than process-memory-only.
+packages/orders-manager/data.db
+packages/orders-manager/data.db-shm
+packages/orders-manager/data.db-wal
