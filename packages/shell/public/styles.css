@@ -16033,3 +16033,13 @@ tr.accrued-time-yellow-row th {
 .history-modal-panel.ordm-related-modal-panel {
   max-width: min(56rem, 94vw);
 }
+/* By request: no underline on the page's own links (Ticket #, Customer/
+   Supplier name, and the "Orders" popup's own copies of both) -- same
+   plain-link-no-underline treatment most other pages' own link cells use
+   (e.g. Contract Checks' .cc-client-name-link). Scoped to the page (and
+   its popup, which renders outside .ordm-page in the DOM) rather than a
+   dashboard-wide rule. */
+.ordm-page a,
+.ordm-related-modal-panel a {
+  text-decoration: none;
+}

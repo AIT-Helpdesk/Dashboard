@@ -71,9 +71,57 @@ function formatDate(iso) {
   return d.toLocaleDateString('en-AU', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-function customerCellHtml(name, url) {
+// Same "choice of Autotask or IT Glue" client-name-link convention already
+// used by Contract Checks/Client Summary/Client Activity, by request (don't
+// reinvent it): a real choice (data-name-menu, wired below) only when BOTH
+// urls resolved, a plain direct link when just one did, plain text when
+// neither did.
+function customerCellHtml(name, companyUrl, itGlueOrgUrl) {
   const text = escapeHtml(name || '—');
-  return url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${text}</a>` : text;
+  if (!companyUrl && !itGlueOrgUrl) return text;
+  if (companyUrl && itGlueOrgUrl) {
+    return `<a href="${escapeHtml(companyUrl)}" data-name-menu="1" data-autotask-url="${escapeHtml(companyUrl)}" data-itglue-url="${escapeHtml(itGlueOrgUrl)}">${text}</a>`;
+  }
+  const url = companyUrl || itGlueOrgUrl;
+  return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${text}</a>`;
+}
+
+// Wires every data-name-menu link rendered within `container` -- a no-op
+// where customerCellHtml() above rendered the plain-link or plain-text
+// variant instead (same convention as those other pages' own
+// wireClientNameMenu()).
+function wireNameMenus(container) {
+  container.querySelectorAll('a[data-name-menu]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.showNavContextMenu(e.clientX, e.clientY, [
+        { label: 'Open in Autotask', onClick: () => window.open(link.dataset.autotaskUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+        { label: 'Open in IT Glue', onClick: () => window.open(link.dataset.itglueUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      ]);
+    });
+  });
+}
+
+function ticketNumberCellHtml(ticketNumber, ticketUrl) {
+  if (!ticketNumber) return '—';
+  if (!ticketUrl) return escapeHtml(ticketNumber);
+  return `<a href="${escapeHtml(ticketUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${escapeHtml(ticketNumber)}</a>`;
+}
+
+// Deep link into Quote Manager's own web app for a Quote #/Order # cell --
+// own-record cells always have a number; cross-referenced ones (e.g. a
+// Quote row's own "SO #" column) can be '—' when there's no linked record.
+function qmLinkHtml(text, url) {
+  if (!text) return '—';
+  if (!url) return escapeHtml(text);
+  return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${escapeHtml(text)}</a>`;
+}
+
+// A Quote/Sales Order's own "PO #" column can hold more than one Purchase
+// Order (split across suppliers) -- each gets its own link, comma-joined.
+function qmLinksHtml(links) {
+  if (!links || links.length === 0) return '—';
+  return links.map((l) => qmLinkHtml(l.number, l.qmUrl)).join(', ');
 }
 
 // Status/fulfillment text colour -- reuses the dashboard-wide
@@ -235,13 +283,13 @@ export function mount(container) {
   function quoteRowHtml(q, isOlder) {
     return `
       <tr${isOlder ? ' class="ordm-older-row" hidden' : ''}>
-        <td class="ticket-number">${escapeHtml(q.ticketNumber || '—')}</td>
-        <td class="ticket-number">${escapeHtml(q.quoteNumber)}</td>
-        <td class="ticket-number">${escapeHtml(q.salesOrderNumber || '—')}</td>
-        <td class="ticket-number">${escapeHtml(q.purchaseOrderNumbers || '—')}</td>
+        <td class="ticket-number">${ticketNumberCellHtml(q.ticketNumber, q.ticketUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(q.quoteNumber, q.qmUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(q.salesOrderNumber, q.salesOrderQmUrl)}</td>
+        <td class="ticket-number">${qmLinksHtml(q.purchaseOrderLinks)}</td>
         <td>${relatedButtonHtml('quotes', q.id, q.quoteNumber)}</td>
         <td>${escapeHtml(q.title)}</td>
-        <td>${customerCellHtml(q.customerName, q.companyUrl)}</td>
+        <td>${customerCellHtml(q.customerName, q.companyUrl, q.itGlueOrgUrl)}</td>
         <td>${escapeHtml(q.contactName)}</td>
         <td>${statusCellHtml('quote', q.status, q.statusLabel)}</td>
         <td>${escapeHtml(q.deliveryTypeLabel)}</td>
@@ -271,6 +319,7 @@ export function mount(container) {
 
     wireRelatedButtons(resultsEl);
     wireShowOlderButton(resultsEl);
+    wireNameMenus(resultsEl);
   }
 
   // The "Orders" button on all three tabs, by request -- the matching
@@ -318,6 +367,7 @@ export function mount(container) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       body.innerHTML = relatedOrdersHtml(data);
+      wireNameMenus(body);
     } catch (err) {
       body.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
     }
@@ -335,10 +385,10 @@ export function mount(container) {
           <thead><tr class="shaded-row"><th>Ticket #</th><th>Quote #</th><th>Title</th><th>Customer</th><th>Contact</th><th>Status</th><th>Delivery</th><th>Expiry</th><th>Created</th></tr></thead>
           <tbody>
             <tr>
-              <td class="ticket-number">${escapeHtml(q.ticketNumber || '—')}</td>
-              <td class="ticket-number">${escapeHtml(q.quoteNumber)}</td>
+              <td class="ticket-number">${ticketNumberCellHtml(q.ticketNumber, q.ticketUrl)}</td>
+              <td class="ticket-number">${qmLinkHtml(q.quoteNumber, q.qmUrl)}</td>
               <td>${escapeHtml(q.title)}</td>
-              <td>${customerCellHtml(q.customerName, q.companyUrl)}</td>
+              <td>${customerCellHtml(q.customerName, q.companyUrl, q.itGlueOrgUrl)}</td>
               <td>${escapeHtml(q.contactName)}</td>
               <td>${statusCellHtml('quote', q.status, q.statusLabel)}</td>
               <td>${escapeHtml(q.deliveryTypeLabel)}</td>
@@ -358,9 +408,9 @@ export function mount(container) {
           <thead><tr class="shaded-row"><th>Ticket #</th><th>Order #</th><th>Customer</th><th>Status</th><th>Fulfillment</th><th>Order Date</th></tr></thead>
           <tbody>
             <tr>
-              <td class="ticket-number">${escapeHtml(so.ticketNumber || '—')}</td>
-              <td class="ticket-number">${escapeHtml(so.orderNumber)}</td>
-              <td>${customerCellHtml(so.customerName, so.companyUrl)}</td>
+              <td class="ticket-number">${ticketNumberCellHtml(so.ticketNumber, so.ticketUrl)}</td>
+              <td class="ticket-number">${qmLinkHtml(so.orderNumber, so.qmUrl)}</td>
+              <td>${customerCellHtml(so.customerName, so.companyUrl, so.itGlueOrgUrl)}</td>
               <td>${statusCellHtml('salesorder', so.status, so.statusLabel)}</td>
               <td>${statusCellHtml('fulfillment', so.fulfillmentStatus, so.fulfillmentStatusLabel)}</td>
               <td>${formatDate(so.orderDate)}</td>
@@ -381,9 +431,9 @@ export function mount(container) {
           <thead><tr class="shaded-row"><th>Ticket #</th><th>Order #</th><th>Supplier</th><th>Type</th><th>Status</th><th>Order Date</th><th>Due</th><th>Received</th></tr></thead>
           <tbody>
               <tr>
-                <td class="ticket-number">${escapeHtml(po.ticketNumber || '—')}</td>
-                <td class="ticket-number">${escapeHtml(po.orderNumber)}</td>
-                <td>${customerCellHtml(po.supplierName, po.companyUrl)}</td>
+                <td class="ticket-number">${ticketNumberCellHtml(po.ticketNumber, po.ticketUrl)}</td>
+                <td class="ticket-number">${qmLinkHtml(po.orderNumber, po.qmUrl)}</td>
+                <td>${customerCellHtml(po.supplierName, po.companyUrl, po.itGlueOrgUrl)}</td>
                 <td>${escapeHtml(po.typeLabel)}</td>
                 <td>${statusCellHtml('purchaseorder', po.status, po.statusLabel)}</td>
                 <td>${formatDate(po.orderDate)}</td>
@@ -411,12 +461,12 @@ export function mount(container) {
   function salesOrderRowHtml(o, isOlder) {
     return `
       <tr${isOlder ? ' class="ordm-older-row" hidden' : ''}>
-        <td class="ticket-number">${escapeHtml(o.ticketNumber || '—')}</td>
-        <td class="ticket-number">${escapeHtml(o.orderNumber)}</td>
-        <td class="ticket-number">${escapeHtml(o.quoteNumber || '—')}</td>
-        <td class="ticket-number">${escapeHtml(o.purchaseOrderNumbers || '—')}</td>
+        <td class="ticket-number">${ticketNumberCellHtml(o.ticketNumber, o.ticketUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(o.orderNumber, o.qmUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(o.quoteNumber, o.quoteQmUrl)}</td>
+        <td class="ticket-number">${qmLinksHtml(o.purchaseOrderLinks)}</td>
         <td>${relatedButtonHtml('salesorders', o.id, o.orderNumber)}</td>
-        <td>${customerCellHtml(o.customerName, o.companyUrl)}</td>
+        <td>${customerCellHtml(o.customerName, o.companyUrl, o.itGlueOrgUrl)}</td>
         <td>${escapeHtml(o.contactName)}</td>
         <td>${statusCellHtml('salesorder', o.status, o.statusLabel)}</td>
         <td>${statusCellHtml('fulfillment', o.fulfillmentStatus, o.fulfillmentStatusLabel)}</td>
@@ -444,17 +494,18 @@ export function mount(container) {
     `;
     wireRelatedButtons(resultsEl);
     wireShowOlderButton(resultsEl);
+    wireNameMenus(resultsEl);
   }
 
   function purchaseOrderRowHtml(po, isOlder) {
     return `
       <tr data-po-id="${po.id}" class="ordm-po-row${isOlder ? ' ordm-older-row' : ''}"${isOlder ? ' hidden' : ''}>
-        <td class="ticket-number">${escapeHtml(po.ticketNumber || '—')}</td>
-        <td class="ticket-number">${escapeHtml(po.orderNumber)}</td>
-        <td class="ticket-number">${escapeHtml(po.salesOrderNumber || '—')}</td>
-        <td class="ticket-number">${escapeHtml(po.quoteNumber || '—')}</td>
+        <td class="ticket-number">${ticketNumberCellHtml(po.ticketNumber, po.ticketUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(po.orderNumber, po.qmUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(po.salesOrderNumber, po.salesOrderQmUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(po.quoteNumber, po.quoteQmUrl)}</td>
         <td>${relatedButtonHtml('purchaseorders', po.id, po.orderNumber)}</td>
-        <td>${customerCellHtml(po.supplierName, po.companyUrl)}</td>
+        <td>${customerCellHtml(po.supplierName, po.companyUrl, po.itGlueOrgUrl)}</td>
         <td>${escapeHtml(po.typeLabel)}</td>
         <td>${statusCellHtml('purchaseorder', po.status, po.statusLabel)}</td>
         <td>${formatDate(po.orderDate)}</td>
@@ -498,6 +549,7 @@ export function mount(container) {
       btn.addEventListener('click', () => toggleLines(btn));
     });
     wireShowOlderButton(resultsEl);
+    wireNameMenus(resultsEl);
   }
 
   async function toggleLines(btn) {

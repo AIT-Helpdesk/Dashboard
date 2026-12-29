@@ -1,6 +1,7 @@
 const express = require('express');
 const qm = require('@dashboard/quote-manager-client');
-const { getCompanyUrl, matchesWildcard } = require('@dashboard/autotask-client');
+const { getClient, getCompanyUrl, getTicketUrl, fetchByFieldIn, mapWithConcurrency, matchesWildcard } = require('@dashboard/autotask-client');
+const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
 const dbStore = require('./db.js');
 
 // First pass at the Orders Manager page -- by request, pulling Quotes,
@@ -141,13 +142,105 @@ async function attachCompanyUrls(rows, idKey) {
   const ids = [...new Set(rows.map((r) => r[idKey]).filter(Boolean))];
   const urls = await Promise.all(ids.map((id) => getCompanyUrl(id).catch(() => null)));
   const urlById = new Map(ids.map((id, i) => [id, urls[i]]));
-  for (const r of rows) r.companyUrl = urlById.get(r[idKey]) || null;
+  const names = [...new Set(rows.map((r) => r.customerName || r.supplierName).filter(Boolean))];
+  const itGlueUrls = await mapWithConcurrency(names, 3, (name) => resolveItGlueOrgUrl(name));
+  const itGlueUrlByName = new Map(names.map((name, i) => [name, itGlueUrls[i]]));
+  for (const r of rows) {
+    r.companyUrl = urlById.get(r[idKey]) || null;
+    r.itGlueOrgUrl = itGlueUrlByName.get(r.customerName || r.supplierName) || null;
+  }
+  return rows;
+}
+
+// Same "choice of Autotask or IT Glue" client-name-link convention already
+// used by Contract Checks/Client Summary/Client Activity, by request (don't
+// reinvent it) -- cached per distinct customer/supplier name since a given
+// customer's name essentially never changes and this page re-requests the
+// same names often (every tab refresh, every Related Orders popup).
+const ITGLUE_LINK_CACHE_TTL_MS = 60 * 60 * 1000;
+const itGlueLinkCache = new Map(); // name -> { url, expiresAt }
+async function resolveItGlueOrgUrl(name) {
+  if (!name) return null;
+  const cached = itGlueLinkCache.get(name);
+  if (cached && Date.now() < cached.expiresAt) return cached.url;
+  const url = await resolveOrganizationUrlByName(name).catch((err) => {
+    console.error(`Orders Manager: IT Glue organization lookup failed for "${name}":`, err.message);
+    return null;
+  });
+  itGlueLinkCache.set(name, { url, expiresAt: Date.now() + ITGLUE_LINK_CACHE_TTL_MS });
+  return url;
+}
+
+// Resolves each row's own ticketNumber (already recovered from free text by
+// extractTicketNumber()) to a real Autotask ticket id via a single batched
+// `in` query against Tickets.ticketNumber (same exact-match-on-ticketNumber
+// idiom Accrued Time/Access4 SMS/Contract Checks already use), then to a
+// deep link via autotask-client's own getTicketUrl(). Cached per ticket
+// number -- same reasoning as the IT Glue link cache above. A ticketNumber
+// that matches no real ticket (typo'd, or the free-text match was actually
+// something else) just gets no link -- extractTicketNumber() already
+// documents this as best-effort, never guaranteed.
+const TICKET_URL_CACHE_TTL_MS = 60 * 60 * 1000;
+const ticketUrlCache = new Map(); // ticketNumber -> { url, expiresAt }
+async function attachTicketUrls(rows) {
+  const numbers = [...new Set(rows.map((r) => r.ticketNumber).filter(Boolean))];
+  const uncached = numbers.filter((n) => {
+    const cached = ticketUrlCache.get(n);
+    return !cached || Date.now() >= cached.expiresAt;
+  });
+  if (uncached.length > 0) {
+    const client = await getClient();
+    const tickets = await fetchByFieldIn(client.tickets, 'ticketNumber', uncached).catch((err) => {
+      console.error('Orders Manager: ticket number lookup failed:', err.message);
+      return [];
+    });
+    const idByNumber = new Map(tickets.map((t) => [t.ticketNumber, t.id]));
+    const urls = await Promise.all(uncached.map((n) => (idByNumber.has(n) ? getTicketUrl(idByNumber.get(n)) : null)));
+    uncached.forEach((n, i) => ticketUrlCache.set(n, { url: urls[i], expiresAt: Date.now() + TICKET_URL_CACHE_TTL_MS }));
+  }
+  for (const r of rows) r.ticketUrl = r.ticketNumber ? ticketUrlCache.get(r.ticketNumber)?.url || null : null;
   return rows;
 }
 
 function employeeName(employee) {
   if (!employee) return null;
   return [employee.firstName, employee.lastName].filter(Boolean).join(' ') || null;
+}
+
+// Deep link into the Quote Manager web app itself (separate from its API,
+// which is all this file otherwise talks to) -- by request. Confirmed live
+// against two real open records: a Sales Order (.../sales/edit/2848) and a
+// Purchase Order (.../purchasing/edit/2305) -- same `{id}` as this file's
+// own Quote Manager ids throughout. Account-specific, so the base URL is an
+// env var, not hardcoded -- same convention as @dashboard/itglue-client's
+// own ITGLUE_WEB_BASE_URL.
+const { QUOTE_MANAGER_WEB_BASE_URL } = process.env;
+function quoteManagerUrl(section, id) {
+  if (!QUOTE_MANAGER_WEB_BASE_URL || !id) return null;
+  return `${QUOTE_MANAGER_WEB_BASE_URL.replace(/\/$/, '')}/${section}/edit/${id}`;
+}
+
+// Quotes get their own, DIFFERENT link -- by request: the admin edit screen
+// (.../admin/quotes/edit/{id}) lets staff accidentally edit or accept a
+// quote, so every Quote link instead points at the customer-facing
+// read-only view screen, confirmed live as .../quote/{code} -- a different
+// base URL (no /admin) AND a different identifier (the quote's own `code`
+// field, a long opaque token, NOT its numeric `id` -- confirmed live:
+// quote id 2517's own `code` is exactly the token in the real view URL
+// given for it). No equivalent customer-facing view exists for Sales
+// Orders/Purchase Orders (those stay on quoteManagerUrl() above).
+const { QUOTE_MANAGER_VIEW_BASE_URL } = process.env;
+function quoteViewUrl(code) {
+  if (!QUOTE_MANAGER_VIEW_BASE_URL || !code) return null;
+  return `${QUOTE_MANAGER_VIEW_BASE_URL.replace(/\/$/, '')}/quote/${code}`;
+}
+
+// A Quote or Sales Order's own Purchase Order(s) can be more than one (split
+// across suppliers), so each needs its own link -- purchaseOrderNumbers
+// stays the plain comma-joined string (used by search), this is the same
+// list but with each PO's own id carried alongside for linking.
+function purchaseOrderLinksFor(purchaseOrders) {
+  return purchaseOrders.map((po) => ({ number: po.orderNumber, qmUrl: quoteManagerUrl('purchasing', po.id) }));
 }
 
 // By request: Quote Manager has no dedicated Autotask ticket id anywhere
@@ -186,6 +279,7 @@ function buildQuoteView(q) {
   return {
     id: q.id,
     quoteNumber: q.quoteNumber,
+    qmUrl: quoteViewUrl(q.code),
     title: q.title,
     ticketNumber: extractTicketNumber([q.title, q.privateNote]),
     status: q.status,
@@ -199,7 +293,9 @@ function buildQuoteView(q) {
     deliveryTypeLabel: label(QUOTE_DELIVERY_TYPE_LABELS, q.deliveryType),
     salesOrderId: q.salesOrderId || null,
     salesOrderNumber: salesOrder?.orderNumber || null,
+    salesOrderQmUrl: quoteManagerUrl('sales', q.salesOrderId),
     purchaseOrderNumbers: purchaseOrders.map((po) => po.orderNumber).join(', ') || null,
+    purchaseOrderLinks: purchaseOrderLinksFor(purchaseOrders),
     autotaskQuoteID: q.autotaskQuoteID || null,
     autotaskOpportunityID: q.autotaskOpportunityID || null,
     autotaskOrganizationID: q.autotaskOrganizationID || null,
@@ -216,6 +312,7 @@ function buildSalesOrderView(so) {
   return {
     id: so.id,
     orderNumber: so.orderNumber,
+    qmUrl: quoteManagerUrl('sales', so.id),
     reference: so.reference || null,
     // By request: a Sales Order's own reference/notes often don't carry
     // the ticket number even when its linked Quote or Purchase Order(s)
@@ -231,7 +328,9 @@ function buildSalesOrderView(so) {
     contactEmail: so.contactEmail || null,
     quoteId: so.quoteID || null,
     quoteNumber: quote?.quoteNumber || null,
+    quoteQmUrl: quoteViewUrl(quote?.code),
     purchaseOrderNumbers: purchaseOrders.map((po) => po.orderNumber).join(', ') || null,
+    purchaseOrderLinks: purchaseOrderLinksFor(purchaseOrders),
     // Sales Order carries no Autotask id of its own (confirmed against the
     // real spec) -- only reachable via its own linked Quote, when it has
     // one (a customer-entered order may not).
@@ -249,6 +348,7 @@ function buildPurchaseOrderView(po) {
   return {
     id: po.id,
     orderNumber: po.orderNumber,
+    qmUrl: quoteManagerUrl('purchasing', po.id),
     reference: po.reference || null,
     ticketNumber: extractTicketNumber([po.reference, po.note]),
     status: po.status,
@@ -259,10 +359,12 @@ function buildPurchaseOrderView(po) {
     supplierName: supplier?.name || (po.supplierID ? `Supplier #${po.supplierID}` : null),
     salesOrderId: po.salesOrderID || null,
     salesOrderNumber: salesOrder?.orderNumber || null,
+    salesOrderQmUrl: quoteManagerUrl('sales', po.salesOrderID),
     // Same two-hops-removed chain (PO -> Sales Order -> Quote) as
     // autotaskOrganizationID below -- only resolves when it's unbroken.
     quoteId: quote?.id || null,
     quoteNumber: quote?.quoteNumber || null,
+    quoteQmUrl: quoteViewUrl(quote?.code),
     // Two hops removed (PO -> Sales Order -> Quote) -- only resolves when
     // the chain is unbroken, which is the best this data model supports;
     // see this file's own top comment about ticket-level integration.
@@ -373,6 +475,7 @@ router.get('/quotes', async (req, res) => {
     await ensureSnapshotFresh(req.query.force === 'true');
     let rows = CACHES.quote.all.map(buildQuoteView);
     rows = await attachCompanyUrls(rows, 'autotaskOrganizationID');
+    rows = await attachTicketUrls(rows);
     const search = (req.query.search || '').trim();
     if (search) rows = rows.filter((r) => matchesWildcard(r.customerName || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.title || '', search) || matchesWildcard(r.ticketNumber || '', search) || matchesWildcard(r.salesOrderNumber || '', search) || matchesWildcard(r.purchaseOrderNumbers || '', search));
     rows.sort((a, b) => (b.createdDate || '').localeCompare(a.createdDate || ''));
@@ -409,7 +512,9 @@ async function buildRelatedOrdersPayload(quoteRaw, salesOrderRaw, force) {
   // the array just concatenates existing references, so mutating `url`
   // onto each row mutates `quote`/`salesOrder`/the elements of
   // `purchaseOrders` directly, not copies.
-  await attachCompanyUrls([...(quote ? [quote] : []), ...(salesOrder ? [salesOrder] : []), ...purchaseOrders], 'autotaskOrganizationID');
+  const relatedRows = [...(quote ? [quote] : []), ...(salesOrder ? [salesOrder] : []), ...purchaseOrders];
+  await attachCompanyUrls(relatedRows, 'autotaskOrganizationID');
+  await attachTicketUrls(relatedRows);
   purchaseOrders.sort((a, b) => (b.orderDate || b.createdDate || '').localeCompare(a.orderDate || a.createdDate || ''));
 
   // Line-item detail for all three, by request -- same lazy/cached fetch
@@ -477,6 +582,7 @@ router.get('/salesorders', async (req, res) => {
     await ensureSnapshotFresh(req.query.force === 'true');
     let rows = CACHES.salesorder.all.map(buildSalesOrderView);
     rows = await attachCompanyUrls(rows, 'autotaskOrganizationID');
+    rows = await attachTicketUrls(rows);
     const search = (req.query.search || '').trim();
     if (search) rows = rows.filter((r) => matchesWildcard(r.customerName || '', search) || matchesWildcard(r.orderNumber || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.ticketNumber || '', search) || matchesWildcard(r.purchaseOrderNumbers || '', search));
     rows.sort((a, b) => (b.orderDate || b.createdDate || '').localeCompare(a.orderDate || a.createdDate || ''));
@@ -493,6 +599,7 @@ router.get('/purchaseorders', async (req, res) => {
     await ensureSnapshotFresh(req.query.force === 'true');
     let rows = CACHES.purchaseorder.all.map(buildPurchaseOrderView);
     rows = await attachCompanyUrls(rows, 'autotaskOrganizationID');
+    rows = await attachTicketUrls(rows);
     const search = (req.query.search || '').trim();
     if (search) rows = rows.filter((r) => matchesWildcard(r.supplierName || '', search) || matchesWildcard(r.orderNumber || '', search) || matchesWildcard(r.salesOrderNumber || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.ticketNumber || '', search));
     rows.sort((a, b) => (b.orderDate || b.createdDate || '').localeCompare(a.orderDate || a.createdDate || ''));
