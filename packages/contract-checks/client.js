@@ -368,9 +368,9 @@ export function mount(container) {
     nameLink.addEventListener('click', (e) => {
       e.preventDefault();
       window.showNavContextMenu(e.clientX, e.clientY, [
-        { label: 'Open in Autotask', onClick: () => window.open(client.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-        { label: 'Open in IT Glue', onClick: () => window.open(client.itGlueOrgUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-      ]);
+        { label: 'Autotask', onClick: () => window.open(client.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+        { label: 'IT Glue', onClick: () => window.open(client.itGlueOrgUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      ], { compact: true });
     });
   }
 

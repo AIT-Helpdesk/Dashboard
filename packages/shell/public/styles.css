@@ -436,6 +436,18 @@ html[data-sidebar-collapsed="true"] #preview-user-toggle {
 .nav-context-menu-item:hover {
   background: var(--bg);
 }
+/* Compact modifier (showNavContextMenu()'s options.compact), by request --
+   smaller/tighter than the base menu above, used only for the Client
+   Name "Autotask / IT Glue" choice so the sidebar's own right-click menu
+   (Hide/Rename/Delete/Rotate/Favourites) stays unaffected. */
+.nav-context-menu--compact {
+  padding: 0.15rem;
+  min-width: 5.5rem;
+}
+.nav-context-menu--compact .nav-context-menu-item {
+  padding: 0.2rem 0.45rem;
+  font-size: 0.75rem;
+}
 
 /* Hover preview of what's INSIDE a category or a tabbed page -- app.js's
    navTooltipItemsFor()/scheduleShowNavTooltip(), positioned at the cursor

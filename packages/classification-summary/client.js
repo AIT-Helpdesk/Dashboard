@@ -416,14 +416,14 @@ export function mount(container) {
     const c = findCompanyInData(activeDimension, companyId);
     if (!c) return;
     const actions = [
-      { label: 'Open in Autotask', onClick: () => window.open(c.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-      { label: 'Open in IT Glue', onClick: () => openItGlue(c) },
+      { label: 'Autotask', onClick: () => window.open(c.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      { label: 'IT Glue', onClick: () => openItGlue(c) },
     ];
     if (activeDimension === 'marketSegment') {
       actions.push({ label: c.isActive ? 'Set as Inactive' : 'Set as Active', onClick: () => setCompanyActive(c, !c.isActive) });
       actions.push({ label: 'Set Market Segment', onClick: () => openMarketSegmentMenu(x, y, c) });
     }
-    window.showNavContextMenu(x, y, actions);
+    window.showNavContextMenu(x, y, actions, { compact: true });
   }
 
   // Click-time only (see server.js's own comment on why this is never

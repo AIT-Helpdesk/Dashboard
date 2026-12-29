@@ -95,9 +95,9 @@ function wireNameMenus(container) {
     link.addEventListener('click', (e) => {
       e.preventDefault();
       window.showNavContextMenu(e.clientX, e.clientY, [
-        { label: 'Open in Autotask', onClick: () => window.open(link.dataset.autotaskUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-        { label: 'Open in IT Glue', onClick: () => window.open(link.dataset.itglueUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-      ]);
+        { label: 'Autotask', onClick: () => window.open(link.dataset.autotaskUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+        { label: 'IT Glue', onClick: () => window.open(link.dataset.itglueUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      ], { compact: true });
     });
   });
 }

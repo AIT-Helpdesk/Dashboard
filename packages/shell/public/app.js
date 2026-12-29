@@ -1823,12 +1823,17 @@ function closeNavContextMenu() {
   }
 }
 // `actions` is [{label, onClick}, ...] -- rendered as one button per
-// action, top to bottom, in the order given.
-function showNavContextMenu(x, y, actions) {
+// action, top to bottom, in the order given. `options.compact` (by
+// request, Dec 2026 -- the Client Name "Autotask / IT Glue" choice
+// wanted smaller/tighter than the sidebar's own right-click menu) adds
+// a modifier class rather than changing .nav-context-menu's own base
+// size, so the sidebar's Hide/Rename/Delete/Rotate/Favourites menu is
+// untouched.
+function showNavContextMenu(x, y, actions, options = {}) {
   closeNavContextMenu();
 
   const menu = document.createElement('div');
-  menu.className = 'nav-context-menu';
+  menu.className = 'nav-context-menu' + (options.compact ? ' nav-context-menu--compact' : '');
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
 

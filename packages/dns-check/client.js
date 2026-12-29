@@ -210,8 +210,8 @@ export function mount(container) {
     const menu = document.createElement('div');
     menu.className = 'entry-popup-menu';
     menu.innerHTML = `
-      ${autotaskUrl ? '<button type="button" class="entry-popup-menu-item" data-target="autotask">Open in Autotask</button>' : ''}
-      ${itglueUrl ? '<button type="button" class="entry-popup-menu-item" data-target="itglue">Open in IT Glue</button>' : ''}
+      ${autotaskUrl ? '<button type="button" class="entry-popup-menu-item" data-target="autotask">Autotask</button>' : ''}
+      ${itglueUrl ? '<button type="button" class="entry-popup-menu-item" data-target="itglue">IT Glue</button>' : ''}
     `;
     document.body.appendChild(menu);
     openClientMenuEl = menu;

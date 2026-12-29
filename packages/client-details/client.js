@@ -241,9 +241,9 @@ export function mount(container) {
     const c = findCompanyById(companyId);
     if (!c) return;
     window.showNavContextMenu(x, y, [
-      { label: 'Open in Autotask', onClick: () => window.open(c.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-      { label: 'Open in IT Glue', onClick: () => openItGlue(c) },
-    ]);
+      { label: 'Autotask', onClick: () => window.open(c.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      { label: 'IT Glue', onClick: () => openItGlue(c) },
+    ], { compact: true });
   }
 
   // Click-time only (see server.js's own comment on why this is never
