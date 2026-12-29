@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "client-summary";
 export const label = "Client Summary";
 
@@ -178,7 +180,7 @@ export function mount(container) {
 
     wrap.innerHTML = `
       <div class="resource-group-header">
-        <span><strong>${companyLink(data)}</strong> ${activeBadge}${classificationHtml(data.classification)}</span>
+        <span><strong>${clientNameLinkHtml(data.companyName, data.companyUrl, data.itGlueOrgUrl)}</strong> ${activeBadge}${classificationHtml(data.classification)}</span>
       </div>
       <div class="client-summary-header-grid">
         <div>
@@ -194,7 +196,7 @@ export function mount(container) {
         </div>
       </div>
     `;
-    wireNameMenu(wrap, data);
+    wireNameMenus(wrap);
     return wrap;
   }
 
@@ -751,45 +753,6 @@ export function mount(container) {
   // loadInFlight's own comment up top.
   if (loadInFlight) setLoading(true);
   else if (lastData) render(lastData);
-
-  // Plain popup-window Autotask link, same convention this page's own
-  // invoice/ticket links (and every other Autotask/IT Glue link on this
-  // dashboard) use -- UNLESS an IT Glue organisation also resolved for
-  // this Client (data.itGlueOrgUrl), in which case this renders as a
-  // data-name-menu link instead, by request ("clicking on the Client
-  // Name title should give the options of opening in Autotask or IT
-  // Glue"); renderHeader() below wires its actual click handler (a real
-  // click position is needed to place the menu, which doesn't exist yet
-  // at template-build time here). Same "only becomes a choice when
-  // there's a real second option" rule the 2 contract pills below
-  // already follow -- plain direct link when there's nothing to choose
-  // between.
-  function companyLink(data) {
-    const label = escapeHtml(data.companyName);
-    if (!data.companyUrl) return label;
-    if (!data.itGlueOrgUrl) {
-      return `<a class="client-summary-name-link" href="${escapeHtml(data.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
-    }
-    return `<a class="client-summary-name-link" href="${escapeHtml(data.companyUrl)}" data-name-menu="1">${label}</a>`;
-  }
-
-  // Wires the Client Name's own "Open in Autotask / Open in IT Glue"
-  // choice, by request -- reuses app.js's own window.showNavContextMenu()
-  // (the exact same small menu the sidebar's own right-click uses) rather
-  // than building a second popup-menu implementation. Only present at all
-  // when companyLink() above rendered the data-name-menu variant (both
-  // URLs resolved); a no-op otherwise.
-  function wireNameMenu(wrap, data) {
-    const nameLink = wrap.querySelector('a[data-name-menu]');
-    if (!nameLink) return;
-    nameLink.addEventListener('click', (e) => {
-      e.preventDefault();
-      window.showNavContextMenu(e.clientX, e.clientY, [
-        { label: 'Open in Autotask', onClick: () => window.open(data.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-        { label: 'Open in IT Glue', onClick: () => window.open(data.itGlueOrgUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
-      ]);
-    });
-  }
 
   function contractLink(c) {
     const label = escapeHtml(c.contractName);

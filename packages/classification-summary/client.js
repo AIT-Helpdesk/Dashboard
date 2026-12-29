@@ -217,9 +217,9 @@ export function mount(container) {
 
   // Delegated on resultsEl (added once, not per-row) since group bodies
   // are rebuilt and torn down constantly as groups expand/collapse --
-  // `[data-name-menu]` only ever exists on the Market Segment tab
-  // (companyLink()'s own conditional above), so this is a silent no-op on
-  // every other tab.
+  // `[data-name-menu]` exists on every tab's client name now (see
+  // companyLink() below), by request (Dec 2026, dashboard-wide "choice of
+  // Autotask or IT Glue" rollout).
   resultsEl.addEventListener('click', (e) => {
     const link = e.target.closest('[data-name-menu]');
     if (!link) return;
@@ -367,31 +367,35 @@ export function mount(container) {
     `;
   }
 
-  // Market Segment tab ONLY, by request -- every other tab keeps the plain
-  // direct Autotask link unchanged below. `data-company-id` (not the full
-  // row inline) is all a delegated click handler needs -- openClientNameMenu()
-  // looks the rest up from lastDataByDimension.marketSegment at click time,
-  // same "don't duplicate data into the DOM, read it back from the one
-  // source of truth" reasoning this dashboard already follows elsewhere.
+  // Every tab's Client Name now gets the "Open in Autotask / Open in IT
+  // Glue" choice, by request (Dec 2026, dashboard-wide rollout) --
+  // widened from the original Market Segment-tab-only version. Still a
+  // LAZY, click-time-only IT Glue lookup (openItGlue() below), not the
+  // eager server-side resolution every other page on this dashboard now
+  // uses -- deliberately kept that way: this page can show north of a
+  // thousand distinct companies in one load (see server.js's own comment
+  // on the abandoned Seats column for why an eager per-row IT Glue
+  // lookup at that scale is a real "made the page fail outright" risk,
+  // not a hypothetical one). `data-company-id` (not the full row inline)
+  // is all the delegated click handler needs -- openClientNameMenu()
+  // looks the rest up from this tab's own cached data at click time, same
+  // "don't duplicate data into the DOM, read it back from the one source
+  // of truth" reasoning this dashboard already follows elsewhere.
   function companyLink(c) {
     const label = escapeHtml(c.companyName);
     if (!c.companyUrl) return label;
-    if (activeDimension === 'marketSegment') {
-      return `<a data-name-menu="1" data-company-id="${c.id}" href="${escapeHtml(c.companyUrl)}">${label}</a>`;
-    }
-    // Real popup window, not just a new tab -- same convention every other
-    // Autotask link on this dashboard uses.
-    return `<a href="${escapeHtml(c.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    return `<a class="client-name-link" data-name-menu="1" data-company-id="${c.id}" href="${escapeHtml(c.companyUrl)}">${label}</a>`;
   }
 
-  // Looks the clicked row back up from the one place it actually lives
-  // (lastDataByDimension.marketSegment) rather than threading the full
-  // company object through a data-* attribute -- a stale click (the group
-  // was re-rendered out from under it) just finds nothing and silently
-  // does nothing, same as any other "the thing I was about to act on is
-  // gone" case elsewhere on this dashboard.
-  function findCompanyInMarketSegmentData(companyId) {
-    const data = lastDataByDimension.marketSegment;
+  // Looks the clicked row back up from the CURRENTLY ACTIVE tab's own
+  // cached data (generalised from the old Market-Segment-only version)
+  // rather than threading the full company object through a data-*
+  // attribute -- a stale click (the group was re-rendered out from under
+  // it, or the tab switched before the click handler ran) just finds
+  // nothing and silently does nothing, same as any other "the thing I was
+  // about to act on is gone" case elsewhere on this dashboard.
+  function findCompanyInData(dimension, companyId) {
+    const data = lastDataByDimension[dimension];
     if (!data) return null;
     for (const g of data.groups) {
       const found = g.companies.find((comp) => comp.id === companyId);
@@ -400,20 +404,26 @@ export function mount(container) {
     return null;
   }
 
-  // Market Segment tab's own client-name menu, by request -- reuses
-  // app.js's own window.showNavContextMenu() (the exact same small menu
-  // the sidebar's own right-click, and @dashboard/client-activity's own
-  // "Open in Autotask / Open in IT Glue" Client Name choice, already use)
-  // rather than building a second popup-menu implementation.
+  // Every tab's own client-name menu, by request -- reuses app.js's own
+  // window.showNavContextMenu() (the exact same small menu the sidebar's
+  // own right-click, and every other page's "Open in Autotask / Open in
+  // IT Glue" Client Name choice, already use) rather than building a
+  // second popup-menu implementation. "Set as Inactive/Active" and "Set
+  // Market Segment" stay Market-Segment-tab-only, unchanged -- this
+  // rollout only widened the read-only Autotask/IT Glue choice to every
+  // tab, not those two write actions.
   function openClientNameMenu(x, y, companyId) {
-    const c = findCompanyInMarketSegmentData(companyId);
+    const c = findCompanyInData(activeDimension, companyId);
     if (!c) return;
-    window.showNavContextMenu(x, y, [
+    const actions = [
       { label: 'Open in Autotask', onClick: () => window.open(c.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
       { label: 'Open in IT Glue', onClick: () => openItGlue(c) },
-      { label: c.isActive ? 'Set as Inactive' : 'Set as Active', onClick: () => setCompanyActive(c, !c.isActive) },
-      { label: 'Set Market Segment', onClick: () => openMarketSegmentMenu(x, y, c) },
-    ]);
+    ];
+    if (activeDimension === 'marketSegment') {
+      actions.push({ label: c.isActive ? 'Set as Inactive' : 'Set as Active', onClick: () => setCompanyActive(c, !c.isActive) });
+      actions.push({ label: 'Set Market Segment', onClick: () => openMarketSegmentMenu(x, y, c) });
+    }
+    window.showNavContextMenu(x, y, actions);
   }
 
   // Click-time only (see server.js's own comment on why this is never

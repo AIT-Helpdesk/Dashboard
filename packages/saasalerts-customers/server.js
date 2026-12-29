@@ -1,6 +1,7 @@
 const express = require('express');
 const { get } = require('@dashboard/saasalerts-client');
 const { getCompanyUrl } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 async function buildReport() {
   const customers = await get('/reports/customers');
@@ -28,6 +29,13 @@ async function buildReport() {
     });
   }
   rows.sort((a, b) => a.name.localeCompare(b.name));
+  // Dashboard-wide "choice of Autotask or IT Glue" client-name link, by
+  // request -- `name` is the SaaS Alerts customer's own name, which is
+  // also the best available match key against IT Glue's organisation
+  // names (same assumption every other page using attachItGlueOrgUrls()
+  // already makes; no separate IT Glue mapping exists on the SaaS Alerts
+  // side itself).
+  await attachItGlueOrgUrls(rows, (r) => r.name);
 
   return {
     asOf: new Date().toISOString(),

@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, getCompanyUrl } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 const dattoRmm = require('@dashboard/datto-rmm/lib.js');
 // Reused rather than re-queried -- same "who counts as a TC Elite client"
 // membership test (Companies.classification = "Tech Cover Elite")
@@ -157,6 +158,11 @@ async function buildRows(force) {
       overallScore,
     });
   }
+  // Resolved against each row's own (still-ungrouped) companyName --
+  // groupBySharedSite() below renames a collapsed group's representative
+  // row to "X (N locations)", which would no longer name-match anything
+  // in IT Glue, so this has to run first.
+  await attachItGlueOrgUrls(rows, (r) => r.companyName);
   return groupBySharedSite(rows);
 }
 

@@ -286,12 +286,18 @@ router.get('/market-segments', async (req, res) => {
 
 // Click-time only, by request's own "click on client name" trigger -- never
 // pre-fetched for every row on page load (a live IT Glue lookup per
-// company, at this page's scale of hundreds of active clients, would be
-// exactly the kind of "made the page fail outright" cost this package's
-// own README already documents for the abandoned Seats column). Best-
-// effort, same non-fatal convention @dashboard/client-activity's own
-// identical lookup already uses -- a failure or no-match just means no
-// "Open in IT Glue" option for this click, not a broken menu.
+// company, at this page's scale of hundreds/low-thousands of active
+// clients, would be exactly the kind of "made the page fail outright"
+// cost this package's own README already documents for the abandoned
+// Seats column). Still true after the Dec 2026 dashboard-wide rollout
+// widened this to every tab's client name, not just Market Segment --
+// every other page on this dashboard eagerly resolves IT Glue org urls
+// server-side (@dashboard/itglue-client's own attachItGlueOrgUrls()),
+// but none of them render anywhere near this many distinct companies at
+// once, so that approach doesn't carry over here. Best-effort, same
+// non-fatal convention @dashboard/client-activity's own identical lookup
+// already uses -- a failure or no-match just means no "Open in IT Glue"
+// option for this click, not a broken menu.
 router.get('/companies/:id/itglue-url', async (req, res) => {
   const companyName = (req.query.companyName || '').trim();
   if (!companyName) return res.status(400).json({ error: 'Query param "companyName" is required.' });

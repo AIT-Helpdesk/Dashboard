@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "m365-environment";
 export const label = "M365 Environment";
 
@@ -155,6 +157,7 @@ export function mount(container) {
     heading.className = 'summary';
     heading.innerHTML = `<strong>${companyLink(data)}</strong>`;
     resultsEl.appendChild(heading);
+    wireNameMenus(heading);
 
     if (!data.itglueLinked) {
       resultsEl.insertAdjacentHTML('beforeend', '<p class="status">This client isn\'t linked to an IT Glue organization (no matching PSA sync record).</p>');
@@ -338,11 +341,7 @@ export function mount(container) {
   else if (lastData) render(lastData);
 
   function companyLink(data) {
-    const label = escapeHtml(data.companyName);
-    if (!data.companyUrl) return label;
-    // Real popup window, not just a new tab -- same convention every other
-    // Autotask/IT Glue link on this dashboard uses.
-    return `<a href="${escapeHtml(data.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    return clientNameLinkHtml(data.companyName, data.companyUrl, data.itGlueOrgUrl);
   }
 
   function formatDateTime(iso) {

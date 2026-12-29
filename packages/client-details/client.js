@@ -80,6 +80,19 @@ export function mount(container) {
     showInactiveInput.checked = lastQuery.showInactive;
   }
 
+  // Delegated on resultsEl (added once, not per-row), by request (Dec
+  // 2026, dashboard-wide rollout of the "choice of Autotask or IT Glue"
+  // client-name link) -- same click-time-only IT Glue lookup
+  // Classification Summary's own identical-scale Market Segment tab
+  // already established (see server.js's own comment on why this is
+  // never pre-fetched for every row here).
+  resultsEl.addEventListener('click', (e) => {
+    const link = e.target.closest('[data-name-menu]');
+    if (!link) return;
+    e.preventDefault();
+    openClientNameMenu(e.clientX, e.clientY, Number(link.dataset.companyId));
+  });
+
   // This mount is now the active one -- see activeRender's own comment
   // up top.
   activeRender = render;
@@ -210,10 +223,48 @@ export function mount(container) {
   function companyLink(c) {
     const label = escapeHtml(c.companyName);
     if (!c.companyUrl) return label;
-    // Real popup window, not just a new tab -- same convention this page's
-    // own invoice link (and every other Autotask/IT Glue link on this
-    // dashboard) uses.
-    return `<a href="${escapeHtml(c.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    // A real choice (data-name-menu, wired above) rather than a plain
+    // direct link -- IT Glue isn't resolved for this row yet (see
+    // server.js's own comment on why not), so whether it's even offered
+    // is only known once "Open in IT Glue" is actually clicked.
+    return `<a data-name-menu="1" data-company-id="${c.id}" href="${escapeHtml(c.companyUrl)}">${label}</a>`;
+  }
+
+  function findCompanyById(companyId) {
+    return (lastData?.companies || []).find((c) => c.id === companyId) || null;
+  }
+
+  // Reuses app.js's own window.showNavContextMenu() -- same "Open in
+  // Autotask / Open in IT Glue" choice every other page with this
+  // treatment uses.
+  function openClientNameMenu(x, y, companyId) {
+    const c = findCompanyById(companyId);
+    if (!c) return;
+    window.showNavContextMenu(x, y, [
+      { label: 'Open in Autotask', onClick: () => window.open(c.companyUrl, '_blank', 'noopener,noreferrer,width=1200,height=900') },
+      { label: 'Open in IT Glue', onClick: () => openItGlue(c) },
+    ]);
+  }
+
+  // Click-time only (see server.js's own comment on why this is never
+  // pre-fetched for every row). The menu itself has already closed by the
+  // time this resolves, so a not-found/failed lookup is reported as a
+  // plain alert rather than trying to reopen or update an already-gone
+  // menu -- same convention Classification Summary's own openItGlue()
+  // already established.
+  async function openItGlue(c) {
+    try {
+      const res = await fetch(`/api/client-details/companies/${c.id}/itglue-url?companyName=${encodeURIComponent(c.companyName)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (!data.url) {
+        alert('No IT Glue organisation found for this client.');
+        return;
+      }
+      window.open(data.url, '_blank', 'noopener,noreferrer,width=1200,height=900');
+    } catch (err) {
+      alert(`Could not open IT Glue: ${err.message}`);
+    }
   }
 
   function formatDate(iso) {

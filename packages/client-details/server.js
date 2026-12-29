@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, getCompanyUrl, getInvoiceUrl, parseWildcard, getPicklistLabels, fetchByFieldIn, toAest, aestToUtcIso } = require('@dashboard/autotask-client');
+const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
 
 const CRITERIA = new Set(['active', 'inactive', 'any', 'no-primary-contact', 'no-billing-contact', 'no-recent-invoice']);
 
@@ -172,6 +173,29 @@ router.get('/', async (req, res) => {
     });
   } catch (err) {
     console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// "Choice of Autotask or IT Glue" on the company name, by request (Dec
+// 2026, dashboard-wide rollout) -- click-time only, NOT pre-fetched for
+// every row: this page's own "Active" criteria alone is ~1,960 companies,
+// and eagerly resolving an IT Glue org URL for each would make the page
+// painfully slow (confirmed live -- even the existing per-row Autotask
+// getCompanyUrl() call alone already takes well over a minute at this
+// scale). Same lazy, best-effort convention Classification Summary's own
+// identical-scale Market Segment tab already established for exactly
+// this reason -- see that page's own `/companies/:id/itglue-url` route.
+router.get('/companies/:id/itglue-url', async (req, res) => {
+  const companyName = (req.query.companyName || '').trim();
+  if (!companyName) return res.status(400).json({ error: 'Query param "companyName" is required.' });
+  try {
+    const url = await resolveOrganizationUrlByName(companyName).catch((err) => {
+      console.error('client-details: IT Glue organization lookup failed:', err.message);
+      return null;
+    });
+    res.json({ url });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });

@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, getPicklistLabels, getCompanyUrl, getCompanyUdfValueToNameMap } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 const dattoRmm = require('@dashboard/datto-rmm/lib.js');
 // Lives in packages/shell (this dashboard's own "central shell database",
 // packages/shell/data.db), not here -- by request. See that file's own
@@ -286,6 +287,14 @@ async function buildRmmFilters() {
       correctlyPresent,
     });
   }
+
+  // "Choice of Autotask or IT Glue" on the client name, by request (Dec
+  // 2026 dashboard-wide rollout) -- one batched, cached pass across every
+  // tab's missing/wronglyIncluded/correctlyPresent rows combined, keyed by
+  // company name (a wronglyIncluded row with no resolved company has
+  // companyName null, which attachItGlueOrgUrls() already skips).
+  const allRows = tabs.flatMap((t) => [...t.missing, ...t.wronglyIncluded, ...t.correctlyPresent]);
+  await attachItGlueOrgUrls(allRows, (row) => row.companyName);
 
   return { status: 'ok', asOf: new Date().toISOString(), tabs };
 }

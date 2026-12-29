@@ -184,12 +184,19 @@ router.get('/', async (req, res) => {
 
     const [orgMap, m365TypeId] = await Promise.all([getOrgMap(), getM365TypeId()]);
     const itglueOrgId = orgMap.get(String(company.id));
+    // Built straight from this page's own adapter-based org map (an id
+    // match, confirmed real against two orgs -- see getOrgMap()'s own
+    // comment), not @dashboard/itglue-client's attachItGlueOrgUrls() name-
+    // match helper every other page's rollout uses -- this page already
+    // has a MORE reliable mapping on hand, so reusing it here instead of a
+    // second, name-based (and strictly weaker) lookup.
+    const itGlueOrgUrl = itglueOrgId ? `${process.env.ITGLUE_WEB_BASE_URL}/${itglueOrgId}` : null;
 
     if (!itglueOrgId) {
-      return res.json({ ...base, itglueLinked: false, hasM365Asset: false });
+      return res.json({ ...base, itGlueOrgUrl, itglueLinked: false, hasM365Asset: false });
     }
     if (!m365TypeId) {
-      return res.json({ ...base, itglueLinked: true, hasM365Asset: false, error: `IT Glue has no "${M365_TYPE_NAME}" asset type configured.` });
+      return res.json({ ...base, itGlueOrgUrl, itglueLinked: true, hasM365Asset: false, error: `IT Glue has no "${M365_TYPE_NAME}" asset type configured.` });
     }
 
     const assetsRes = await itglueGet('/flexible_assets', {
@@ -198,12 +205,13 @@ router.get('/', async (req, res) => {
     });
     const asset = assetsRes.data[0]; // one MS365 Environment record per org, confirmed against real data
     if (!asset) {
-      return res.json({ ...base, itglueLinked: true, hasM365Asset: false });
+      return res.json({ ...base, itGlueOrgUrl, itglueLinked: true, hasM365Asset: false });
     }
 
     const t = asset.attributes.traits || {};
     res.json({
       ...base,
+      itGlueOrgUrl,
       itglueLinked: true,
       hasM365Asset: true,
       itglueResourceUrl: asset.attributes['resource-url'],

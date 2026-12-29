@@ -174,6 +174,55 @@ async function resolveOrganizationUrlByName(name) {
   return org ? `${WEB_BASE_URL}/${org.id}` : null;
 }
 
+// Cached, batch wrapper around resolveOrganizationUrlByName() above, for any
+// page attaching an IT Glue org link to a whole list of rows at once --
+// extracted here (Dec 2026) so the dashboard-wide "choice of Autotask or
+// IT Glue" client-name-link rollout doesn't re-implement this same
+// Map+TTL cache per page the way Contract Checks and Orders Manager each
+// already had to. 60min TTL, same convention those two pages' own
+// clientLinkCache/itGlueLinkCache already used.
+const ORG_URL_CACHE_TTL_MS = 60 * 60 * 1000;
+const orgUrlCache = new Map(); // name -> { url, expiresAt }
+async function resolveOrganizationUrlByNameCached(name) {
+  if (!name) return null;
+  const cached = orgUrlCache.get(name);
+  if (cached && cached.expiresAt > Date.now()) return cached.url;
+  const url = await resolveOrganizationUrlByName(name).catch(() => null);
+  orgUrlCache.set(name, { url, expiresAt: Date.now() + ORG_URL_CACHE_TTL_MS });
+  return url;
+}
+
+// Small local concurrency limiter -- deliberately not imported from
+// @dashboard/autotask-client's own mapWithConcurrency, to keep this package
+// independent of that one.
+async function mapWithLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+// Attaches `.itGlueOrgUrl` to every row, resolved (cached, concurrency-
+// limited to 3 -- same ceiling @dashboard/autotask-client's own thread-
+// threshold convention uses elsewhere) by each row's own client/company
+// name, via `getName(row)`. Mutates and returns `rows`.
+async function attachItGlueOrgUrls(rows, getName) {
+  const names = [...new Set(rows.map(getName).filter(Boolean))];
+  const urls = await mapWithLimit(names, 3, resolveOrganizationUrlByNameCached);
+  const urlByName = new Map(names.map((name, i) => [name, urls[i]]));
+  for (const row of rows) {
+    const name = getName(row);
+    row.itGlueOrgUrl = (name && urlByName.get(name)) || null;
+  }
+  return rows;
+}
+
 // Same "lower-case, trim, strip a trailing dot" normalisation
 // @dashboard/domain-itglue-gap's own itglue-domains.js already established
 // for comparing a domain name against IT Glue's.
@@ -298,6 +347,7 @@ module.exports = {
   getAllPrimaryDomainsByOrganizationId,
   setPrimaryDomain,
   resolveOrganizationUrlByName,
+  attachItGlueOrgUrls,
   resolveOrganization,
   getDomains,
   findPrimaryDomainFallback,

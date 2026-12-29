@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, fetchByFieldIn, getCompanyUrl, getContractUrl, parseWildcard, aestToUtcIso, todayAestKey } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // By request: contract name "Sync - Cost of Azure*" -- a trailing `*`
 // (the dashboard's standard wildcard convention, see parseWildcard()),
@@ -189,6 +190,9 @@ router.get('/', async (req, res) => {
       postedState === 'unposted'
         ? await fetchUnpostedState(client, contractIds, contractById, companyById)
         : await fetchBillingItemsState(client, postedState, contractIds, contractById, companyById);
+    // `(unknown client)` rows (no linked company) harmlessly get a cached
+    // no-match lookup too, same as every other page's rollout of this.
+    await attachItGlueOrgUrls(items, (item) => item.companyName);
     items.sort((a, b) => a.companyName.localeCompare(b.companyName));
 
     res.json({ contractCount: contracts.length, items, postedState });

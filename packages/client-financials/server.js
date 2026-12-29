@@ -13,6 +13,7 @@ const {
   monthLabel,
   monthKeysWindow,
 } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // BillingItems.billingItemType picklist (fixed Autotask-wide values, not org
 // config -- see BillingItems field info): 1 Labor, 2 Labor Adjustment,
@@ -159,12 +160,18 @@ router.get('/', async (req, res) => {
     }
     invoiceRows.sort((a, b) => new Date(b.invoiceDate) - new Date(a.invoiceDate));
 
+    // Single-row batch -- still gets attachItGlueOrgUrls()'s own cache,
+    // same as every other page's rollout of this, just with nothing to
+    // actually batch here (one client per request).
+    const [{ itGlueOrgUrl }] = await attachItGlueOrgUrls([{ companyName: company.companyName }], (r) => r.companyName);
+
     res.json({
       client: clientSearch,
       status: 'ok',
       companyId: company.id,
       companyName: company.companyName,
       companyUrl: await getCompanyUrl(company.id),
+      itGlueOrgUrl,
       months,
       grandTotal,
       invoices: invoiceRows,

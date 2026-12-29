@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "tc-elite-services";
 export const label = "TC Services";
 
@@ -128,6 +130,8 @@ export function mount(container) {
       section.appendChild(renderTable(parentRows, { showParentColumn: true }, tab));
       resultsEl.appendChild(section);
     }
+
+    wireNameMenus(resultsEl);
   }
 
   function renderTable(rows, { showParentColumn }, tab) {
@@ -337,11 +341,7 @@ export function mount(container) {
   }
 
   function companyLink(r) {
-    const label = escapeHtml(r.companyName);
-    if (!r.companyUrl) return label;
-    // Real popup window, not just a new tab -- same convention every other
-    // Autotask/IT Glue link on this dashboard uses.
-    return `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    return clientNameLinkHtml(r.companyName, r.companyUrl, r.itGlueOrgUrl);
   }
 
   function escapeHtml(str) {

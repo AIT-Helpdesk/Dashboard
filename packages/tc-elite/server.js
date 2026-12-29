@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, fetchByFieldIn, resolveCompanyName, mapWithConcurrency, getCompanyUrl, todayAestKey } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // First pass, by request ("let's start with that and see what we get") --
 // for every client with a "TC Elite" contract, count the current seats
@@ -184,6 +185,11 @@ async function fetchSeatsForContract(contractName, serviceIds, targetDateKey) {
   // clients are the most useful to see at a glance) -- company name as
   // the tiebreak for a stable, predictable order among equal counts.
   rows.sort((a, b) => b.seats - a.seats || a.companyName.localeCompare(b.companyName));
+
+  // "Choice of Autotask or IT Glue" on the company name, by request (Dec
+  // 2026, dashboard-wide rollout) -- same shared helper every other page
+  // getting this treatment now uses.
+  await attachItGlueOrgUrls(rows, (row) => row.companyName);
 
   return { asOf: new Date().toISOString(), today, rows };
 }

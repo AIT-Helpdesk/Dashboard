@@ -14,7 +14,7 @@ const {
   monthKeysWindow,
   excludeMonitoringAlerts,
 } = require('@dashboard/autotask-client');
-const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // Statuses treated as "done" (closed for Currently Open / Completed purposes).
 // Autotask's actual per-status "SLA Event" mapping (None/First Response/
@@ -214,15 +214,13 @@ router.get('/', async (req, res) => {
     );
 
     // Powers the Client Name's own "Open in Autotask / Open in IT Glue"
-    // choice, by request. Best-effort -- a lookup failure (or no exact-
-    // name match in IT Glue) just means the name stays a plain Autotask
-    // link, same non-fatal "the page still works without it" convention
-    // @dashboard/domain-itglue-gap/server.js's own ticket lookup already
-    // uses.
-    const itGlueOrgUrl = await resolveOrganizationUrlByName(company.companyName).catch((err) => {
-      console.error('client-activity: IT Glue organization lookup failed:', err.message);
-      return null;
-    });
+    // choice, by request. Best-effort (attachItGlueOrgUrls() itself
+    // swallows a lookup failure) -- a miss just means the name stays a
+    // plain Autotask link. Cached (60min, shared with every other page
+    // using this same dashboard-wide helper) via @dashboard/itglue-
+    // client's own attachItGlueOrgUrls(), rather than this page's own
+    // one-off lookup.
+    const [{ itGlueOrgUrl }] = await attachItGlueOrgUrls([{ companyName: company.companyName }], (row) => row.companyName);
 
     res.json({
       client: clientSearch,

@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "client-financials";
 export const label = "Client Financials";
 
@@ -155,6 +157,7 @@ export function mount(container) {
     heading.className = 'summary';
     heading.innerHTML = `<strong>${companyLink(data)}</strong> -- last 12 months`;
     resultsEl.appendChild(heading);
+    wireNameMenus(heading);
 
     // Wide table (12 months + total column) -- scrolls within its own
     // container rather than widening the page on small screens.
@@ -234,12 +237,7 @@ export function mount(container) {
   }
 
   function companyLink(data) {
-    const label = escapeHtml(data.companyName);
-    if (!data.companyUrl) return label;
-    // Real popup window, not just a new tab -- same convention this page's
-    // own invoice link (and every other Autotask/IT Glue link on this
-    // dashboard) uses.
-    return `<a href="${escapeHtml(data.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    return clientNameLinkHtml(data.companyName, data.companyUrl, data.itGlueOrgUrl);
   }
 
   function invoiceLink(inv) {

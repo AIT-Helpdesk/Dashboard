@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, fetchByFieldIn, getPicklistLabels, getCompanyUrl, getContractUrl, mapWithConcurrency, resolveCompanyName } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 const { buildInstalledServices } = require('@dashboard/client-summary/installed-services.js');
 
 // Every CURRENT "Tech Cover Elite"/"Tech Cover Essentials" client
@@ -184,6 +185,12 @@ async function buildTcServices() {
   for (const spec of CLASSIFICATION_SPECS) {
     tabs.push(await buildServicesForSpec(client, spec, companiesBySpec.get(spec.key), parentNameById));
   }
+
+  // "Choice of Autotask or IT Glue" on the client name, by request (Dec
+  // 2026 dashboard-wide rollout) -- one batched, cached pass across both
+  // tabs' rows combined, same reasoning as the parent-name pass above.
+  await attachItGlueOrgUrls(tabs.flatMap((t) => t.rows), (row) => row.companyName);
+
   return { asOf: new Date().toISOString(), tabs };
 }
 

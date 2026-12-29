@@ -12,6 +12,7 @@
   "dependencies": {
     "@dashboard/autotask-client": "*",
     "@dashboard/client-summary": "*",
+    "@dashboard/itglue-client": "*",
     "express": "^4.19.2"
   }
 }

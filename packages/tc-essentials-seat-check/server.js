@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, fetchByFieldIn, getCompanyUrl, getContractUrl, mapWithConcurrency, getCompanyUdfValueToNameMap } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 // Reused rather than re-queried -- same "who counts as a Tech Cover
 // Essentials client" membership test (Companies.classification = "Tech
 // Cover Essentials") @dashboard/tc-elite-services's own Essentials tab
@@ -408,6 +409,11 @@ async function buildReport() {
     });
   }
   rows.sort((a, b) => a.companyName.localeCompare(b.companyName));
+
+  // "Choice of Autotask or IT Glue" on the client name, by request (Dec
+  // 2026 dashboard-wide rollout) -- one batched, cached pass over every
+  // row, keyed by company name.
+  await attachItGlueOrgUrls(rows, (row) => row.companyName);
 
   // A reconciled cell is deliberately excluded here -- it's a real,
   // legitimate billing structure once reconciled, not a gap left to fix.

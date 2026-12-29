@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "client-contacts";
 export const label = "Client Contacts";
 
@@ -327,6 +329,8 @@ export function mount(container) {
         </table>
       `;
 
+      wireNameMenus(listWrapEl);
+
       listWrapEl.querySelectorAll('.clc-dup-checkbox').forEach((cb) => {
         cb.addEventListener('change', () => {
           const key = cb.closest('tr').dataset.key;
@@ -411,17 +415,13 @@ export function mount(container) {
 
     resultsEl.innerHTML = '';
     resultsEl.appendChild(groupEl);
+    wireNameMenus(resultsEl);
   }
 
   if (lastData) render(lastData);
 
   function companyLink(c) {
-    const label = escapeHtml(c.companyName);
-    if (!c.companyUrl) return label;
-    // Real popup window, not just a new tab -- same convention every other
-    // Autotask/IT Glue link on this dashboard uses (explicit window.open
-    // size features are what make browsers treat it as a window).
-    return `<a href="${escapeHtml(c.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    return clientNameLinkHtml(c.companyName, c.companyUrl, c.itGlueOrgUrl);
   }
 
   function escapeHtml(str) {

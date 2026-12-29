@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "rmm-filters";
 export const label = "RMM Filter Checks";
 
@@ -29,7 +31,7 @@ const SECTIONS = [
     subTabWire: 'missing',
     emptyMessage: (tab) => `Every "${tab.classificationLabel}" client is present in this filter.`,
     columns: [
-      { label: 'Client', cell: (r) => (r.companyUrl ? `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.companyName)}</a>` : escapeHtml(r.companyName)) },
+      { label: 'Client', cell: (r) => clientNameLinkHtml(r.companyName, r.companyUrl, r.itGlueOrgUrl) },
       { label: 'Classification', cell: (r) => escapeHtml(r.classificationLabel) },
       // Count of this filter's own relevant-category devices the client
       // already has ACCOUNT-WIDE (even though none are captured by this
@@ -47,10 +49,7 @@ const SECTIONS = [
     columns: [
       {
         label: 'Client',
-        cell: (r) =>
-          r.companyUrl
-            ? `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.companyName)}</a>`
-            : escapeHtml(r.companyName || r.siteName),
+        cell: (r) => (r.companyName ? clientNameLinkHtml(r.companyName, r.companyUrl, r.itGlueOrgUrl) : escapeHtml(r.siteName)),
       },
       { label: 'Classification', cell: (r) => escapeHtml(r.classificationLabel || (r.companyName ? 'No classification set' : 'No matching Autotask company')) },
       { label: 'Devices', className: 'ticket-number', cell: (r) => String(r.deviceCount) },
@@ -63,7 +62,7 @@ const SECTIONS = [
     subTabWire: null,
     emptyMessage: () => 'No clients are correctly present in this filter.',
     columns: [
-      { label: 'Client', cell: (r) => `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.companyName)}</a>` },
+      { label: 'Client', cell: (r) => clientNameLinkHtml(r.companyName, r.companyUrl, r.itGlueOrgUrl) },
       { label: 'Classification', cell: (r) => escapeHtml(r.classificationLabel) },
       { label: 'Devices', className: 'ticket-number', cell: (r) => String(r.deviceCount) },
     ],
@@ -185,6 +184,7 @@ export function mount(container) {
 
     panelsEl.innerHTML = '';
     panelsEl.appendChild(buildTabPanel(data.tabs[activeTabIndex]));
+    wireNameMenus(panelsEl);
   }
 
   // Second row of tabs, by request ("make the Filters tabs look like tabs

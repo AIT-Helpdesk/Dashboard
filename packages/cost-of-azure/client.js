@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "cost-of-azure";
 export const label = "Cost of Azure";
 
@@ -179,14 +181,14 @@ export function mount(container) {
   function openClientTotalsModal() {
     if (!lastData) return;
     const stateLabel = (POSTED_STATE_OPTIONS.find((o) => o.value === lastData.postedState) || {}).label || lastData.postedState;
-    const totalsByCompany = new Map(); // companyName -> { sum, companyUrl }
+    const totalsByCompany = new Map(); // companyName -> { sum, companyUrl, itGlueOrgUrl }
     for (const it of lastData.items) {
-      const entry = totalsByCompany.get(it.companyName) || { sum: 0, companyUrl: it.companyUrl };
+      const entry = totalsByCompany.get(it.companyName) || { sum: 0, companyUrl: it.companyUrl, itGlueOrgUrl: it.itGlueOrgUrl };
       entry.sum += it.billableAmount || 0;
       totalsByCompany.set(it.companyName, entry);
     }
     const rows = [...totalsByCompany.entries()]
-      .map(([companyName, { sum, companyUrl }]) => ({ companyName, companyUrl, sum }))
+      .map(([companyName, { sum, companyUrl, itGlueOrgUrl }]) => ({ companyName, companyUrl, itGlueOrgUrl, sum }))
       .sort((a, b) => b.sum - a.sum);
     const grandTotal = rows.reduce((s, r) => s + r.sum, 0);
 
@@ -225,6 +227,7 @@ export function mount(container) {
       </div>
     `;
     document.body.appendChild(overlay);
+    wireNameMenus(overlay);
 
     const close = () => {
       overlay.remove();
@@ -243,9 +246,7 @@ export function mount(container) {
   // Used by the Client Totals popup (one row per client -- a single
   // contract link wouldn't make sense there).
   function companyLink(it) {
-    const label = escapeHtml(it.companyName);
-    if (!it.companyUrl) return label;
-    return `<a href="${escapeHtml(it.companyUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    return clientNameLinkHtml(it.companyName, it.companyUrl, it.itGlueOrgUrl);
   }
 
   // Used by the main results table -- by request, the Client cell links

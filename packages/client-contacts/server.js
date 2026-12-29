@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, getCompanyUrl, parseWildcard, matchesWildcard, getPicklistLabels, fetchByFieldIn } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // Companies.isActive is a boolean, but Contracts has no such flag -- a
 // contract-name match is used exactly as typed, with no implicit
@@ -122,6 +123,11 @@ router.get('/', async (req, res) => {
       });
     }
     rows.sort((a, b) => a.companyName.localeCompare(b.companyName) || a.lastName.localeCompare(b.lastName));
+
+    // "Choice of Autotask or IT Glue" on the client name, by request (Dec
+    // 2026 dashboard-wide rollout) -- one batched, cached pass over every
+    // row, keyed by company name.
+    await attachItGlueOrgUrls(rows, (row) => row.companyName);
 
     res.json({
       contactType,

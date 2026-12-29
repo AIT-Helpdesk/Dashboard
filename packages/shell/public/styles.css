@@ -2911,6 +2911,14 @@ h1 {
 .cc-client-name-link {
   text-decoration: none;
 }
+/* Shared dashboard-wide "choice of Autotask or IT Glue" client-name link
+   (packages/shell/public/client-name-link.js), by request (Dec 2026) --
+   same no-underline treatment as every other page's own copy of this link
+   (.cc-client-name-link above, Orders Manager's .ordm-page a, etc). Global
+   rather than page-scoped since this class is shared across many pages. */
+.client-name-link {
+  text-decoration: none;
+}
 /* Contract..Others columns (header label + its new select-all checkbox,
    and every row's own toggle checkbox below it), by request -- centered
    rather than left-aligned, same column both the label/checkbox pair and

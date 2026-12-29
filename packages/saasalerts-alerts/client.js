@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "saasalerts-alerts";
 export const label = "Security Alerts";
 
@@ -188,6 +190,7 @@ export function mount(container) {
     });
 
     resultsEl.appendChild(group);
+    wireNameMenus(group);
   }
 
   // Four-week-at-a-glance chart: one vertical stacked bar per day (28 days,
@@ -294,7 +297,7 @@ export function mount(container) {
       const userLabel = r.user || 'Unknown';
       const key = `${r.customerName} ${userLabel}`;
       if (!byComboKey.has(key)) {
-        byComboKey.set(key, { customerName: r.customerName, autotaskUrl: r.autotaskUrl, user: userLabel, count: 0 });
+        byComboKey.set(key, { customerName: r.customerName, autotaskUrl: r.autotaskUrl, itGlueOrgUrl: r.itGlueOrgUrl, user: userLabel, count: 0 });
       }
       byComboKey.get(key).count += 1;
     }
@@ -358,21 +361,18 @@ export function mount(container) {
       });
 
       alertSummaryEl.appendChild(groupEl);
+      wireNameMenus(groupEl);
     }
   }
 
   function comboClientLink(c) {
-    const label = escapeHtml(c.customerName);
-    if (!c.autotaskUrl) return label;
-    return `<a href="${escapeHtml(c.autotaskUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    return clientNameLinkHtml(c.customerName, c.autotaskUrl, c.itGlueOrgUrl);
   }
 
   if (lastData) render(lastData);
 
   function customerLink(r) {
-    const label = escapeHtml(r.customerName);
-    if (!r.autotaskUrl) return label;
-    return `<a href="${escapeHtml(r.autotaskUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    return clientNameLinkHtml(r.customerName, r.autotaskUrl, r.itGlueOrgUrl);
   }
 
   function ticketLink(r) {

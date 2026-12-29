@@ -1,5 +1,6 @@
 const express = require('express');
 const { getClient, listAll, fetchByFieldIn, getCompanyUrl, parseWildcard, matchesWildcard } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // Contact Search -- a general-purpose lookup across every Autotask Contact
 // (active and inactive both -- by design, a lookup tool shouldn't silently
@@ -267,6 +268,11 @@ router.get('/', async (req, res) => {
       });
     }
     rows.sort((a, b) => (a.companyName || '').localeCompare(b.companyName || '') || (a.lastName || '').localeCompare(b.lastName || ''));
+
+    // "Choice of Autotask or IT Glue" on the company name, by request (Dec
+    // 2026, dashboard-wide rollout) -- same shared helper every other page
+    // getting this treatment now uses.
+    await attachItGlueOrgUrls(rows, (row) => row.companyName);
 
     res.json({ ...terms, fuzzy, activeOnly, totalCount: rows.length, contacts: rows });
   } catch (err) {

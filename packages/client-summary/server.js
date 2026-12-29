@@ -14,7 +14,7 @@ const {
   excludeMonitoringAlerts,
 } = require('@dashboard/autotask-client');
 const { get: saasAlertsGet } = require('@dashboard/saasalerts-client');
-const { resolveOrganizationUrlByName, resolveOrganization, getDomains, getPrimaryDomainForOrganization } = require('@dashboard/itglue-client');
+const { attachItGlueOrgUrls, resolveOrganization, getDomains, getPrimaryDomainForOrganization } = require('@dashboard/itglue-client');
 const { findSaasAlertsCustomerId, buildInstalledServices, checkInstalledService } = require('./installed-services.js');
 
 // Company-level UDFs to surface next to Primary/Billing Contact, by request.
@@ -381,19 +381,17 @@ router.get('/', async (req, res) => {
     // below). Security Alerts -- confirmed the single slowest section on
     // this page, see GET /security-alerts's own comment -- no longer loads
     // automatically at all; it's behind its own "Show Summary" button.
-    const [activeContracts, recentTickets, itGlueOrgUrl] = await Promise.all([
+    const [activeContracts, recentTickets, [{ itGlueOrgUrl }]] = await Promise.all([
       buildActiveContracts(client, company, classification),
       buildRecentTickets(client, company),
       // Powers the Client Name's own "Open in Autotask / Open in IT
-      // Glue" choice, by request. Best-effort -- a lookup failure (or no
-      // exact-name match in IT Glue) just means the name stays a plain
-      // Autotask link, same non-fatal "the page still works without it"
-      // convention @dashboard/domain-itglue-gap/server.js's own ticket
-      // lookup already uses.
-      resolveOrganizationUrlByName(company.companyName).catch((err) => {
-        console.error('client-summary: IT Glue organization lookup failed:', err.message);
-        return null;
-      }),
+      // Glue" choice, by request. Best-effort (attachItGlueOrgUrls()
+      // itself swallows a lookup failure) -- a miss just means the name
+      // stays a plain Autotask link. Cached (60min, shared with every
+      // other page using this same dashboard-wide helper) via
+      // @dashboard/itglue-client's own attachItGlueOrgUrls(), rather than
+      // this page's own one-off lookup.
+      attachItGlueOrgUrls([{ companyName: company.companyName }], (row) => row.companyName),
     ]);
 
     res.json({

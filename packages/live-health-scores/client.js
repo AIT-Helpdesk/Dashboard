@@ -1,4 +1,5 @@
 import { scoreBadge } from '/report-widgets.js';
+import { wireNameMenus } from '/client-name-link.js';
 
 export const id = 'live-health-scores';
 export const label = 'Live Health Scores';
@@ -153,6 +154,7 @@ export function mount(container) {
         render(lastData);
       });
     });
+    wireNameMenus(wrap);
 
     return wrap;
   }
@@ -192,21 +194,31 @@ export function mount(container) {
         </tbody>
       </table>
     `;
+    wireNameMenus(wrap);
     return wrap;
   }
 
-  // Same real popup-window convention every other Autotask link on this
-  // dashboard uses. A grouped row (server.js's own groupBySharedSite(),
-  // several TC Elite companies sharing one real Datto site with no
-  // per-location data of its own -- see that function's own comment)
-  // gets a tooltip listing every company folded into it, so it's clear
-  // "(13 locations)" isn't just one client's own name.
+  // Same "choice of Autotask or IT Glue" client-name-link convention
+  // /client-name-link.js's own clientNameLinkHtml() implements elsewhere
+  // on the dashboard -- written out by hand here instead of calling that
+  // helper directly because this page ALSO needs a title tooltip on a
+  // grouped row (server.js's own groupBySharedSite(), several TC Elite
+  // companies sharing one real Datto site with no per-location data of
+  // its own -- see that function's own comment) listing every company
+  // folded into it, so it's clear "(13 locations)" isn't just one
+  // client's own name -- something clientNameLinkHtml() has no parameter
+  // for. wireNameMenus() (imported, called on each rendered table above)
+  // still wires it the same way.
   function companyLink(r) {
     const label = escapeHtml(r.companyName);
     const title = r.groupedCompanyNames ? escapeHtml(`Shares one Datto RMM site across: ${r.groupedCompanyNames.join(', ')}`) : '';
     const titleAttr = title ? ` title="${title}"` : '';
-    if (!r.companyUrl) return `<span${titleAttr}>${label}</span>`;
-    return `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener noreferrer"${titleAttr} onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    if (!r.companyUrl && !r.itGlueOrgUrl) return `<span${titleAttr}>${label}</span>`;
+    if (r.companyUrl && r.itGlueOrgUrl) {
+      return `<a class="client-name-link"${titleAttr} href="${escapeHtml(r.companyUrl)}" data-name-menu="1" data-autotask-url="${escapeHtml(r.companyUrl)}" data-itglue-url="${escapeHtml(r.itGlueOrgUrl)}">${label}</a>`;
+    }
+    const url = r.companyUrl || r.itGlueOrgUrl;
+    return `<a class="client-name-link"${titleAttr} href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
   }
 
   function escapeHtml(str) {

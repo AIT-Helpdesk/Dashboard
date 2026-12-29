@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "saasalerts-customers";
 export const label = "SaaS Alerts Customers";
 
@@ -132,6 +134,7 @@ export function mount(container) {
       </table>
     `;
     resultsEl.appendChild(group);
+    wireNameMenus(group);
 
     group.querySelectorAll('.sac-sort-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -190,12 +193,9 @@ export function mount(container) {
   else load(false);
 
   function customerLink(c) {
-    const label = escapeHtml(c.name);
-    if (!c.autotaskUrl) return label;
-    // Real popup window, not just a new tab -- same convention every other
-    // Autotask/IT Glue link on this dashboard uses (explicit window.open
-    // size features are what make browsers treat it as a window).
-    return `<a href="${escapeHtml(c.autotaskUrl)}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, '_blank', 'noopener,noreferrer,width=1200,height=900'); return false;">${label}</a>`;
+    // Dashboard-wide "choice of Autotask or IT Glue" client-name link, by
+    // request -- see /client-name-link.js.
+    return clientNameLinkHtml(c.name, c.autotaskUrl, c.itGlueOrgUrl);
   }
 
   function capitalize(str) {

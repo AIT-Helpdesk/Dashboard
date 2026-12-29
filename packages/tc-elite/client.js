@@ -1,3 +1,5 @@
+import { clientNameLinkHtml, wireNameMenus } from '/client-name-link.js';
+
 export const id = "tc-elite";
 export const label = "TC Elite Summary";
 
@@ -175,7 +177,7 @@ export function mount(container) {
         const tooltip = r.lines.map((l) => `${l.description || '(no description)'} -- ${l.units} unit${l.units === 1 ? '' : 's'}, $${l.price.toFixed(2)} (${formatDate(l.periodStart)} - ${formatDate(l.periodEnd)})`).join('\n');
         return `
           <tr>
-            <td>${r.companyUrl ? `<a href="${escapeHtml(r.companyUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.companyName)}</a>` : escapeHtml(r.companyName)}</td>
+            <td>${clientNameLinkHtml(r.companyName, r.companyUrl, r.itGlueOrgUrl)}</td>
             ${showParentColumn ? `<td>${escapeHtml(r.parentCompanyName)}</td>` : ''}
             <td class="col-center">${r.seats}</td>
             <td>$${r.totalPrice.toFixed(2)}</td>
@@ -209,6 +211,7 @@ export function mount(container) {
         render(lastData);
       });
     });
+    wireNameMenus(wrap);
     return wrap;
   }
 

@@ -9,6 +9,7 @@ const {
   isoDateAest,
   WEEKDAY_LABELS,
 } = require('@dashboard/autotask-client');
+const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // Confirmed against the real API: alertStatus is `low` for the overwhelming
 // majority of events (routine sign-ins etc. -- 92,705 of 92,849 events in a
@@ -177,6 +178,10 @@ async function buildReport(dateStr, periodKey, filterTerm, userFilterTerm) {
   // just the one day -- dayKey comparison works as plain string comparison
   // since it's always "YYYY-MM-DD".
   const rows = enriched.filter((e) => e.dayKey >= dateStr && e.dayKey < periodEndDateStr).sort((a, b) => (b.time || '').localeCompare(a.time || ''));
+  // Dashboard-wide "choice of Autotask or IT Glue" client-name link, by
+  // request -- only the displayed rows (not the whole chart's wider
+  // enriched[] range) need the lookup.
+  await attachItGlueOrgUrls(rows, (r) => r.customerName);
 
   return {
     date: dateStr,
