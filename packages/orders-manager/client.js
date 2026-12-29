@@ -462,8 +462,8 @@ export function mount(container) {
     return `
       <tr${isOlder ? ' class="ordm-older-row" hidden' : ''}>
         <td class="ticket-number">${ticketNumberCellHtml(o.ticketNumber, o.ticketUrl)}</td>
-        <td class="ticket-number">${qmLinkHtml(o.orderNumber, o.qmUrl)}</td>
         <td class="ticket-number">${qmLinkHtml(o.quoteNumber, o.quoteQmUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(o.orderNumber, o.qmUrl)}</td>
         <td class="ticket-number">${qmLinksHtml(o.purchaseOrderLinks)}</td>
         <td>${relatedButtonHtml('salesorders', o.id, o.orderNumber)}</td>
         <td>${customerCellHtml(o.customerName, o.companyUrl, o.itGlueOrgUrl)}</td>
@@ -481,7 +481,7 @@ export function mount(container) {
         <table class="ordm-table">
           <thead>
             <tr class="shaded-row">
-              <th>Ticket #</th><th>SO #</th><th>Quote #</th><th>PO #</th><th>Orders</th><th>Customer</th><th>Contact</th><th>Status</th><th>Fulfillment</th><th>Order Date</th>
+              <th>Ticket #</th><th>Quote #</th><th>SO #</th><th>PO #</th><th>Orders</th><th>Customer</th><th>Contact</th><th>Status</th><th>Fulfillment</th><th>Order Date</th>
             </tr>
           </thead>
           <tbody>
@@ -501,9 +501,9 @@ export function mount(container) {
     return `
       <tr data-po-id="${po.id}" class="ordm-po-row${isOlder ? ' ordm-older-row' : ''}"${isOlder ? ' hidden' : ''}>
         <td class="ticket-number">${ticketNumberCellHtml(po.ticketNumber, po.ticketUrl)}</td>
-        <td class="ticket-number">${qmLinkHtml(po.orderNumber, po.qmUrl)}</td>
-        <td class="ticket-number">${qmLinkHtml(po.salesOrderNumber, po.salesOrderQmUrl)}</td>
         <td class="ticket-number">${qmLinkHtml(po.quoteNumber, po.quoteQmUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(po.salesOrderNumber, po.salesOrderQmUrl)}</td>
+        <td class="ticket-number">${qmLinkHtml(po.orderNumber, po.qmUrl)}</td>
         <td>${relatedButtonHtml('purchaseorders', po.id, po.orderNumber)}</td>
         <td>${customerCellHtml(po.supplierName, po.companyUrl, po.itGlueOrgUrl)}</td>
         <td>${escapeHtml(po.typeLabel)}</td>
@@ -532,7 +532,7 @@ export function mount(container) {
         <table class="ordm-table">
           <thead>
             <tr class="shaded-row">
-              <th>Ticket #</th><th>PO #</th><th>SO #</th><th>Quote #</th><th>Orders</th><th>Supplier</th><th>Type</th><th>Status</th><th>Order Date</th><th>Due</th><th>Received</th><th>Lines</th>
+              <th>Ticket #</th><th>Quote #</th><th>SO #</th><th>PO #</th><th>Orders</th><th>Supplier</th><th>Type</th><th>Status</th><th>Order Date</th><th>Due</th><th>Received</th><th>Lines</th>
             </tr>
           </thead>
           <tbody>
