@@ -510,8 +510,8 @@ export function mount(container) {
   // app embedded in the page"). Client/contact linking is inline now
   // (type-ahead against real Autotask companies/contacts via <datalist>,
   // resolveCompany()/resolveContact() below), not a separate "Link to
-  // Client" modal -- resolved values are applied when Send/Simulate Send/
-  // Add Note is actually clicked, not on every keystroke.
+  // Client" modal -- resolved values are applied when Send/Add Note is
+  // actually clicked, not on every keystroke.
   function renderPanel({ conversation: c, messages, notes }) {
     const isNew = !c;
     detailWrapEl.innerHTML = `
@@ -582,7 +582,6 @@ export function mount(container) {
           </div>
           ${!isNew && c.doNotContact ? '<p class="status error">This number is marked Do Not Contact -- sending is disabled.</p>' : ''}
           <div class="a4s-compose-actions">
-            <button type="button" id="sms-simulate-send-button" class="button-link button-link--small" title="Logs this as sent without actually calling Access4 -- useful while the real account isn't working">Simulate Send</button>
             <button type="button" id="sms-send-button" class="button-link"${!isNew && c.doNotContact ? ' disabled' : ''}>Send</button>
           </div>
           <p id="sms-compose-status" class="status" hidden></p>
@@ -665,10 +664,10 @@ export function mount(container) {
         if (!body) return;
         try {
           // Same "apply the identity fields' current state before the
-          // action" convention Send/Simulate Send already use below --
-          // a Client/Contact edited while writing a note is not lost, by
-          // request. The note's own ticket number is read at click time
-          // too, same as a sent message's.
+          // action" convention Send already uses below -- a Client/Contact
+          // edited while writing a note is not lost, by request. The
+          // note's own ticket number is read at click time too, same as a
+          // sent message's.
           const ticketNumber = ticketInput.value.trim() || null;
           await applyLinkIfChanged();
           await fetchJson(`/api/access4-sms/conversations/${c.id}/notes`, 'POST', { body, ticketNumber });
@@ -723,7 +722,7 @@ export function mount(container) {
       }
     });
 
-    // Resolved at ACT time (Send/Simulate Send/Add Note), not on every keystroke --
+    // Resolved at ACT time (Send/Add Note), not on every keystroke --
     // an exact match against the live search results wins; otherwise, if
     // the field still reads exactly as it did when this conversation
     // loaded, the original linked id carries over unchanged; anything
@@ -746,8 +745,14 @@ export function mount(container) {
 
     // Applies the identity fields' current state to an EXISTING
     // conversation, only if something actually changed -- called right
-    // before Send/Simulate Send/Add Note so a field edited without saving
+    // before Send/Add Note so a field edited without saving
     // isn't silently lost the next time this panel re-renders.
+    //
+    // POST vs DELETE is decided by whether EITHER field has a value, not
+    // company alone -- found via a real repro that a Contact Name typed
+    // with Company left blank (a real, supported case -- the field's own
+    // "(free text)" hint) was taking the DELETE branch below, which wipes
+    // BOTH fields, silently discarding the just-typed Contact Name.
     async function applyLinkIfChanged() {
       if (isNew) return;
       const company = resolveCompany();
@@ -755,7 +760,7 @@ export function mount(container) {
       const changed =
         company.companyId !== c.companyId || company.companyName !== c.companyName || contact.contactId !== c.contactId || contact.contactName !== c.contactName;
       if (!changed) return;
-      if (company.companyName) {
+      if (company.companyName || contact.contactName) {
         await fetchJson(`/api/access4-sms/conversations/${c.id}/link-client`, 'POST', {
           companyId: company.companyId,
           companyName: company.companyName,
@@ -791,7 +796,6 @@ export function mount(container) {
     const segmentInfoEl = detailWrapEl.querySelector('#sms-segment-info');
     const tagsWrapEl = detailWrapEl.querySelector('#sms-tags-wrap');
     const sendButton = detailWrapEl.querySelector('#sms-send-button');
-    const simulateSendButton = detailWrapEl.querySelector('#sms-simulate-send-button');
     const ticketInput = detailWrapEl.querySelector('#sms-ticket-input');
     const composeStatusEl = detailWrapEl.querySelector('#sms-compose-status');
     const doNotContact = !isNew && c.doNotContact;
@@ -815,11 +819,9 @@ export function mount(container) {
       if (found.length === 0) {
         tagsWrapEl.innerHTML = '';
         sendButton.disabled = !!doNotContact;
-        simulateSendButton.disabled = !!doNotContact;
         return;
       }
       sendButton.disabled = true;
-      simulateSendButton.disabled = true;
       tagsWrapEl.innerHTML = found
         .map((tag) => {
           const suggestion = knownTagValue(tag);
@@ -856,35 +858,6 @@ export function mount(container) {
     });
     loadTemplatesIntoSelect(detailWrapEl.querySelector('#sms-template-select'));
 
-    // Simulate Send -- logs the message as sent WITHOUT calling the real
-    // Access4 API at all, by request ("Don't try to do the actual send on
-    // these and treat as a Success"). Useful for testing the send flow
-    // while the real account isn't working.
-    simulateSendButton.addEventListener('click', async () => {
-      const body = composeInput.value.trim();
-      if (!body) return;
-      composeStatusEl.hidden = false;
-      composeStatusEl.className = 'status loading';
-      composeStatusEl.textContent = 'Simulating send...';
-      simulateSendButton.disabled = true;
-      sendButton.disabled = true;
-      try {
-        const ticketNumber = ticketInput.value.trim() || null;
-        const convId = await ensureConversationId();
-        await applyLinkIfChanged();
-        await fetchJson(`/api/access4-sms/conversations/${convId}/simulate-send`, 'POST', { body, ticketNumber });
-        await loadMessageLog();
-        await loadDetail(convId);
-      } catch (err) {
-        composeStatusEl.hidden = false;
-        composeStatusEl.className = 'status error';
-        composeStatusEl.textContent = `Error: ${err.message}`;
-      } finally {
-        simulateSendButton.disabled = false;
-        sendButton.disabled = false;
-      }
-    });
-
     sendButton.addEventListener('click', async () => {
       const body = composeInput.value.trim();
       if (!body) return;
@@ -892,7 +865,6 @@ export function mount(container) {
       composeStatusEl.className = 'status loading';
       composeStatusEl.textContent = 'Sending...';
       sendButton.disabled = true;
-      simulateSendButton.disabled = true;
       try {
         const ticketNumber = ticketInput.value.trim() || null;
         const convId = await ensureConversationId();
@@ -913,7 +885,6 @@ export function mount(container) {
         composeStatusEl.className = 'status error';
         composeStatusEl.textContent = `Error: ${err.message}`;
         sendButton.disabled = false;
-        simulateSendButton.disabled = false;
       }
     });
   }

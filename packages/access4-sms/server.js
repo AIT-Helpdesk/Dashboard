@@ -325,14 +325,18 @@ router.patch('/messages/:messageId/status', (req, res) => {
 // companyId is optional -- the identity fields on screen are free-typed
 // (an inline Autotask search, not a pick-only list), so a name with no
 // confirmed Autotask match is still saved as plain text rather than
-// rejected outright. Only companyName is actually required; call DELETE
-// instead to clear the link entirely.
+// rejected outright. Either companyName or contactName is enough -- a
+// Contact Name with no Client Name is a real, supported case (the field's
+// own "(free text)" hint), fixed after it was found silently falling
+// through to DELETE /link-client (wiping BOTH fields) whenever Company
+// was left blank, discarding a just-typed Contact Name. Call DELETE
+// instead to clear the link entirely (both fields blank).
 router.post('/conversations/:id/link-client', (req, res) => {
   const id = Number(req.params.id);
   if (!getConversation(id)) return res.status(404).json({ error: 'Conversation not found.' });
   const { companyId, companyName, contactId, contactName } = req.body || {};
-  if (!companyName) return res.status(400).json({ error: 'companyName is required.' });
-  const conversation = linkClient(id, { companyId: companyId || null, companyName, contactId, contactName });
+  if (!companyName && !contactName) return res.status(400).json({ error: 'companyName or contactName is required.' });
+  const conversation = linkClient(id, { companyId: companyId || null, companyName: companyName || null, contactId, contactName });
   res.json({ conversation: toApiConversation(conversation) });
 });
 
@@ -442,25 +446,6 @@ router.post('/conversations/:id/send', async (req, res) => {
     recordOutboundMessage(id, { body, status: 'failed', error: errorMessage, ticketNumber, actor });
     res.status(201).json({ ok: false, error: errorMessage, messages: listMessages(id).map(toApiMessage) });
   }
-});
-
-// Simulate Send -- by request, a way to log a message as sent WITHOUT
-// actually calling Access4 (useful while the real account isn't working).
-// Never touches axios/the real API at all; always treated as a success,
-// but recorded with its own distinct send_status ('simulated') so it's
-// never mistaken for a real, confirmed delivery.
-router.post('/conversations/:id/simulate-send', (req, res) => {
-  const id = Number(req.params.id);
-  const conversation = getConversation(id);
-  if (!conversation) return res.status(404).json({ error: 'Conversation not found.' });
-  if (conversation.do_not_contact) return res.status(400).json({ error: 'This number is marked Do Not Contact.' });
-  const body = (req.body?.body || '').trim();
-  if (!body) return res.status(400).json({ error: 'Message text is required.' });
-  if (body.length > 612) return res.status(400).json({ error: 'Message is too long -- 612 characters is the maximum (4 concatenated SMS segments).' });
-  const ticketNumber = req.body?.ticketNumber || null;
-  const actor = actorFrom(req);
-  recordOutboundMessage(id, { body, status: 'simulated', ticketNumber, actor });
-  res.status(201).json({ ok: true, messages: listMessages(id).map(toApiMessage) });
 });
 
 // --- Autotask lookups (ticket validation, company/contact search) --------

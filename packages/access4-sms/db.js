@@ -226,11 +226,15 @@ function listMessageLog({ days, q } = {}) {
   }
   if (q && q.trim()) {
     const like = `%${q.trim()}%`;
+    // Message/note text included, by request -- this table is small (a
+    // handful of thousand rows at most for an MSP's SMS history), so an
+    // unindexed LIKE scan over body text too is not a real cost.
     where.push(`(
       log.company_name LIKE $like OR
       log.contact_name LIKE $like OR
       log.phone_number LIKE $like OR
-      log.ticket_number LIKE $like
+      log.ticket_number LIKE $like OR
+      log.body LIKE $like
     )`);
     params.$like = like;
   }
