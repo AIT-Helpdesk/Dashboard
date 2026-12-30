@@ -708,7 +708,12 @@ export function mount(container) {
     companyInput.addEventListener('change', async () => {
       const name = companyInput.value.trim();
       const id = companyNameToId.get(name);
-      contactInput.value = '';
+      // Does NOT touch contactInput.value, by request -- Client and
+      // Contact are separate fields (Contact is explicitly free text,
+      // independent of Client). This used to blank Contact on ANY company
+      // change, including just clearing Company -- found via a real
+      // repro where clearing Client Name silently deleted Contact Name
+      // too. Only the company-scoped suggestion list is refreshed here.
       contactDatalist.innerHTML = '';
       contactNameToId = new Map();
       if (id) {
