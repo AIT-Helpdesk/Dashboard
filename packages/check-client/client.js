@@ -788,13 +788,25 @@ export function mount(container) {
   // bundle-exclusion guard, as matchSkuByFriendlyNamePrefix() above),
   // not an exact one; an exact match against these real names would
   // almost never succeed.
+  // Real bug, confirmed against G & H Civil Contractors' own M365 contract:
+  // the plain "Microsoft 365 Business Standard" SKU has no explicit
+  // Autotask name mapping, so it falls back to its own Ingram product
+  // name(s) as prefixes here -- and a real "Microsoft 365 Business
+  // Standard with Copilot" contract line starts with that same text, so
+  // it was wrongly swept into the PLAIN Standard SKU's own count too,
+  // double-counting that line on top of the "with Copilot" SKU's own
+  // (correct) separate match of it -- Contract (AT) read 58 (57 next
+  // period) instead of the real 57 (56 next period). " with " is now
+  // excluded from the remainder here the same way " and "/"+" already
+  // were -- a genuinely different, separately-licensed bundled/qualified
+  // product, never a trivial suffix variant of the base one.
   function serviceRowNameStartsWithAny(rowName, names) {
     const lower = (rowName || '').trim().toLowerCase();
     if (!lower) return false;
     for (const name of names) {
       if (!lower.startsWith(name)) continue;
       const remainder = lower.slice(name.length);
-      if (/^\s+and\s/.test(remainder) || /^\s*\+/.test(remainder)) continue;
+      if (/^\s+and\s/.test(remainder) || /^\s*\+/.test(remainder) || /^\s+with\s/.test(remainder)) continue;
       return true;
     }
     return false;
@@ -1014,7 +1026,11 @@ export function mount(container) {
         return prefixes.some((prefix) => {
           if (!lower.startsWith(prefix)) return false;
           const remainder = lower.slice(prefix.length);
-          return !/^\s+and\s/.test(remainder) && !/^\s*\+/.test(remainder);
+          // Same " with " exclusion as serviceRowNameStartsWithAny() above,
+          // for the same reason (a "with Copilot" variant is a genuinely
+          // different, separately-licensed product) -- kept in sync so a
+          // subscription name can't merge into the wrong SKU here either.
+          return !/^\s+and\s/.test(remainder) && !/^\s*\+/.test(remainder) && !/^\s+with\s/.test(remainder);
         });
       });
       return candidates.length === 1 ? candidates[0] : null;
