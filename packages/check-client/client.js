@@ -1017,23 +1017,49 @@ export function mount(container) {
     // own name (and ingram_product_name) already use the NEW one, so the
     // two share no common prefix at all; trying the SKU's own ingram name(s)
     // too still catches it.
+    //
+    // Real bug, confirmed against Gateway Properties' own "Microsoft 365
+    // Business Premium (no Teams) (NCE COM MTH)" subscription: it
+    // legitimately prefix-matches TWO real SKUs -- the correct, more
+    // specific "Microsoft 365 Business Premium (no Teams)" AND the
+    // plain, shorter "Microsoft 365 Business Premium" (itself a strict
+    // prefix of the "(no Teams)" name) -- so the old "more than one
+    // candidate = give up" rule treated a perfectly resolvable case as
+    // ambiguous, leaving the subscription and its SKU in two separate,
+    // never-merged rows (IM Licenses on one, M365 Licenses on the other,
+    // neither showing the other's numbers). Now picks whichever
+    // candidate's OWN matched prefix is longest (the most specific real
+    // product name, not just the first/shortest one to match) -- only a
+    // genuine tie at the same longest length (two equally-specific,
+    // unrelated names) still returns null rather than guessing.
     function matchSkuByFriendlyNamePrefix(subName) {
       const lower = subName.trim().toLowerCase();
-      const candidates = skus.filter((s) => {
+      let best = null; // { sku, length }
+      let bestIsTie = false;
+      for (const s of skus) {
         const prefixes = [s.productName, ...(s.ingramProductName || '').split('\n')]
           .map((p) => (p || '').trim().toLowerCase())
           .filter(Boolean);
-        return prefixes.some((prefix) => {
-          if (!lower.startsWith(prefix)) return false;
+        let longestForThisSku = -1;
+        for (const prefix of prefixes) {
+          if (!lower.startsWith(prefix)) continue;
           const remainder = lower.slice(prefix.length);
           // Same " with " exclusion as serviceRowNameStartsWithAny() above,
           // for the same reason (a "with Copilot" variant is a genuinely
           // different, separately-licensed product) -- kept in sync so a
           // subscription name can't merge into the wrong SKU here either.
-          return !/^\s+and\s/.test(remainder) && !/^\s*\+/.test(remainder) && !/^\s+with\s/.test(remainder);
-        });
-      });
-      return candidates.length === 1 ? candidates[0] : null;
+          if (/^\s+and\s/.test(remainder) || /^\s*\+/.test(remainder) || /^\s+with\s/.test(remainder)) continue;
+          if (prefix.length > longestForThisSku) longestForThisSku = prefix.length;
+        }
+        if (longestForThisSku < 0) continue;
+        if (!best || longestForThisSku > best.length) {
+          best = { sku: s, length: longestForThisSku };
+          bestIsTie = false;
+        } else if (longestForThisSku === best.length && s !== best.sku) {
+          bestIsTie = true;
+        }
+      }
+      return best && !bestIsTie ? best.sku : null;
     }
 
     // Strips that same trailing "(NCE ...)" qualifier back off again for
@@ -1092,9 +1118,20 @@ export function mount(container) {
     // a third, orphaned, subscription-less group of its own.
     const claimedSkus = new Set();
     for (const sub of subscriptions) {
-      const key = (sub.name || '').trim().toLowerCase();
+      // NCE's own trailing "(NCE COM MTH)"/"(NCE COM ANN)" billing-term
+      // qualifier is stripped here BEFORE matching, not just at display
+      // time (stripNceSuffix() below was already doing this for display
+      // only) -- confirmed against Gateway Properties' real "Microsoft
+      // 365 Business Premium (no Teams) (NCE COM MTH)" subscription: with
+      // the suffix still attached, this never hit ingramNameToSku's exact
+      // match at all (the SKU's own ingram name carries no such suffix),
+      // so it fell through to the fuzzy, ambiguity-prone prefix matcher
+      // below for something that's actually an exact match once the
+      // suffix this dashboard already knows to ignore is gone.
+      const strippedName = stripNceSuffix(sub.name);
+      const key = strippedName.trim().toLowerCase();
       if (!key) continue;
-      const matchedSku = ingramNameToSku.get(key) || matchSkuByFriendlyNamePrefix(sub.name);
+      const matchedSku = ingramNameToSku.get(key) || matchSkuByFriendlyNamePrefix(strippedName);
       const baseGroupKey = matchedSku ? matchedSku.productName || matchedSku.sku : sub.name;
       const tKey = termKeyFor(sub);
       const groupKey = tKey ? `${baseGroupKey}\u0000${tKey}` : baseGroupKey;
