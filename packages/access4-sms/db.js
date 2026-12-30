@@ -71,7 +71,8 @@ db.exec(`
     body TEXT NOT NULL,
     created_at TEXT NOT NULL,
     created_by_email TEXT,
-    created_by_name TEXT
+    created_by_name TEXT,
+    ticket_number TEXT
   );
 `);
 
@@ -139,6 +140,17 @@ function migrateAddMessageStatus() {
 }
 migrateAddMessageStatus();
 
+// Migration: notes.ticket_number -- same reasoning/pattern as the
+// migrations above. A note can now carry a ticket number, same as a
+// message does, by request ("If the fields like Client Name, Contact,
+// Ticket are changed when typing a note, they should update").
+function migrateAddNoteTicketNumber() {
+  const current = db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notes'`).get();
+  if (!current || current.sql.includes('ticket_number')) return;
+  db.exec('ALTER TABLE notes ADD COLUMN ticket_number TEXT');
+}
+migrateAddNoteTicketNumber();
+
 // 'opted_out' removed, by request -- the separate do_not_contact flag
 // already covers that, a redundant second way to say the same thing.
 const STATUS_VALUES = new Set([
@@ -202,8 +214,8 @@ function listConversations({ days, q } = {}) {
 // rolled-up summary. Notes are unioned in alongside messages, by request
 // ("Include the Note data in the log view") -- `log_type` ('message' or
 // 'note') tells the caller which kind of row it's looking at; a note has
-// no direction/send outcome/ticket/status of its own, so those columns
-// come back NULL for it.
+// no direction/send outcome/status of its own, so those columns come back
+// NULL for it, but it DOES carry its own ticket number, same as a message.
 function listMessageLog({ days, q } = {}) {
   const params = {};
   const where = [];
@@ -256,7 +268,7 @@ function listMessageLog({ days, q } = {}) {
         n.created_at,
         NULL AS send_status,
         NULL AS error,
-        NULL AS ticket_number,
+        n.ticket_number,
         0 AS is_logged_manually,
         n.created_by_name AS sent_by_name,
         NULL AS status,
@@ -445,11 +457,18 @@ function listNotes(conversationId) {
   return db.prepare('SELECT * FROM notes WHERE conversation_id = ? ORDER BY created_at ASC, id ASC').all(conversationId);
 }
 
-function addNote(conversationId, { body, actor }) {
+function addNote(conversationId, { body, ticketNumber, actor }) {
   db.prepare(
-    `INSERT INTO notes (conversation_id, body, created_at, created_by_email, created_by_name)
-     VALUES ($conversationId, $body, $now, $email, $name)`
-  ).run({ $conversationId: conversationId, $body: body, $now: nowIso(), $email: actor.email, $name: actor.name });
+    `INSERT INTO notes (conversation_id, body, created_at, created_by_email, created_by_name, ticket_number)
+     VALUES ($conversationId, $body, $now, $email, $name, $ticketNumber)`
+  ).run({
+    $conversationId: conversationId,
+    $body: body,
+    $now: nowIso(),
+    $email: actor.email,
+    $name: actor.name,
+    $ticketNumber: ticketNumber || null,
+  });
   return listNotes(conversationId);
 }
 

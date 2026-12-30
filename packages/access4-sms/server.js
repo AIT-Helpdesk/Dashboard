@@ -1,6 +1,6 @@
 const express = require('express');
 const axios = require('axios');
-const { getClient, listAll } = require('@dashboard/autotask-client');
+const { getClient, listAll, getTicketUrl } = require('@dashboard/autotask-client');
 const {
   getConversation,
   listConversations,
@@ -275,7 +275,7 @@ router.get('/conversations/:id', (req, res) => {
   res.json({
     conversation: toApiConversation(conversation),
     messages: listMessages(id).map(toApiMessage),
-    notes: listNotes(id).map((n) => ({ id: n.id, body: n.body, createdAt: n.created_at, createdByName: n.created_by_name })),
+    notes: listNotes(id).map((n) => ({ id: n.id, body: n.body, createdAt: n.created_at, createdByName: n.created_by_name, ticketNumber: n.ticket_number })),
   });
 });
 
@@ -354,22 +354,11 @@ router.post('/conversations/:id/notes', (req, res) => {
   if (!getConversation(id)) return res.status(404).json({ error: 'Conversation not found.' });
   const body = (req.body?.body || '').trim();
   if (!body) return res.status(400).json({ error: 'Note text is required.' });
-  const notes = addNote(id, { body, actor: actorFrom(req) });
-  res.status(201).json({ notes: notes.map((n) => ({ id: n.id, body: n.body, createdAt: n.created_at, createdByName: n.created_by_name })) });
-});
-
-// The manual stand-in for a real inbound message -- see README.md's "Why
-// this page doesn't receive real texts yet" section. Always
-// isLoggedManually: true from this route; a future real capture
-// mechanism calls recordInboundMessage() directly from its own code, not
-// through this route.
-router.post('/conversations/:id/log-inbound', (req, res) => {
-  const id = Number(req.params.id);
-  if (!getConversation(id)) return res.status(404).json({ error: 'Conversation not found.' });
-  const body = (req.body?.body || '').trim();
-  if (!body) return res.status(400).json({ error: 'Message text is required.' });
-  recordInboundMessage(id, { body, ticketNumber: req.body?.ticketNumber || null, isLoggedManually: true });
-  res.status(201).json({ messages: listMessages(id).map(toApiMessage) });
+  const ticketNumber = (req.body?.ticketNumber || '').trim() || null;
+  const notes = addNote(id, { body, ticketNumber, actor: actorFrom(req) });
+  res.status(201).json({
+    notes: notes.map((n) => ({ id: n.id, body: n.body, createdAt: n.created_at, createdByName: n.created_by_name, ticketNumber: n.ticket_number })),
+  });
 });
 
 // Sends a one-off "quick SMS" through the real Access4 API -- same
@@ -484,7 +473,14 @@ router.get('/ticket-lookup', async (req, res) => {
     const matches = await listAll(client.tickets, [{ op: 'eq', field: 'ticketNumber', value: trimmed }]);
     if (matches.length === 0) return res.json({ found: false });
     const ticket = matches[0];
-    res.json({ found: true, ticketId: ticket.id, ticketNumber: ticket.ticketNumber, title: ticket.title });
+    // ticketUrl is resolved here, at click time, rather than eagerly for
+    // every message/note's ticket tag on every conversation load -- a
+    // ticket number here is free text typed by a tech, not guaranteed to
+    // be real, so this is the same "resolve on click" pattern as other
+    // pages' click-time Autotask/IT Glue lookups, not an N-call cost on
+    // every page load.
+    const ticketUrl = await getTicketUrl(ticket.id);
+    res.json({ found: true, ticketId: ticket.id, ticketNumber: ticket.ticketNumber, title: ticket.title, ticketUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

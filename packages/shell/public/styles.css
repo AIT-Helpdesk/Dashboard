@@ -14371,20 +14371,36 @@ tr.accrued-time-yellow-row th {
 .a4s-msg-row--in {
   justify-content: flex-start;
 }
+/* Notes sit centered in the thread, not left/right like a real message --
+   they're not "from" either party. */
+.a4s-msg-row--note {
+  justify-content: center;
+}
 .a4s-msg-bubble {
   max-width: 75%;
   border-radius: 10px;
   padding: 0.5rem 0.7rem;
   color: var(--fg);
 }
-/* Sent = faded blue, received = faded orange, notes = grey -- a soft
-   tint, not a solid fill, by request ("the faded shading like the blue
-   was before"). */
+/* Sent = faded blue, received = faded orange, notes = faded green -- a
+   soft tint, not a solid fill, by request ("the faded shading like the
+   blue was before"). Notes were grey; moved to green by request so they
+   read as clearly distinct from a Received text, not just a muted one. */
 .a4s-msg-bubble--out {
   background: color-mix(in srgb, #2563eb 16%, var(--card));
 }
 .a4s-msg-bubble--in {
   background: color-mix(in srgb, #ea580c 16%, var(--card));
+}
+.a4s-msg-bubble--note {
+  max-width: 85%;
+  background: color-mix(in srgb, #16a34a 16%, var(--card));
+}
+.a4s-msg-note-heading {
+  font-weight: 700;
+  font-size: 0.72rem;
+  color: #16a34a;
+  margin-bottom: 0.2rem;
 }
 .a4s-msg-body {
   white-space: pre-wrap;
@@ -14404,14 +14420,26 @@ tr.accrued-time-yellow-row th {
 .a4s-msg-tags {
   margin-top: 0.25rem;
 }
+/* Now a <button>, not a <span> -- clickable, by request, to open the
+   ticket in Autotask (resolved at click time via GET /ticket-lookup). */
 .a4s-msg-ticket-tag {
   display: inline-block;
+  font: inherit;
   font-size: 0.68rem;
   font-weight: 600;
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border: none;
   padding: 0.05rem 0.4rem;
   border-radius: 999px;
+  cursor: pointer;
+}
+.a4s-msg-ticket-tag:hover {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.a4s-msg-ticket-tag:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 .a4s-msg-error {
   color: #dc2626;
@@ -14474,27 +14502,6 @@ tr.accrued-time-yellow-row th {
   justify-content: flex-end;
   align-items: center;
   gap: 0.6rem;
-}
-
-/* A visually distinct, slightly muted box -- a deliberate stand-in for
-   real inbound receiving, by request ("a test box to enter a simulated
-   reply"), so it reads as separate from the real Send flow above it. */
-.a4s-simulate-box {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  padding: 1rem 1.1rem;
-  background: var(--section-header-bg);
-  border-bottom: 1px solid var(--border);
-}
-.a4s-simulate-box label {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--muted);
-}
-.a4s-simulate-actions {
-  display: flex;
-  justify-content: flex-end;
 }
 
 /* Notes = grey, by request -- a plain muted list, deliberately the least
@@ -14677,6 +14684,14 @@ tr.accrued-time-yellow-row th {
 }
 .pm-form-field label {
   font-size: 0.8rem;
+  color: var(--muted);
+}
+/* SMS page's Contact Name field -- "(free text)" hint after the label, by
+   request, smaller/lighter than the label itself (which is already
+   var(--muted) above) since this is a sub-note, not the label text. */
+.a4s-field-hint {
+  font-size: 0.7rem;
+  font-weight: 400;
   color: var(--muted);
 }
 

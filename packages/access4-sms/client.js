@@ -443,6 +443,40 @@ export function mount(container) {
     }
   }
 
+  // Clickable, by request ("clicking on the ticket number pill... should
+  // open the ticket in Autotask") -- a <button>, not an <a>, since the
+  // real URL isn't known yet: the ticket number here is free text typed
+  // into the Ticket Number field, resolved against real Autotask tickets
+  // only at click time (GET /ticket-lookup, same endpoint the compose
+  // panel's ticket validation would use). data-ticket-number is read by
+  // the thread's one delegated click listener below.
+  function ticketTagHtml(ticketNumber) {
+    if (!ticketNumber) return '';
+    return `<button type="button" class="a4s-msg-ticket-tag" data-ticket-number="${escapeHtml(ticketNumber)}">Ticket: ${escapeHtml(ticketNumber)}</button>`;
+  }
+
+  // Notes now render inline in the thread itself, in time order alongside
+  // the real messages, by request ("the notes aren't appearing in the
+  // Conversation") -- centered (not left/right like a real Sent/Received
+  // text), green, with a small bold "Note Only (Not SMS)" heading above
+  // the note body so it reads as clearly distinct from an actual text.
+  function noteBubbleHtml(n) {
+    const ticketTag = ticketTagHtml(n.ticketNumber);
+    return `
+      <div class="a4s-msg-row a4s-msg-row--note">
+        <div class="a4s-msg-bubble a4s-msg-bubble--note">
+          <div class="a4s-msg-note-heading">Note Only (Not SMS)</div>
+          <div class="a4s-msg-body">${escapeHtml(n.body)}</div>
+          <div class="a4s-msg-meta">
+            ${n.createdByName ? `<span>${escapeHtml(n.createdByName)}</span>` : ''}
+            <span>${formatDateTime(n.createdAt)}</span>
+          </div>
+          ${ticketTag ? `<div class="a4s-msg-tags">${ticketTag}</div>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
   function messageBubbleHtml(m) {
     const statusNote =
       m.direction === 'out' && m.sendStatus === 'failed'
@@ -451,7 +485,7 @@ export function mount(container) {
           ? '<div class="a4s-msg-simulated">Simulated Send -- not actually sent through Access4</div>'
           : '';
     const manualNote = m.direction === 'in' && m.isLoggedManually ? '<span class="a4s-msg-manual-tag">Manually logged</span>' : '';
-    const ticketTag = m.ticketNumber ? `<span class="a4s-msg-ticket-tag">Ticket: ${escapeHtml(m.ticketNumber)}</span>` : '';
+    const ticketTag = ticketTagHtml(m.ticketNumber);
     const byline = m.direction === 'out' && m.sentByName ? escapeHtml(m.sentByName) : '';
     return `
       <div class="a4s-msg-row a4s-msg-row--${m.direction}">
@@ -470,14 +504,14 @@ export function mount(container) {
   }
 
   // The whole right-hand panel -- identity fields (Number/Client/Contact),
-  // message thread, compose box, Simulate Reply, and notes -- ONE shared
-  // renderer for both an existing conversation and a not-yet-created one
-  // (conversation: null), by request ("always ready to fill... should
-  // look like it's an app embedded in the page"). Client/contact linking
-  // is inline now (type-ahead against real Autotask companies/contacts
-  // via <datalist>, resolveCompany()/resolveContact() below), not a
-  // separate "Link to Client" modal -- resolved values are applied when
-  // Send/Simulate Reply is actually clicked, not on every keystroke.
+  // message thread, compose box, and notes -- ONE shared renderer for both
+  // an existing conversation and a not-yet-created one (conversation:
+  // null), by request ("always ready to fill... should look like it's an
+  // app embedded in the page"). Client/contact linking is inline now
+  // (type-ahead against real Autotask companies/contacts via <datalist>,
+  // resolveCompany()/resolveContact() below), not a separate "Link to
+  // Client" modal -- resolved values are applied when Send/Simulate Send/
+  // Add Note is actually clicked, not on every keystroke.
   function renderPanel({ conversation: c, messages, notes }) {
     const isNew = !c;
     detailWrapEl.innerHTML = `
@@ -505,7 +539,7 @@ export function mount(container) {
             <datalist id="sms-company-datalist"></datalist>
           </div>
           <div class="pm-form-field">
-            <label for="sms-contact-input">Contact Name</label>
+            <label for="sms-contact-input">Contact Name <span class="a4s-field-hint">(free text)</span></label>
             <input type="text" id="sms-contact-input" class="wsp-field" list="sms-contact-datalist" placeholder="Optional" value="${escapeHtml(isNew ? '' : c.contactName || '')}" />
             <datalist id="sms-contact-datalist"></datalist>
           </div>
@@ -519,7 +553,17 @@ export function mount(container) {
           isNew
             ? ''
             : `<div class="a4s-thread" id="sms-thread">
-                 ${messages.length === 0 ? '<p class="status">No messages yet.</p>' : messages.map(messageBubbleHtml).join('')}
+                 ${
+                   (() => {
+                     const threadItems = [
+                       ...messages.map((m) => ({ ...m, kind: 'message' })),
+                       ...notes.map((n) => ({ ...n, kind: 'note' })),
+                     ].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+                     return threadItems.length === 0
+                       ? '<p class="status">No messages yet.</p>'
+                       : threadItems.map((item) => (item.kind === 'note' ? noteBubbleHtml(item) : messageBubbleHtml(item))).join('');
+                   })()
+                 }
                </div>`
         }
 
@@ -544,27 +588,14 @@ export function mount(container) {
           <p id="sms-compose-status" class="status" hidden></p>
         </div>
 
-        <div class="a4s-simulate-box">
-          <label for="sms-simulate-input">Simulate Reply <span class="inline-subtext">(stand-in until real inbound receiving is built)</span></label>
-          <textarea id="sms-simulate-input" class="wsp-field" rows="2" placeholder="Type what the client said..."></textarea>
-          <div class="a4s-simulate-actions">
-            <button type="button" id="sms-simulate-button" class="button-link button-link--small">Simulate Reply</button>
-          </div>
-          <p id="sms-simulate-status" class="status" hidden></p>
-        </div>
-
         ${
           isNew
             ? ''
-            : `<div class="a4s-notes-section">
-                 <p class="a4s-notes-heading">Notes</p>
-                 <div id="sms-notes-list">
-                   ${
-                     notes.length === 0
-                       ? '<p class="inline-subtext">No notes yet.</p>'
-                       : notes.map((n) => `<div class="a4s-note"><span>${escapeHtml(n.body)}</span><span class="a4s-note-meta">${escapeHtml(n.createdByName || '')} -- ${formatDateTime(n.createdAt)}</span></div>`).join('')
-                   }
-                 </div>
+            : // The notes list itself now lives in the thread above, in
+              // time order with the real messages -- this section is just
+              // the add-note form.
+              `<div class="a4s-notes-section">
+                 <p class="a4s-notes-heading">Add a Note</p>
                  <div class="a4s-note-form">
                    <input type="text" id="sms-note-input" class="wsp-field" placeholder="Add an internal note..." />
                    <button type="button" id="sms-note-add-button" class="button-link button-link--small">Add Note</button>
@@ -576,6 +607,36 @@ export function mount(container) {
 
     const threadEl = detailWrapEl.querySelector('#sms-thread');
     if (threadEl) threadEl.scrollTop = threadEl.scrollHeight;
+
+    // Ticket pill click -- by request. One delegated listener for the
+    // whole thread rather than one per bubble, since the thread re-renders
+    // wholesale on every loadDetail(). Resolved against real Autotask
+    // tickets at click time (the ticket number is free text, not a stored
+    // id) -- same "resolve on click, not up front" reasoning as the
+    // server-side comment on GET /ticket-lookup.
+    if (threadEl) {
+      threadEl.addEventListener('click', async (e) => {
+        const tag = e.target.closest('.a4s-msg-ticket-tag');
+        if (!tag) return;
+        const ticketNumber = tag.dataset.ticketNumber;
+        const originalText = tag.textContent;
+        tag.disabled = true;
+        tag.textContent = 'Opening...';
+        try {
+          const data = await fetchJson(`/api/access4-sms/ticket-lookup?number=${encodeURIComponent(ticketNumber)}`, 'GET');
+          if (data.found && data.ticketUrl) {
+            window.open(data.ticketUrl, '_blank', 'noopener,noreferrer,width=1200,height=900');
+          } else {
+            alert(`Ticket ${ticketNumber} was not found in Autotask.`);
+          }
+        } catch (err) {
+          alert(`Error looking up ticket: ${err.message}`);
+        } finally {
+          tag.disabled = false;
+          tag.textContent = originalText;
+        }
+      });
+    }
 
     // New Message (by request, Dec 2026 -- moved here from the page's
     // own header toolbar, into this panel's own header instead) --
@@ -603,7 +664,14 @@ export function mount(container) {
         const body = noteInput.value.trim();
         if (!body) return;
         try {
-          await fetchJson(`/api/access4-sms/conversations/${c.id}/notes`, 'POST', { body });
+          // Same "apply the identity fields' current state before the
+          // action" convention Send/Simulate Send already use below --
+          // a Client/Contact edited while writing a note is not lost, by
+          // request. The note's own ticket number is read at click time
+          // too, same as a sent message's.
+          const ticketNumber = ticketInput.value.trim() || null;
+          await applyLinkIfChanged();
+          await fetchJson(`/api/access4-sms/conversations/${c.id}/notes`, 'POST', { body, ticketNumber });
           await loadDetail(c.id);
         } catch (err) {
           alert(`Error adding note: ${err.message}`);
@@ -655,7 +723,7 @@ export function mount(container) {
       }
     });
 
-    // Resolved at ACT time (Send/Simulate Reply), not on every keystroke --
+    // Resolved at ACT time (Send/Simulate Send/Add Note), not on every keystroke --
     // an exact match against the live search results wins; otherwise, if
     // the field still reads exactly as it did when this conversation
     // loaded, the original linked id carries over unchanged; anything
@@ -678,8 +746,8 @@ export function mount(container) {
 
     // Applies the identity fields' current state to an EXISTING
     // conversation, only if something actually changed -- called right
-    // before Send/Simulate Reply so a field edited without saving isn't
-    // silently lost the next time this panel re-renders.
+    // before Send/Simulate Send/Add Note so a field edited without saving
+    // isn't silently lost the next time this panel re-renders.
     async function applyLinkIfChanged() {
       if (isNew) return;
       const company = resolveCompany();
@@ -846,29 +914,6 @@ export function mount(container) {
         composeStatusEl.textContent = `Error: ${err.message}`;
         sendButton.disabled = false;
         simulateSendButton.disabled = false;
-      }
-    });
-
-    // --- Simulate Reply (manual stand-in for real inbound receiving) ---
-    const simulateInput = detailWrapEl.querySelector('#sms-simulate-input');
-    const simulateButton = detailWrapEl.querySelector('#sms-simulate-button');
-    const simulateStatusEl = detailWrapEl.querySelector('#sms-simulate-status');
-    simulateButton.addEventListener('click', async () => {
-      const body = simulateInput.value.trim();
-      if (!body) return;
-      simulateButton.disabled = true;
-      try {
-        const ticketNumber = ticketInput.value.trim() || null;
-        const convId = await ensureConversationId();
-        await applyLinkIfChanged();
-        await fetchJson(`/api/access4-sms/conversations/${convId}/log-inbound`, 'POST', { body, ticketNumber });
-        await loadMessageLog();
-        await loadDetail(convId);
-      } catch (err) {
-        simulateStatusEl.hidden = false;
-        simulateStatusEl.className = 'status error';
-        simulateStatusEl.textContent = `Error: ${err.message}`;
-        simulateButton.disabled = false;
       }
     });
   }

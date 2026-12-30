@@ -5,9 +5,10 @@ number) for a recent period, a right-hand detail pane with the full
 message history, client/contact linking, per-message ticket association,
 internal notes, and a reply-template system with fill-in `{{tags}}`.
 
-Sends go out through Access4's SASBOSS SMS Gateway API. **Real inbound
-receiving is not built yet** -- see "Why this page doesn't receive real
-texts yet" below.
+Sends go out through Access4's SASBOSS SMS Gateway API. Real inbound
+receiving is live too, via Access4's own webhook forwarding -- see
+`packages/shell/server.js`'s `handleAccess4SmsWebhook()` and this
+package's own `handleInboundWebhookPayload()`.
 
 ## Why our own database, not Access4's
 
@@ -20,29 +21,21 @@ documented `Get SMS List`/`Get SMS Report` endpoints return reply
 actual text in any example in their own API guide -- irrelevant here,
 since this page never depends on asking Access4 for history at all.
 
-## Why this page doesn't receive real texts yet
+## How real texts come in
 
-Per direct instruction, this build is the full data model, backend, and
-UI, with a real outbound send, but inbound capture is a manual stand-in
-for now ("Log Inbound Message" on the compose bar -- type in what the
-client said). Every inbound message goes through one function,
-`recordInboundMessage()` in `db.js`; the manual button is its only caller
-today, so wiring in a real capture mechanism later is a new caller of that
-same function, not a UI/data-model change.
-
-**The real mechanism, when it's built:** Access4's own `forwardToUrl`/
-`forwardToUrlValue` fields (set per-send) push a reply straight to a URL
-this server controls -- a real webhook, no mailbox/Microsoft Graph app
-needed. Two things to resolve first:
-- Production sits entirely behind this dashboard's Microsoft tenant SSO
-  (`packages/shell/server.js`'s `app.use(requireAuth)`). A webhook route
-  needs to be registered BEFORE that line (same place `/auth/*` lives)
-  and secured with its own shared secret instead -- Access4's
-  server-to-server POST can't do an interactive Microsoft login.
-- The exact webhook payload shape is undocumented, and it's unconfirmed
-  whether it fires for a genuinely unprompted first-contact text (vs only
-  real replies to something this account sent) -- both need a real test
-  once this part is actually built.
+Access4's own `forwardToUrl`/`forwardToUrlValue` fields (set per-send,
+with `#json` appended so Access4 posts JSON rather than its default GET
+query-param callback) push a reply straight to a webhook this server
+controls -- no mailbox/Microsoft Graph app needed. That webhook route is
+registered in `packages/shell/server.js` (`handleAccess4SmsWebhook()`)
+BEFORE this dashboard's Microsoft tenant SSO (`app.use(requireAuth)`),
+since Access4's server-to-server POST can't do an interactive Microsoft
+login -- secured with its own shared secret (`ACCESS4_SMS_WEBHOOK_SECRET`)
+instead. Every inbound message, real or otherwise, goes through one
+function, `recordInboundMessage()` in `db.js`; the webhook's own
+`handleInboundWebhookPayload()` is its only caller now -- the earlier
+manual "Simulate Reply" stand-in was removed once this was confirmed
+working.
 
 ## Data model (`db.js`)
 
@@ -61,10 +54,11 @@ needed. Two things to resolve first:
   Message" button (`GET /conversations/:id/previous-ticket`) fills the
   ticket field with whatever the most recent message on that same
   conversation had, a one-click carry-forward rather than retyping it.
-  `is_logged_manually` marks a message entered via the manual inbound
-  stand-in, keeping history honest about provenance.
+  `is_logged_manually` marks a message entered via the old manual inbound
+  stand-in (removed now that the real webhook works) -- kept on existing
+  rows so history stays honest about provenance.
 - `notes` -- internal staff commentary per conversation, separate from the
-  real SMS thread.
+  real SMS thread. Can carry its own `ticket_number`, same as a message.
 - `templates` -- saved reply text containing `{{TagName}}` placeholders
   (e.g. `{{ContactName}}`, `{{TicketNumber}}`, `{{AppointmentTime}}`).
   Send is disabled while any `{{tag}}` remains in the compose box; known
@@ -91,12 +85,13 @@ needed. Two things to resolve first:
   conversation's own history either way -- a not-yet-working Access4
   account just logs as a failed send, it never blocks the rest of the
   page.
-- `POST /conversations/:id/log-inbound` -- `{ body, ticketNumber? }` -- the
-  manual stand-in described above.
 - `GET /ticket-lookup?number=` -- validates a typed ticket number against
   real Autotask tickets (`listAll(client.tickets, [{op:'eq',
   field:'ticketNumber', value}])`, the same idiom used by Accrued Time/
-  Workshop/Goods Received).
+  Workshop/Goods Received) and also resolves its `ticketUrl` -- used both
+  by the compose panel and by the thread's own clickable ticket pills
+  (message and note bubbles alike), resolved at click time rather than
+  up front since the ticket number is free text, not a stored id.
 - `GET /company-search?q=`, `GET /companies/:id/contacts` -- the "Link to
   Client" picker's own two-step search (company, then that company's
   contacts).
