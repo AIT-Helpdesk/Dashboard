@@ -1320,6 +1320,24 @@ router.get('/filing-messages/:id/eml', async (req, res) => {
 // user's own mail, so no separate consent/app registration is needed
 // here). Read-only, no Who/Ticket/categories concepts -- this is a quick
 // "what's in my own inbox" glance, not a second Helpdesk queue.
+
+// Confirmed live (Dec 2026): a session whose cached delegated token
+// predates a Graph scope being added (see packages/shell/auth.js's own
+// comment on Mail.ReadWrite.Shared) makes every My Mail Graph call fail
+// with Microsoft's own raw "Current authenticated context is not valid
+// for this request... /me requires a signed-in user" BadRequest -- not a
+// real outage, just a stale token. A fresh sign-out/sign-in reissues the
+// token under the current scope and clears it, but Microsoft's own
+// wording gives no hint of that, so every My Mail route appends a plain
+// follow-up instruction whenever this exact shape of error is seen.
+function myMailReauthHint(err) {
+  const graphCode = err.response?.data?.error?.code;
+  const graphMessage = err.response?.data?.error?.message || '';
+  return graphCode === 'BadRequest' && /signed-in user/i.test(graphMessage)
+    ? ' Please sign out (bottom left corner) then sign in again to fix this authentication.'
+    : '';
+}
+
 router.get('/my-mail-messages', async (req, res) => {
   const delegatedToken = await getGraphTokenForSession(req);
   if (!delegatedToken) {
@@ -1368,7 +1386,7 @@ router.get('/my-mail-messages', async (req, res) => {
     console.error('Helpdesk Inbound: failed to list My Mail messages:', err.response?.data || err.message);
     const graphCode = err.response?.data?.error?.code;
     const graphMessage = err.response?.data?.error?.message || err.message || 'Failed to load your mailbox.';
-    res.status(502).json({ error: graphCode ? `[${graphCode}] ${graphMessage}` : graphMessage });
+    res.status(502).json({ error: `${graphCode ? `[${graphCode}] ${graphMessage}` : graphMessage}${myMailReauthHint(err)}` });
   }
 });
 
@@ -1389,7 +1407,7 @@ router.get('/my-mail-messages/:id/body', async (req, res) => {
     res.json({ body: cleanPlainTextBody(result.body, html), toRecipients: result.toRecipients, ccRecipients: result.ccRecipients });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to load My Mail message body:', err.response?.data || err.message);
-    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to load the email body.' });
+    res.status(502).json({ error: `${err.response?.data?.error?.message || err.message || 'Failed to load the email body.'}${myMailReauthHint(err)}` });
   }
 });
 
@@ -1406,7 +1424,7 @@ router.post('/my-mail-messages/:id/delete', async (req, res) => {
     res.json({ ok: true });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to delete My Mail message:', err.response?.data || err.message);
-    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to delete the message.' });
+    res.status(502).json({ error: `${err.response?.data?.error?.message || err.message || 'Failed to delete the message.'}${myMailReauthHint(err)}` });
   }
 });
 
@@ -1428,7 +1446,7 @@ router.get('/my-mail-messages/:id/eml', async (req, res) => {
     res.send(buffer);
   } catch (err) {
     console.error('Helpdesk Inbound: failed to download My Mail .eml:', err.response?.data || err.message);
-    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to download the email.' });
+    res.status(502).json({ error: `${err.response?.data?.error?.message || err.message || 'Failed to download the email.'}${myMailReauthHint(err)}` });
   }
 });
 
@@ -4351,7 +4369,7 @@ router.post('/my-mail-messages/:id/create-ticket', express.json({ limit: '15mb' 
     res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, statusCorrectionError });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to create ticket (My Mail):', err.response?.data || err.message);
-    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to create ticket.' });
+    res.status(502).json({ error: `${err.response?.data?.error?.message || err.message || 'Failed to create ticket.'}${myMailReauthHint(err)}` });
   }
 });
 
@@ -4814,7 +4832,7 @@ router.post('/my-mail-messages/:id/add-to-ticket', express.json({ limit: '15mb' 
     res.json({ ok: true, ticketId, ticketNumber, ticketUrl, attachments: attachmentResults, moved, fieldUpdateError });
   } catch (err) {
     console.error('Helpdesk Inbound: failed to add to existing ticket (My Mail):', err.response?.data || err.message);
-    res.status(502).json({ error: err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.' });
+    res.status(502).json({ error: `${err.response?.data?.error?.message || err.message || 'Failed to add to the existing ticket.'}${myMailReauthHint(err)}` });
   }
 });
 
