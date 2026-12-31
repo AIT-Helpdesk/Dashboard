@@ -1070,10 +1070,20 @@ async function fetchSubscriptionsExpiringTodayTomorrow() {
     if (EXCLUDED_SUBSCRIPTION_NAME_PATTERNS.some((pattern) => matchesWildcard(s.name, pattern))) continue;
     const daysUntilExpiry = daysBetweenKeys(today, s.expirationDate);
     if (daysUntilExpiry < 0 || daysUntilExpiry > 1) continue; // today or tomorrow only
+    const autoRenews = !!s.renewalStatus;
+    // Monthly subscriptions that auto-renew do so every single month --
+    // showing those here every day would just be noise, by request ("do
+    // not show Monthly renewing subscriptions"). A monthly subscription
+    // that's NOT renewing (actually terminating) still needs attention,
+    // so it stays; every Annual subscription stays either way. Same
+    // s.subscriptionPeriod.type ('month'/'year') field
+    // packages/subscriptions-expiring/server.js already reads for its own
+    // Annual/Monthly split.
+    if (autoRenews && s.subscriptionPeriod?.type === 'month') continue;
     rows.push({
       clientName: customerNameById.get(s.customerId) || `Customer #${s.customerId}`,
       name: s.name,
-      autoRenews: !!s.renewalStatus,
+      autoRenews,
       expirationDate: s.expirationDate,
       daysUntilExpiry,
     });

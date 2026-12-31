@@ -3198,12 +3198,26 @@ export function mount(container) {
     }
   }
 
+  // Colours ANN orange and MTH blue, by request -- only inside the
+  // trailing "(NCE COM ...)" billing-term suffix itself (e.g. "(NCE COM
+  // MTH)"), never elsewhere a subscription name might otherwise contain
+  // those letters as a coincidence. Escaped first so the regex only ever
+  // sees/wraps plain ASCII letters, not raw HTML.
+  function highlightNceTerm(name) {
+    const escaped = escapeHtml(name || '');
+    return escaped.replace(/\(NCE[^)]*\)/i, (bracket) =>
+      bracket
+        .replace(/\bANN\b/g, '<span class="text-highlight-orange">ANN</span>')
+        .replace(/\bMTH\b/g, '<span class="text-highlight-blue">MTH</span>')
+    );
+  }
+
   function subscriptionRowsHtml(subscriptions) {
     return subscriptions
       .map(
         (s) => `
       <tr>
-        <td>${escapeHtml(s.name)}</td>
+        <td>${highlightNceTerm(s.name)}</td>
         <td${s.status === 'pending' ? ' class="cell-flag-blue"' : ''}>${escapeHtml(s.status === 'hold' ? 'On Hold' : capitalize(s.status))}</td>
         <td class="${s.autoRenews ? 'cell-flag-green' : 'cell-flag-red'}">${s.autoRenews ? 'Yes' : 'No'}</td>
         <td class="ticket-number">${s.licenseCount ?? ''}</td>
