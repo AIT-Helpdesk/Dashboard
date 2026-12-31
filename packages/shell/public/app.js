@@ -60,7 +60,26 @@ window.addEventListener('pagehide', () => {
 window.fetch = async (...args) => {
   const res = await nativeFetch(...args);
   if (res.status === 401) {
-    window.location.href = '/auth/login';
+    // Real bug, confirmed live: a page's own route can return a 401 for a
+    // reason narrower than "the dashboard session itself is dead" (e.g.
+    // helpdesk-mailbox's Filing/My Mail tabs, when only THEIR OWN
+    // delegated Microsoft token has expired -- their own routes' 401
+    // bodies carry no sessionExpired flag, by design, specifically so a
+    // failure there "never blocks the main Inbox", per loadFilingMessages()'s
+    // own comment). Only requireAuth()'s OWN 401 (auth.js) sets
+    // sessionExpired: true -- that's the one case a full re-login
+    // redirect is actually correct for. Everything else is left for the
+    // calling page's own error handling, same as any other non-401
+    // failure already was.
+    let sessionExpired = true; // a 401 with a body that isn't parseable JSON is treated as a real session expiry -- the only 401 body this dashboard ever sends without a flag either way is requireAuth()'s own, and that one is always sessionExpired: true
+    try {
+      sessionExpired = (await res.clone().json())?.sessionExpired === true;
+    } catch {
+      // non-JSON 401 body -- fall back to the safe default above
+    }
+    if (sessionExpired) {
+      window.location.href = '/auth/login';
+    }
   } else if (res.ok && currentVisitId && !currentVisitDataLoaded) {
     // The FIRST successful call to the CURRENT page's own API namespace
     // since it was opened counts as "its data loaded" -- every page's

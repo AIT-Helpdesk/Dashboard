@@ -120,7 +120,17 @@ const allowedUsers = AUTH_ALLOWED_USERS
 function requireAuth(req, res, next) {
   if (req.session.user) return next();
   if (req.path.startsWith('/api/')) {
-    return res.status(401).json({ error: 'Not signed in.' });
+    // sessionExpired: true marks THIS as the dashboard's own "you're not
+    // signed in at all" 401 -- the one case public/app.js's global fetch
+    // wrapper should force a full re-login redirect for. Real bug,
+    // confirmed live: a page's OWN route can also legitimately return a
+    // 401 for a narrower reason (e.g. helpdesk-mailbox's Filing/My Mail
+    // tabs, when their own delegated Microsoft token specifically has
+    // expired -- see their own routes' 401 bodies, which carry no such
+    // flag) -- the global wrapper used to treat EVERY 401 identically and
+    // force a dashboard-wide re-login even though the real session was
+    // completely fine, bouncing the whole page back to its default tab.
+    return res.status(401).json({ error: 'Not signed in.', sessionExpired: true });
   }
   req.session.postLoginRedirect = req.originalUrl;
   res.redirect('/auth/login');

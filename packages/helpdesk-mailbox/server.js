@@ -1305,7 +1305,7 @@ router.get('/filing-messages/:id/eml', async (req, res) => {
     const buffer = Buffer.from(rawMime, 'base64');
     const filename = safeEmlFilename(req.query.subject, req.params.id);
     res.setHeader('Content-Type', 'message/rfc822');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, "'")}"`);
+    res.setHeader('Content-Disposition', contentDispositionHeader(filename));
     res.send(buffer);
   } catch (err) {
     console.error('Helpdesk Inbound: failed to download Filing .eml:', err.response?.data || err.message);
@@ -1424,7 +1424,7 @@ router.get('/my-mail-messages/:id/eml', async (req, res) => {
     const buffer = Buffer.from(rawMime, 'base64');
     const filename = safeEmlFilename(req.query.subject, req.params.id);
     res.setHeader('Content-Type', 'message/rfc822');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, "'")}"`);
+    res.setHeader('Content-Disposition', contentDispositionHeader(filename));
     res.send(buffer);
   } catch (err) {
     console.error('Helpdesk Inbound: failed to download My Mail .eml:', err.response?.data || err.message);
@@ -2777,6 +2777,21 @@ function safeEmlFilename(subject, messageId) {
     .slice(0, 120);
   return (cleaned || messageId || 'email') + '.eml';
 }
+
+// Content-Disposition's filename= value is an HTTP header value -- Node
+// throws ERR_INVALID_CHAR synchronously if it contains anything outside
+// printable ASCII (confirmed live: a real subject with an en-dash, e.g.
+// "FW: DNS Records – allkindgroup.com.au", crashes res.setHeader()).
+// filename* (RFC 5987/6266) carries the real Unicode name as pure-ASCII
+// percent-encoded bytes, which is always a valid header value; filename=
+// stays as an ASCII-sanitized fallback for clients that ignore filename*.
+function encodeRfc5987ValueChars(str) {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+function contentDispositionHeader(filename) {
+  const asciiFallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, "'");
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeRfc5987ValueChars(filename)}`;
+}
 router.get('/messages/:id/eml', async (req, res) => {
   if (!helpdeskMailboxConfigured()) {
     return res.status(500).json({
@@ -2788,7 +2803,7 @@ router.get('/messages/:id/eml', async (req, res) => {
     const buffer = Buffer.from(rawMime, 'base64');
     const filename = safeEmlFilename(req.query.subject, req.params.id);
     res.setHeader('Content-Type', 'message/rfc822');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, "'")}"`);
+    res.setHeader('Content-Disposition', contentDispositionHeader(filename));
     res.send(buffer);
   } catch (err) {
     console.error('Helpdesk Inbound: failed to download .eml:', err.response?.data || err.message);
