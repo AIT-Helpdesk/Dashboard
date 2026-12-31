@@ -1,5 +1,5 @@
 const express = require('express');
-const { getClient, listAll, getCompanyUrl, parseWildcard, matchesWildcard, getPicklistLabels, fetchByFieldIn } = require('@dashboard/autotask-client');
+const { getClient, listAll, getCompanyUrl, parseWildcard, matchesWildcard, getPicklistLabels, fetchByFieldIn, expandCompanyMatchesByParent } = require('@dashboard/autotask-client');
 const { attachItGlueOrgUrls } = require('@dashboard/itglue-client');
 
 // Companies.isActive is a boolean, but Contracts has no such flag -- a
@@ -72,7 +72,34 @@ router.get('/', async (req, res) => {
     if (contractCompanyIds) companyFilter.push({ op: 'in', field: 'id', value: contractCompanyIds });
     const clientWildcard = parseWildcard(clientSearch);
     if (clientWildcard) companyFilter.push({ op: clientWildcard.op, field: 'companyName', value: clientWildcard.value });
-    const companies = await listAll(client.companies, companyFilter);
+    let companies = await listAll(client.companies, companyFilter);
+
+    // Also matches the client search against each candidate's Parent
+    // Account Name, both directions -- see @dashboard/autotask-client's own
+    // expandCompanyMatchesByParent() for the mechanics (rolled out from
+    // Client Summary, by request). Run as its own separate step, not folded
+    // into companyFilter above: the expansion itself has to run off a
+    // company-name-only match (a parent/child isn't necessarily active, or
+    // of the same classification, as the company that matched by name), so
+    // every family member found this way is still checked against
+    // showInactive/classification/contract below before being added, same
+    // as a company that matched companyFilter directly would be.
+    if (clientWildcard) {
+      const nameOnlyMatches = await listAll(client.companies, [{ op: clientWildcard.op, field: 'companyName', value: clientWildcard.value }]);
+      const familyMatches = await expandCompanyMatchesByParent(client, nameOnlyMatches);
+      const alreadyIncluded = new Set(companies.map((c) => c.id));
+      const classificationCodeSet = classificationCodes ? new Set(classificationCodes) : null;
+      const contractCompanyIdSet = contractCompanyIds ? new Set(contractCompanyIds) : null;
+      const extra = familyMatches.filter(
+        (c) =>
+          !alreadyIncluded.has(c.id) &&
+          (showInactive || c.isActive === true) &&
+          (!classificationCodeSet || classificationCodeSet.has(c.classification)) &&
+          (!contractCompanyIdSet || contractCompanyIdSet.has(c.id))
+      );
+      companies = [...companies, ...extra];
+    }
+
     const companiesById = new Map(companies.map((c) => [c.id, c]));
     const companyIds = [...companiesById.keys()];
     if (companyIds.length === 0) return res.json(emptyResponse());

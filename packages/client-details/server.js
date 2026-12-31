@@ -1,5 +1,5 @@
 const express = require('express');
-const { getClient, listAll, getCompanyUrl, getInvoiceUrl, parseWildcard, getPicklistLabels, fetchByFieldIn, toAest, aestToUtcIso } = require('@dashboard/autotask-client');
+const { getClient, listAll, getCompanyUrl, getInvoiceUrl, parseWildcard, expandCompanyMatchesByParent, getPicklistLabels, fetchByFieldIn, toAest, aestToUtcIso } = require('@dashboard/autotask-client');
 const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
 
 const CRITERIA = new Set(['active', 'inactive', 'any', 'no-primary-contact', 'no-billing-contact', 'no-recent-invoice']);
@@ -75,7 +75,32 @@ router.get('/', async (req, res) => {
     // client filter would otherwise send an empty array. `id exist` is a true
     // no-op (every company has an id) used purely to satisfy that requirement.
     if (companyFilter.length === 0) companyFilter.push({ op: 'exist', field: 'id' });
-    const baseCompanies = await listAll(client.companies, companyFilter);
+    let baseCompanies = await listAll(client.companies, companyFilter);
+
+    // Also matches the client search against each candidate's Parent
+    // Account Name, both directions -- see @dashboard/autotask-client's own
+    // expandCompanyMatchesByParent() for the mechanics (rolled out from
+    // Client Summary, by request). Run as its own separate step, not folded
+    // into companyFilter above: the expansion itself has to run off a
+    // company-name-only match (a parent/child isn't necessarily active, or
+    // Customer/Prospect, just because the company that matched by name is),
+    // so every family member found this way still has to pass the exact
+    // same isActive/companyType rule this criteria applies to every other
+    // company, before being added.
+    if (clientWildcard) {
+      const nameOnlyMatches = await listAll(client.companies, [{ op: clientWildcard.op, field: 'companyName', value: clientWildcard.value }]);
+      const familyMatches = await expandCompanyMatchesByParent(client, nameOnlyMatches);
+      const alreadyIncluded = new Set(baseCompanies.map((c) => c.id));
+      const passesCriteria = (c) => {
+        if (criteria === 'any') return true;
+        if (!CUSTOMER_OR_PROSPECT_TYPES.includes(c.companyType)) return false;
+        if (criteria === 'inactive') return c.isActive === false;
+        if (criteria === 'active') return c.isActive === true;
+        return showInactive || c.isActive === true;
+      };
+      const extra = familyMatches.filter((c) => !alreadyIncluded.has(c.id) && passesCriteria(c));
+      baseCompanies = [...baseCompanies, ...extra];
+    }
 
     let companies;
     if (criteria === 'active' || criteria === 'inactive' || criteria === 'any') {

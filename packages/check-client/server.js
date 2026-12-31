@@ -8,7 +8,7 @@
 // caching behavior are always identical to visiting that page directly.
 const express = require('express');
 const axios = require('axios');
-const { aestDayBoundsIso, matchesWildcard, getClient, listAll, parseWildcard } = require('@dashboard/autotask-client');
+const { aestDayBoundsIso, matchesWildcard, getClient, listAll, parseWildcard, expandCompanyMatchesByParent } = require('@dashboard/autotask-client');
 const { getToken: getIngramToken, getSubscriptionDetail } = require('@dashboard/ingram-client');
 const dattoRmm = require('@dashboard/datto-rmm/lib.js');
 
@@ -470,7 +470,12 @@ router.get('/resolve-client', async (req, res) => {
     const matchFilter = clientWildcard
       ? [{ op: clientWildcard.op, field: 'companyName', value: clientWildcard.value }]
       : [{ op: 'eq', field: 'companyName', value: clientSearch }];
-    const matches = await listAll(client.companies, matchFilter);
+    const nameMatches = await listAll(client.companies, matchFilter);
+    // Also matches against each candidate's Parent Account Name, both
+    // directions -- see @dashboard/autotask-client's own
+    // expandCompanyMatchesByParent() for the mechanics (rolled out from
+    // Client Summary, by request).
+    const matches = await expandCompanyMatchesByParent(client, nameMatches);
 
     const udfValue = (company, udfName) => {
       const udf = (company.userDefinedFields || []).find((u) => u.name === udfName);

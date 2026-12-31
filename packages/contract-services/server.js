@@ -1,7 +1,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { getClient, mapWithConcurrency, resolveCompanyName, listAll, getContractUrl, parseWildcard, fetchByFieldIn, aestToUtcIso, getPicklistLabels } = require('@dashboard/autotask-client');
+const { getClient, mapWithConcurrency, resolveCompanyName, listAll, getContractUrl, parseWildcard, fetchByFieldIn, expandCompanyMatchesByParent, aestToUtcIso, getPicklistLabels } = require('@dashboard/autotask-client');
 const { isContractManager } = require('@dashboard/shell/contract-manager-permissions.js');
 
 
@@ -69,9 +69,17 @@ async function buildReport(month, search, clientSearch, exactClient = false, con
       // afterward -- with ~1,900 contracts overlapping a typical month
       // system-wide, that unscoped fetch dominated request time regardless of
       // how narrow the client filter was.
-      const matchingCompanies = await listAll(client.companies, [
+      let matchingCompanies = await listAll(client.companies, [
         { op: clientWildcard.op, field: 'companyName', value: clientWildcard.value },
       ]);
+      // Also matches against each candidate's Parent Account Name, both
+      // directions -- see @dashboard/autotask-client's own
+      // expandCompanyMatchesByParent() for the mechanics (rolled out from
+      // Client Summary, by request). Skipped under exactClient -- that
+      // checkbox exists specifically to pin down ONE exact company when the
+      // wildcard search resolves ambiguously, and silently pulling in its
+      // parent/siblings would defeat that.
+      if (!exactClient) matchingCompanies = await expandCompanyMatchesByParent(client, matchingCompanies);
       const matchingCompanyIds = [...new Set(matchingCompanies.map((c) => c.id))];
       if (matchingCompanyIds.length === 0) return [];
       return fetchByFieldIn(client.contracts, 'companyID', matchingCompanyIds, contractDateFilter);

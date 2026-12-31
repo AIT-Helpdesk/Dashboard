@@ -761,6 +761,46 @@ async function fetchByFieldIn(entity, field, values, extraFilter = []) {
   return all;
 }
 
+// Expands an already-matched set of Companies to also include each match's
+// Parent Account relationship, both directions, so a client-name search
+// also surfaces "associated" companies it otherwise wouldn't:
+//   - forward: any company whose parentCompanyID points at one of the
+//     given matches (searching a PARENT's name also finds its children).
+//   - reverse: the parent (if any) of each given match, PLUS that parent's
+//     other children -- the full sibling group (searching a CHILD's name
+//     also finds its parent and siblings).
+// Real example confirmed live: Autotask company #1198 "AK Gas and
+// Plumbing" is the parent of "All Kind Earthmoving" and "All Kind Air &
+// Electrical" -- searching "AK Gas" or "All Kind" now both return the
+// same full family of 3 companies either way.
+//
+// Deliberately NOT folded into resolveSingleCompany() below -- that
+// function is also called by pages this expansion was never requested for
+// (Helpdesk Mailbox, Live Reports, Contract Checks, Data Matching, SAAS
+// Protection); callers that DO want this call it explicitly instead, each
+// on whatever company list their own search already produced.
+async function expandCompanyMatchesByParent(client, matches) {
+  if (matches.length === 0) return matches;
+  const parentIds = [...new Set(matches.map((c) => c.parentCompanyID).filter((id) => id != null))];
+  const parentRecords = (
+    await Promise.all(
+      parentIds.map(async (id) => {
+        try {
+          const res = await client.companies.get(id);
+          return res.data || null;
+        } catch {
+          return null; // a parent id that no longer resolves shouldn't fail the whole search
+        }
+      })
+    )
+  ).filter(Boolean);
+  const expandIds = [...new Set([...matches.map((c) => c.id), ...parentRecords.map((c) => c.id)])];
+  const childMatches = expandIds.length > 0 ? await fetchByFieldIn(client.companies, 'parentCompanyID', expandIds) : [];
+  const byId = new Map();
+  for (const c of [...matches, ...parentRecords, ...childMatches]) byId.set(c.id, c);
+  return [...byId.values()];
+}
+
 // Resolves a client-name wildcard to exactly one Company -- shared by any
 // single-client report page (Client Financials, Client Activity). Mixing
 // several companies' data into one single-client report would misstate every
@@ -779,6 +819,15 @@ async function resolveSingleCompany(client, clientSearch, companyId) {
     ? [{ op: wildcard.op, field: 'companyName', value: wildcard.value }]
     : [{ op: 'eq', field: 'companyName', value: clientSearch }];
   const matches = await listAll(client.companies, matchFilter);
+  return shapeCompanyMatches(client, matches);
+}
+
+// The not-found/ok/ambiguous shaping resolveSingleCompany() above applies to
+// its own (unexpanded) matches -- pulled out so a caller that first runs its
+// OWN match query and its own expandCompanyMatchesByParent() (e.g. any page
+// also matching Parent Account Name) can still get this exact same
+// ambiguous-list shape back, rather than re-implementing it.
+async function shapeCompanyMatches(client, matches) {
   if (matches.length === 0) return { status: 'not-found' };
   if (matches.length > 1) {
     // Classification/Active-Status looked up only on this (rare) ambiguous
@@ -1105,6 +1154,8 @@ module.exports = {
   getPicklistLabels,
   fetchByFieldIn,
   resolveSingleCompany,
+  shapeCompanyMatches,
+  expandCompanyMatchesByParent,
   last12MonthKeys,
   monthKeyOf,
   monthLabel,

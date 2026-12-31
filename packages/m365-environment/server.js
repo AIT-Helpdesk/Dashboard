@@ -1,7 +1,7 @@
 const express = require('express');
 const cheerio = require('cheerio');
 const { get: itglueGet } = require('@dashboard/itglue-client');
-const { getClient, resolveSingleCompany, getCompanyUrl } = require('@dashboard/autotask-client');
+const { getClient, listAll, parseWildcard, expandCompanyMatchesByParent, shapeCompanyMatches, getCompanyUrl } = require('@dashboard/autotask-client');
 
 // IT Glue's flexible-asset TYPE name for the auto-synced Microsoft 365
 // tenant snapshot (populated by a Rewst automation, confirmed against real
@@ -163,6 +163,29 @@ async function fetchM365LicencesForCompany(companyId) {
   };
 }
 
+// Also matches the search against each candidate's Parent Account Name,
+// both directions -- see @dashboard/autotask-client's own
+// expandCompanyMatchesByParent() for the forward/reverse mechanics and the
+// real "AK Gas and Plumbing" example (rolled out from Client Summary, by
+// request). A thin wrapper rather than a change to
+// @dashboard/autotask-client's own resolveSingleCompany(), which is also
+// used by pages this was never requested for (Helpdesk Mailbox, Live
+// Reports, Contract Checks, Data Matching, SAAS Protection).
+async function resolveSingleCompanyWithParentMatch(client, clientSearch, companyId) {
+  if (companyId) {
+    const res = await client.companies.get(companyId);
+    if (!res.data) return { status: 'not-found' };
+    return { status: 'ok', company: res.data };
+  }
+  const wildcard = parseWildcard(clientSearch);
+  const matchFilter = wildcard
+    ? [{ op: wildcard.op, field: 'companyName', value: wildcard.value }]
+    : [{ op: 'eq', field: 'companyName', value: clientSearch }];
+  const nameMatches = await listAll(client.companies, matchFilter);
+  const matches = await expandCompanyMatchesByParent(client, nameMatches);
+  return shapeCompanyMatches(client, matches);
+}
+
 const router = express.Router();
 
 router.get('/', async (req, res) => {
@@ -174,7 +197,7 @@ router.get('/', async (req, res) => {
 
   try {
     const client = await getClient();
-    const resolved = await resolveSingleCompany(client, clientSearch, companyId);
+    const resolved = await resolveSingleCompanyWithParentMatch(client, clientSearch, companyId);
     if (resolved.status !== 'ok') {
       return res.json({ client: clientSearch, ...resolved });
     }
