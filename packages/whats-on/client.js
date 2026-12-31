@@ -362,6 +362,7 @@ const EXTERNAL_LINK_GROUPS = [
     label: 'Services',
     links: [
       { label: 'Ingram Micro', icon: '🛒', url: 'https://au.ingrammicro.com/cep/app/home' },
+      { label: 'Slide Backups', icon: '💾', url: 'https://console.slide.tech' },
       { label: 'Huntress', icon: '🛡️', url: 'https://ambient-it.huntress.io/account/command_center' },
       { label: 'AutoElevate', icon: '🔐', url: 'https://msp.autoelevate.com/login' },
       { label: 'EasyDMARC', icon: '✉️', url: 'https://app.easydmarc.com/dashboard' },
