@@ -3,7 +3,7 @@ const {
   getClient,
   listAll,
   fetchByFieldIn,
-  resolveSingleCompany,
+  parseWildcard,
   getPicklistLabels,
   getContractUrl,
   getCompanyUrl,
@@ -348,6 +348,88 @@ async function buildSecurityAlertsSummary(company, period) {
   };
 }
 
+// Trying this out on Client Summary only, by request -- a plain
+// resolveSingleCompany() match only ever checks Companies.companyName, so
+// searching a parent company's name never surfaced its child/associated
+// companies, and vice versa. This also matches the search against each
+// candidate's Parent Account Name, both directions:
+//   - forward: a company whose parentCompanyID points at one of the direct
+//     companyName matches (searching the PARENT's name surfaces its
+//     children).
+//   - reverse: the parent company of a direct companyName match, plus THAT
+//     parent's other children -- i.e. the full sibling group (searching a
+//     CHILD's name surfaces its parent and siblings too). Real example
+//     confirmed live: Autotask company #1198 "AK Gas and Plumbing" is the
+//     parent of "All Kind Earthmoving" and "All Kind Air & Electrical" --
+//     searching "AK Gas" already found all three via the forward step
+//     alone, but searching "All Kind" only found the two "All Kind..."
+//     children themselves, since their parent's name doesn't contain
+//     "All Kind" -- without this reverse step, "AK Gas and Plumbing" (and
+//     any other sibling) never showed up.
+// Kept local to this page rather than changed in @dashboard/autotask-client's
+// shared resolveSingleCompany() (used by Client Financials, Client
+// Activity, etc.) since this is explicitly a one-page trial, not a
+// dashboard-wide behavior change yet.
+async function resolveSingleCompanyWithParentMatch(client, clientSearch, companyId) {
+  if (companyId) {
+    const res = await client.companies.get(companyId);
+    if (!res.data) return { status: 'not-found' };
+    return { status: 'ok', company: res.data };
+  }
+  const wildcard = parseWildcard(clientSearch);
+  const matchFilter = wildcard
+    ? [{ op: wildcard.op, field: 'companyName', value: wildcard.value }]
+    : [{ op: 'eq', field: 'companyName', value: clientSearch }];
+  const nameMatches = await listAll(client.companies, matchFilter);
+
+  // Reverse: the parent (if any) of each direct name match.
+  const parentIds = [...new Set(nameMatches.map((c) => c.parentCompanyID).filter((id) => id != null))];
+  const parentRecords = (
+    await Promise.all(
+      parentIds.map(async (id) => {
+        try {
+          const res = await client.companies.get(id);
+          return res.data || null;
+        } catch {
+          return null; // a parent id that no longer resolves shouldn't fail the whole search
+        }
+      })
+    )
+  ).filter(Boolean);
+
+  // Forward: children of every direct match AND of any parent just found
+  // above, so a reverse hit's siblings come along too.
+  const expandIds = [...new Set([...nameMatches.map((c) => c.id), ...parentRecords.map((c) => c.id)])];
+  const childMatches = expandIds.length > 0 ? await fetchByFieldIn(client.companies, 'parentCompanyID', expandIds) : [];
+
+  const byId = new Map();
+  for (const c of [...nameMatches, ...parentRecords, ...childMatches]) byId.set(c.id, c);
+  const matches = [...byId.values()];
+
+  if (matches.length === 0) return { status: 'not-found' };
+  if (matches.length > 1) {
+    // Same tiering/shape as resolveSingleCompany()'s own ambiguous branch,
+    // duplicated here rather than shared (see comment above).
+    const classificationLabels = await getPicklistLabels(client.companies, 'classification');
+    function tierOf(c) {
+      if (!c.isActive) return 2;
+      return c.classification ? 0 : 1;
+    }
+    return {
+      status: 'ambiguous',
+      matches: matches
+        .map((c) => ({
+          id: c.id,
+          companyName: c.companyName,
+          classification: classificationLabels.get(c.classification) || null,
+          isActive: c.isActive,
+        }))
+        .sort((a, b) => tierOf(a) - tierOf(b) || a.companyName.localeCompare(b.companyName)),
+    };
+  }
+  return { status: 'ok', company: matches[0] };
+}
+
 const router = express.Router();
 
 router.get('/', async (req, res) => {
@@ -360,7 +442,7 @@ router.get('/', async (req, res) => {
   try {
     const client = await getClient();
 
-    const resolved = await resolveSingleCompany(client, clientSearch, companyId);
+    const resolved = await resolveSingleCompanyWithParentMatch(client, clientSearch, companyId);
     if (resolved.status !== 'ok') {
       return res.json({ client: clientSearch, ...resolved });
     }
