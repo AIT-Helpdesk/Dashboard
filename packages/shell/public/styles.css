@@ -16042,9 +16042,16 @@ tr.accrued-time-yellow-row th {
 /* Waiting Goods' own "lines not yet checked" placeholder row (a PO whose
    lines have never been fetched on this copy of the dashboard) -- its
    message is too long to force nowrap without blowing out the whole
-   table's width, unlike every other cell on this page. */
+   table's width, unlike every other cell on this page. A max-width too --
+   on a fresh copy of the dashboard (production, right after this feature
+   first shipped) almost every row is this placeholder, and with no cap,
+   auto table layout stretched this one colspan=4 cell wide enough on every
+   row to push Order Date/Due/Mark Received off past the visible viewport
+   (real incident: looked like those columns had vanished, not just
+   scrolled out of view under .ordm-table-wrap's overflow-x:auto). */
 .ordm-lines-unknown-cell {
   white-space: normal;
+  max-width: 22rem;
 }
 /* Related Orders popup -- indents each section's own Items table under its
    Quote/Sales Order/Purchase Order summary table, by request, for clarity. */

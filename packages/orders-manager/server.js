@@ -744,11 +744,19 @@ router.put('/purchaseorders/:id/received-override', async (req, res) => {
 // "resolve a link for every row, every request" cost already flagged as
 // this page's main slow-load culprit, for a set of rows most of which
 // are filtered back out anyway.
+// Temporary, by request (Jan 2027): production hasn't done its initial bulk
+// "Mark Received (local only)" pass yet, so every pre-existing outstanding
+// line on an older PO would otherwise flood this tab with noise nobody
+// needs to action right now. Remove once that bulk pass is done.
+const WAITING_GOODS_MIN_ORDER_DATE = '2026-11-01';
+
 router.get('/waiting-goods', async (req, res) => {
   if (!qm.hasCredentials()) return res.status(400).json({ error: 'QUOTE_MANAGER_API_KEY is not set in .env.' });
   try {
     await ensureSnapshotFresh(req.query.force === 'true');
-    const approvedPOs = CACHES.purchaseorder.all.filter((po) => po.status === 1);
+    const approvedPOs = CACHES.purchaseorder.all.filter(
+      (po) => po.status === 1 && po.orderDate && po.orderDate >= WAITING_GOODS_MIN_ORDER_DATE
+    );
 
     const waitingByPo = [];
     // POs whose lines have NEVER been fetched on this environment -- not
