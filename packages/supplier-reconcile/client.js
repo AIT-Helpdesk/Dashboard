@@ -12,6 +12,7 @@ let lastFoxitReconcile = null;
 let lastAussieBroadbandReconcile = null;
 let lastEasyDmarcReconcile = null;
 let lastExclaimerReconcile = null;
+let lastHuntressReconcile = null;
 let lastFilesSupplier = null;
 let lastFilesData = null;
 
@@ -24,11 +25,13 @@ let foxitColumnFilters = {};
 let abColumnFilters = {};
 let easydmarcColumnFilters = {};
 let exclaimerColumnFilters = {};
+let huntressColumnFilters = {};
 
 const FOXIT_SUPPLIER_NAME = 'Foxit (from Pax8)';
 const AUSSIE_BROADBAND_SUPPLIER_NAME = 'Aussie Broadband';
 const EASYDMARC_SUPPLIER_NAME = 'EasyDMARC';
 const EXCLAIMER_SUPPLIER_NAME = 'Exclaimer';
+const HUNTRESS_SUPPLIER_NAME = 'Huntress';
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // One entry per filterable column, in the exact on-screen column order,
@@ -77,6 +80,22 @@ const EXCLAIMER_COLUMNS = [
   { key: 'sell', type: 'number', value: (r) => r.sell },
   { key: 'diff', type: 'number', value: (r) => r.diff },
   { key: 'percent', type: 'number', value: (r) => r.marginPercent },
+];
+// Huntress's own rows aren't per-circuit/per-invoice either -- same
+// "flatten client rows and the unresolved-org rows into one common shape"
+// reasoning as EASYDMARC_COLUMNS above (see huntressNormalizedRows()).
+const HUNTRESS_COLUMNS = [
+  { key: 'client', type: 'text', value: (r) => r.clientName },
+  { key: 'orgs', type: 'text', value: (r) => r.orgs.join(' ') },
+  { key: 'endpoints', type: 'number', value: (r) => r.totalQuantity },
+  { key: 'managedServices', type: 'number', value: (r) => r.managedServicesCount },
+  // The $ cost of endpoints NOT covered by a Managed Services seat -- by
+  // request (Jan 2027), this is a LOSS (Huntress bills per endpoint
+  // regardless of seat coverage), never shown for the opposite direction
+  // (more seats than endpoints isn't a cost problem). See
+  // huntressNormalizedRows() for how it's computed.
+  { key: 'loss', type: 'number', value: (r) => r.lossCost },
+  { key: 'cost', type: 'number', value: (r) => r.totalCost },
 ];
 
 // A column filter box's own text, parsed against one column -- text
@@ -160,6 +179,8 @@ export function mount(container) {
       .src-easydmarc-table td,
       .src-exclaimer-table th,
       .src-exclaimer-table td,
+      .src-huntress-table th,
+      .src-huntress-table td,
       .src-reconciliations-table th,
       .src-reconciliations-table td,
       .src-uploads-table th,
@@ -314,6 +335,28 @@ export function mount(container) {
       </div>
     </div>
 
+    <div id="huntress-table-section" hidden>
+      <p id="huntress-note" class="inline-subtext"></p>
+      <div id="huntress-files" class="inline-subtext src-reconcile-files"></div>
+      <p id="huntress-status" class="status" hidden></p>
+      <div class="src-table-wrap">
+        <table class="src-huntress-table">
+          <thead>
+            <tr class="shaded-row">
+              <th>Client</th>
+              <th>Organizations</th>
+              <th>Endpoints</th>
+              <th>Managed Services</th>
+              <th>Loss</th>
+              <th>Cost</th>
+            </tr>
+            ${filterRowHtml('huntress', HUNTRESS_COLUMNS)}
+          </thead>
+          <tbody id="huntress-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+
     <h2>Available Reconciliations</h2>
     <p class="inline-subtext">Every real file SharePoint has for the selected supplier, grouped by the period in its own filename -- not just what's been uploaded through this page.</p>
     <p id="files-status" class="status" hidden></p>
@@ -386,6 +429,11 @@ export function mount(container) {
   const exclaimerStatusEl = container.querySelector('#exclaimer-status');
   const exclaimerTableSectionEl = container.querySelector('#exclaimer-table-section');
   const exclaimerTableBodyEl = container.querySelector('#exclaimer-table-body');
+  const huntressNoteEl = container.querySelector('#huntress-note');
+  const huntressFilesEl = container.querySelector('#huntress-files');
+  const huntressStatusEl = container.querySelector('#huntress-status');
+  const huntressTableSectionEl = container.querySelector('#huntress-table-section');
+  const huntressTableBodyEl = container.querySelector('#huntress-table-body');
   const filesStatusEl = container.querySelector('#files-status');
   const filesTableBodyEl = container.querySelector('#files-table-body');
 
@@ -438,6 +486,7 @@ export function mount(container) {
     [AUSSIE_BROADBAND_SUPPLIER_NAME]: { load: loadAussieBroadbandReconcile, tableSectionEl: abTableSectionEl },
     [EASYDMARC_SUPPLIER_NAME]: { load: loadEasyDmarcReconcile, tableSectionEl: easydmarcTableSectionEl },
     [EXCLAIMER_SUPPLIER_NAME]: { load: loadExclaimerReconcile, tableSectionEl: exclaimerTableSectionEl },
+    [HUNTRESS_SUPPLIER_NAME]: { load: loadHuntressReconcile, tableSectionEl: huntressTableSectionEl },
   };
 
   // Only one supplier's own results are ever worth looking at at once --
@@ -1056,6 +1105,194 @@ export function mount(container) {
     `;
   }
 
+  // Same "one period, explicit or the most recent real one" shape as
+  // loadFoxitReconcile() above. No Huntress/EDR contract line exists in
+  // Autotask at all (see reconcile-huntress.js's own comment) -- this is a
+  // flat $/endpoint cost-recognition + company-match check, not a
+  // Cost/Sell margin comparison, same reasoning as EasyDMARC's own.
+  async function loadHuntressReconcile(period) {
+    hideOtherReconcileResults(huntressTableSectionEl);
+    huntressTableSectionEl.hidden = false;
+    huntressStatusEl.hidden = false;
+    huntressStatusEl.className = 'status loading';
+    huntressStatusEl.textContent = 'Checking...';
+    try {
+      const qs = period ? `?year=${encodeURIComponent(period.year)}&month=${encodeURIComponent(period.month)}` : '';
+      const data = await fetchJson(`/api/supplier-reconcile/huntress-reconcile${qs}`);
+      lastHuntressReconcile = data;
+      renderHuntressReconcile(data);
+      huntressStatusEl.hidden = true;
+      setReconcileDoneHeading(HUNTRESS_SUPPLIER_NAME, data.period ? periodLabel(data.period) : null);
+    } catch (err) {
+      huntressStatusEl.className = 'status error';
+      huntressStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  function renderHuntressReconcile(data) {
+    if (!data.period) {
+      huntressNoteEl.textContent = `No "${HUNTRESS_SUPPLIER_NAME}" files found yet -- upload one above to see it reconciled here.`;
+      huntressFilesEl.innerHTML = '';
+      huntressTableBodyEl.innerHTML = '';
+      return;
+    }
+    const unresolvedNote = data.unresolvedCount
+      ? ` ${data.unresolvedCount} organization${data.unresolvedCount === 1 ? '' : 's'} not matched to a client, flagged below.`
+      : '';
+    const uncostedNote = data.uncostedCount
+      ? ` ${data.uncostedCount} row${data.uncostedCount === 1 ? '' : 's'} for product(s) not yet costed (${data.uncostedProducts.join(', ')}), excluded from the totals.`
+      : '';
+    // costSource names the real invoice the rate was read from (by
+    // request, Jan 2027); null means no current invoice could be read, so
+    // reconcile-huntress.js's own FALLBACK_COST_PER_ENDPOINT was used instead.
+    const rateSourceNote = data.costSource
+      ? ` (from the ${escapeHtml(periodLabel({ monthKey: data.costSource.monthKey }))} invoice)`
+      : ' (fallback rate -- no current invoice found)';
+    huntressNoteEl.innerHTML = `<strong>${escapeHtml(HUNTRESS_SUPPLIER_NAME)}</strong> -- EDR endpoint count matched to each Autotask Client for ${escapeHtml(data.period.monthKey || '')}, alongside each client's own Tech Cover Elite Managed Services seat count for comparison. Cost: $${escapeHtml(data.costPerEndpoint)}/endpoint/month${rateSourceNote}, total ${formatMoney(data.totalCost)} across ${data.endpointCount} endpoint${data.endpointCount === 1 ? '' : 's'}.${unresolvedNote}${uncostedNote}${notRecognisedNoteHtml(data)}`;
+    huntressFilesEl.innerHTML = filesListHtml(data.period.files);
+    renderHuntressBody(data);
+  }
+
+  // Huntress's own per-client rows and its unresolved (unmatched/ambiguous)
+  // org rows are two different shapes -- flattened into this one common
+  // { clientName, orgs[], totalQuantity, totalCost, type, raw } shape, same
+  // reasoning as easyDmarcNormalizedRows() above. Each unresolved org is
+  // its own row (not rolled into one aggregate like EasyDMARC's "missing")
+  // since an "unmatched" (no Autotask company at all) and an "ambiguous"
+  // (several candidates -- not yet seen live, but handled) org call for
+  // different follow-up and are rare enough in practice not to need
+  // collapsing.
+  function huntressNormalizedRows(data) {
+    const rows = data.clients.map((c) => ({
+      clientName: c.companyName,
+      orgs: c.orgs.map((o) => o.orgName),
+      totalQuantity: c.totalQuantity,
+      managedServicesCount: c.managedServicesCount,
+      // Cost of the endpoints NOT covered by a Managed Services seat --
+      // a LOSS, by request (Jan 2027): Huntress bills per endpoint
+      // regardless of how many seats Tech Cover Elite counts, so every
+      // endpoint beyond the seat count is cost with no matching revenue
+      // line. Only computed when endpoints > seats and a seat count
+      // exists at all -- the reverse (more seats than endpoints) isn't a
+      // cost problem, so stays null/"--", never a negative number.
+      lossCost:
+        c.managedServicesCount !== null && c.totalQuantity > c.managedServicesCount
+          ? (c.totalQuantity - c.managedServicesCount) * data.costPerEndpoint
+          : null,
+      totalCost: c.totalCost,
+      type: 'client',
+      raw: c,
+    }));
+    for (const u of data.unresolved) {
+      rows.push({
+        clientName: u.status === 'ambiguous' ? `Ambiguous (${u.candidateCount} matches)` : 'Not matched to a client',
+        orgs: [u.orgName],
+        totalQuantity: u.quantity,
+        managedServicesCount: null,
+        lossCost: null,
+        totalCost: u.cost,
+        type: 'unresolved',
+        raw: u,
+      });
+    }
+    return rows;
+  }
+
+  // managedServicesCount is informational, not an exact-match rule (see
+  // reconcile-huntress.js's own comment) -- `null` means the client isn't
+  // even on a Tech Cover Elite contract at all, shown as "--", never 0.
+  // Red specifically when ENDPOINTS exceed seats (by request, Jan 2027 --
+  // that's the direction with a real cost exposure, see lossCost above);
+  // orange for the reverse mismatch (more seats than endpoints -- not a
+  // cost problem, just worth a look, e.g. a plan that also counts M365
+  // tenancy/websites).
+  function huntressManagedServicesCellHtml(row) {
+    if (row.managedServicesCount === null) return '--';
+    if (row.totalQuantity > row.managedServicesCount) {
+      return `<span class="cell-flag-red" title="This client has more EDR endpoints than Tech Cover Elite's own Managed Services seat count -- see the Loss column">${row.managedServicesCount}</span>`;
+    }
+    if (row.totalQuantity < row.managedServicesCount) {
+      return `<span class="cell-flag-orange" title="Tech Cover Elite's own Managed Services seat count is higher than this client's EDR endpoint count -- may be expected (its own plan can include non-device units like M365 tenancy or websites) or worth a look">${row.managedServicesCount}</span>`;
+    }
+    return String(row.managedServicesCount);
+  }
+
+  function huntressLossCellHtml(row) {
+    return row.lossCost === null ? '--' : `<span class="cell-flag-red">${formatMoney(row.lossCost)}</span>`;
+  }
+
+  function huntressRowHtml(row) {
+    if (row.type === 'unresolved') {
+      const flagClass = row.raw.status === 'ambiguous' ? 'cell-flag-orange' : 'cell-flag-red';
+      const title =
+        row.raw.status === 'ambiguous'
+          ? `${row.raw.candidateCount} Autotask companies match this name -- pick the right one`
+          : 'No Autotask company matches this organization name';
+      return `
+        <tr>
+          <td><span class="${flagClass}" title="${escapeHtml(title)}">${escapeHtml(row.clientName)}</span></td>
+          <td>${escapeHtml(row.raw.orgName)}</td>
+          <td>${row.totalQuantity}</td>
+          <td>--</td>
+          <td>--</td>
+          <td>${formatMoney(row.totalCost)}</td>
+        </tr>
+      `;
+    }
+    const nameHtml = row.raw.companyUrl
+      ? `<a href="${escapeHtml(row.raw.companyUrl)}" target="_blank" rel="noopener">${escapeHtml(row.clientName)}</a>`
+      : escapeHtml(row.clientName);
+    const inactiveFlag =
+      row.raw.companyActive === false
+        ? ` <span class="cell-flag-orange" title="This Autotask company is marked inactive">(inactive)</span>`
+        : '';
+    return `
+      <tr>
+        <td>${nameHtml}${inactiveFlag}</td>
+        <td>${row.orgs.map(escapeHtml).join('<br>')}</td>
+        <td>${row.totalQuantity}</td>
+        <td>${huntressManagedServicesCellHtml(row)}</td>
+        <td>${huntressLossCellHtml(row)}</td>
+        <td>${formatMoney(row.totalCost)}</td>
+      </tr>
+    `;
+  }
+
+  // Same split-from-render reasoning as renderFoxitBody() above.
+  function renderHuntressBody(data) {
+    const allRows = huntressNormalizedRows(data);
+    if (!allRows.length) {
+      huntressTableBodyEl.innerHTML = `<tr><td colspan="6" class="status">No organizations found in that file.</td></tr>`;
+      return;
+    }
+    const visible = applyColumnFilters(HUNTRESS_COLUMNS, allRows, huntressColumnFilters);
+    huntressTableBodyEl.innerHTML = visible.length
+      ? huntressTotalsRowHtml(visible) + visible.map(huntressRowHtml).join('')
+      : `<tr><td colspan="6" class="status">No rows match the current column filters.</td></tr>`;
+  }
+
+  // Same "one totals row under the headers" convention as EasyDMARC's own
+  // (see reconcile-huntress.js's own comment on why there's no Cost/Sell
+  // comparison for Huntress to begin with). Managed Services has no
+  // meaningful total of its own (it's a per-client sanity check, not a
+  // quantity to sum), left blank; Loss sums the real $ total across every
+  // client actually showing one.
+  function huntressTotalsRowHtml(rows) {
+    const totalQuantity = rows.reduce((s, r) => s + r.totalQuantity, 0);
+    const totalLoss = rows.reduce((s, r) => s + (r.lossCost || 0), 0);
+    const totalCost = rows.reduce((s, r) => s + r.totalCost, 0);
+    return `
+      <tr class="src-totals-row">
+        <td>Total</td>
+        <td></td>
+        <td>${totalQuantity}</td>
+        <td></td>
+        <td>${totalLoss > 0 ? formatMoney(totalLoss) : ''}</td>
+        <td>${formatMoney(totalCost)}</td>
+      </tr>
+    `;
+  }
+
   // "Year - Month", matching the Available Reconciliations table's own
   // column header literally -- by request (it previously read "Month
   // Year", disagreeing with the header above it).
@@ -1265,6 +1502,7 @@ export function mount(container) {
   setupColumnFilters('ab', abColumnFilters, () => lastAussieBroadbandReconcile && renderAbBody(lastAussieBroadbandReconcile));
   setupColumnFilters('easydmarc', easydmarcColumnFilters, () => lastEasyDmarcReconcile && renderEasyDmarcBody(lastEasyDmarcReconcile));
   setupColumnFilters('exclaimer', exclaimerColumnFilters, () => lastExclaimerReconcile && renderExclaimerBody(lastExclaimerReconcile));
+  setupColumnFilters('huntress', huntressColumnFilters, () => lastHuntressReconcile && renderHuntressBody(lastHuntressReconcile));
 
   updateUploadButton();
 
@@ -1304,6 +1542,11 @@ export function mount(container) {
   if (lastExclaimerReconcile) {
     exclaimerTableSectionEl.hidden = false;
     renderExclaimerReconcile(lastExclaimerReconcile);
+  }
+
+  if (lastHuntressReconcile) {
+    huntressTableSectionEl.hidden = false;
+    renderHuntressReconcile(lastHuntressReconcile);
   }
 
   if (lastFilesSupplier && lastFilesData) {

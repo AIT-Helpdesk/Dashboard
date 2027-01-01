@@ -10,7 +10,7 @@ const express = require('express');
 const multer = require('multer');
 const sp = require('./sharepoint-client.js');
 const db = require('./db.js');
-const { getClient, getCompanyUdfValueToNameMap } = require('@dashboard/autotask-client');
+const { getClient, listAll, getCompanyUdfValueToNameMap } = require('@dashboard/autotask-client');
 const contractServices = require('@dashboard/contract-services');
 const { parseFoxitFile, derivePeriodFromRows } = require('./parse-foxit.js');
 const { foxitQuantityByCompanyId, currentFoxitContractSnapshot, foxitMarginStatus, MIN_MARKUP_PERCENT } = require('./reconcile-foxit.js');
@@ -20,6 +20,9 @@ const { parseEasyDmarcFile } = require('./parse-easydmarc.js');
 const { reconcileEasyDmarc, groupEasyDmarcByClient, COST_PER_DOMAIN: EASYDMARC_COST_PER_DOMAIN } = require('./reconcile-easydmarc.js');
 const { parseExclaimerPdf } = require('./parse-exclaimer.js');
 const { groupExclaimerInvoicesByCompany, reconcileExclaimerGroup, MIN_MARKUP_PERCENT: EXCLAIMER_MIN_MARKUP_PERCENT } = require('./reconcile-exclaimer.js');
+const { parseHuntressFile } = require('./parse-huntress.js');
+const { reconcileHuntress, groupHuntressByClient, FALLBACK_COST_PER_ENDPOINT: HUNTRESS_FALLBACK_COST_PER_ENDPOINT } = require('./reconcile-huntress.js');
+const { parseHuntressInvoicePdf } = require('./parse-huntress-invoice.js');
 const itglue = require('@dashboard/itglue-client');
 
 // 15MB matches @dashboard/vicyber-reports' own multer config, the other
@@ -81,6 +84,7 @@ const FOXIT_SUPPLIER_NAME = 'Foxit (from Pax8)';
 const AUSSIE_BROADBAND_SUPPLIER_NAME = 'Aussie Broadband';
 const EASYDMARC_SUPPLIER_NAME = 'EasyDMARC';
 const EXCLAIMER_SUPPLIER_NAME = 'Exclaimer';
+const HUNTRESS_SUPPLIER_NAME = 'Huntress';
 
 // Exclaimer's real source is ALREADY filed elsewhere -- Invoice Intake's
 // own Supplier Docs/Invoices/FILED/Exclaimer/<Year>/<Month>/ tree (one PDF
@@ -225,6 +229,14 @@ function recognizeIncomingFile(supplierName, buffer, originalName) {
     parseEasyDmarcFile(buffer); // throws if not a real EasyDMARC export
     return periodFromFilenamePrefix(originalName) || { year: null, month: null, monthKey: null };
   }
+  if (supplierName === HUNTRESS_SUPPLIER_NAME) {
+    parseHuntressFile(buffer); // throws if not a real Huntress billing export
+    // Same reasoning as Aussie Broadband/EasyDMARC above -- Huntress's own
+    // export carries no date/period field at all, so the only period
+    // signal available is the Incoming file's own leading "YYYY-MM-DD"
+    // date (invoice-intake's own buildFilename() convention).
+    return periodFromFilenamePrefix(originalName) || { year: null, month: null, monthKey: null };
+  }
   return null; // no parser for this supplier at all -- nothing to recognise
 }
 
@@ -249,7 +261,7 @@ function recognizeIncomingFile(supplierName, buffer, originalName) {
 // supplier's button didn't claim it" is the normal case for most files
 // in it, not a problem to flag.
 async function sortIncomingFiles(driveId, supplierName) {
-  if (![FOXIT_SUPPLIER_NAME, AUSSIE_BROADBAND_SUPPLIER_NAME, EASYDMARC_SUPPLIER_NAME].includes(supplierName)) return [];
+  if (![FOXIT_SUPPLIER_NAME, AUSSIE_BROADBAND_SUPPLIER_NAME, EASYDMARC_SUPPLIER_NAME, HUNTRESS_SUPPLIER_NAME].includes(supplierName)) return [];
 
   let incomingFiles;
   try {
@@ -460,6 +472,70 @@ async function listExclaimerFiledPeriods() {
     periods.get(key).files.push({ name: item.fileName, webUrl: item.fileUrl, size: null, clientFolder: null });
   }
   return [...periods.values()].sort((a, b) => (b.monthKey || '').localeCompare(a.monthKey || ''));
+}
+
+// Huntress Labs Incorporated bills the whole MSP account as ONE line, not
+// per end-client (see parse-huntress-invoice.js's own comment) -- so
+// unlike Exclaimer's own fetchAllExclaimerInvoices(), only the real $/
+// endpoint RATE is wanted here, not a reconciliation input. By request
+// (Jan 2027): try the newest invoice first; if it can't be read, walk
+// backward through PRIOR invoices (oldest-first within this loop's own
+// newest-to-oldest folder order) until one parses -- "if an invoice can't
+// be found, use whatever the price is on the latest prior invoice".
+// HUNTRESS_FALLBACK_COST_PER_ENDPOINT (server.js's own route) is the last
+// resort only, used when NOTHING in the whole filed history parses.
+const HUNTRESS_INVOICES_ROOT = 'Supplier Docs/Invoices/FILED/Huntress Labs Incorporated';
+const HUNTRESS_RATE_CACHE_TTL_MS = 20 * 60 * 1000;
+let huntressRateCache = null; // { data, expiresAt }
+let huntressRateInFlight = null;
+
+async function fetchLatestHuntressRate() {
+  const driveId = await sp.resolveDriveId();
+  let years;
+  try {
+    years = await sp.listFolderChildren(driveId, HUNTRESS_INVOICES_ROOT);
+  } catch (err) {
+    if (err.response?.status === 404) return null;
+    throw err;
+  }
+  const yearFolders = years.filter((y) => y.folder && /^\d{4}$/.test(y.name)).sort((a, b) => b.name.localeCompare(a.name));
+  for (const year of yearFolders) {
+    const months = await sp.listFolderChildren(driveId, `${HUNTRESS_INVOICES_ROOT}/${year.name}`);
+    const monthFolders = months.filter((m) => m.folder && /^\d{2}$/.test(m.name)).sort((a, b) => b.name.localeCompare(a.name));
+    for (const month of monthFolders) {
+      const folderPath = `${HUNTRESS_INVOICES_ROOT}/${year.name}/${month.name}`;
+      const files = (await sp.listFolderChildren(driveId, folderPath)).filter((f) => !f.folder && /\.pdf$/i.test(f.name));
+      for (const file of files) {
+        try {
+          const buffer = await sp.downloadFile(driveId, folderPath, file.name);
+          const parsed = await parseHuntressInvoicePdf(buffer);
+          if (parsed) {
+            return { unitPrice: parsed.unitPrice, monthKey: `${year.name}-${month.name}`, fileName: file.name, fileUrl: file.webUrl };
+          }
+        } catch (err) {
+          console.error(`Supplier Reconciliation: Huntress invoice "${file.name}" failed:`, err.message);
+        }
+      }
+      // This month's own files didn't yield a readable rate -- keep
+      // walking back to the prior month/year rather than stopping here.
+    }
+  }
+  return null; // nothing in the whole filed history parsed
+}
+
+async function getLatestHuntressRate() {
+  if (huntressRateCache && Date.now() < huntressRateCache.expiresAt) return huntressRateCache.data;
+  if (!huntressRateInFlight) {
+    huntressRateInFlight = fetchLatestHuntressRate()
+      .then((data) => {
+        huntressRateCache = { data, expiresAt: Date.now() + HUNTRESS_RATE_CACHE_TTL_MS };
+        return data;
+      })
+      .finally(() => {
+        huntressRateInFlight = null;
+      });
+  }
+  return huntressRateInFlight;
 }
 
 async function listSupplierFiles(supplierName) {
@@ -910,6 +986,113 @@ router.get('/easydmarc-reconcile', async (req, res) => {
   } catch (err) {
     console.error('Supplier Reconciliation: EasyDMARC reconcile failed:', err.response?.data || err.message);
     res.status(500).json({ error: `Could not run the EasyDMARC reconciliation: ${err.response?.data?.error?.message || err.message}` });
+  }
+});
+
+// Real name of the "Managed Support Plan" item every Tech Cover Elite
+// contract carries -- confirmed live (Jan 2027) against several real
+// companies' own contracts (Lenard's Chicken, Pacgold, Uniq You).
+const TECH_COVER_ELITE_MANAGED_SUPPORT_PLAN_ITEM = 'Tech Cover Elite - Managed Support Plan';
+
+// Huntress reconciliation -- for one PERIOD, same shape as
+// /easydmarc-reconcile above. No Huntress/EDR contract service line
+// exists in Autotask at all (confirmed live, Dec 2026) -- "Managed AV" is
+// bundled per-USER into Tech Cover Elite/Essentials, not billed per-
+// endpoint -- so this is a $/endpoint cost-recognition + company-match
+// check, not a Cost/Sell margin comparison. Matching is by company name
+// (see reconcile-huntress.js's own comment for why a full bulk company
+// fetch, not a per-row Autotask query, is needed to survive this
+// account's real "(HO)" franchise-naming convention and case
+// differences).
+//
+// By request (Jan 2027), two things added on top of that: the EDR
+// endpoint count is shown next to each matched client's own Tech Cover
+// Elite "Managed Support Plan" seat count (informational only -- see
+// reconcile-huntress.js's own comment on why this is a looser sanity
+// check, not an exact-match rule), and the $/endpoint rate is read from
+// the real latest Huntress invoice when one is available
+// (getLatestHuntressRate() above), falling back to
+// HUNTRESS_FALLBACK_COST_PER_ENDPOINT otherwise.
+router.get('/huntress-reconcile', async (req, res) => {
+  try {
+    const periods = await listSupplierFiles(HUNTRESS_SUPPLIER_NAME);
+    let period;
+    if (req.query.year && req.query.month) {
+      const monthKey = `${sanitisePathPart(req.query.year)}-${String(sanitisePathPart(req.query.month)).padStart(2, '0')}`;
+      period = periods.find((p) => p.monthKey === monthKey) || null;
+    } else {
+      period = periods.find((p) => p.monthKey) || null; // newest REAL period -- periods is already newest-first, 'unknown' sorts last
+    }
+    if (!period) return res.json({ period: null, clients: [], unresolved: [], notRecognised: [] });
+
+    const driveId = await sp.resolveDriveId();
+    const folderPath = supplierFolderPath(HUNTRESS_SUPPLIER_NAME, period.year);
+    // The same org could appear in more than one file within the same
+    // period (e.g. a correction re-issued) -- merged by summing, same "a
+    // period's own total is every file in it combined" rule every other
+    // supplier's own per-period totals already follow.
+    const parsedRows = [];
+    // See the Foxit route's own identical comment above -- a PARSE
+    // failure moves the file aside and is excluded from this period,
+    // rather than failing the whole request; a download failure stays
+    // outside this try/catch.
+    const notRecognised = [];
+    for (const file of [...period.files]) {
+      const buffer = await sp.downloadFile(driveId, folderPath, file.name);
+      try {
+        parsedRows.push(...parseHuntressFile(buffer));
+      } catch (err) {
+        notRecognised.push({ name: file.name, reason: err.message });
+        await moveUnrecognisedFile(driveId, folderPath, HUNTRESS_SUPPLIER_NAME, file.name, err.message);
+        period.files = period.files.filter((f) => f.name !== file.name);
+      }
+    }
+
+    const client = await getClient();
+    // Companies, the Tech Cover Elite Managed Support Plan report, and the
+    // latest invoice rate are all independent of each other and of the
+    // parsing above, so fetched in parallel.
+    const [companies, managedSupportReport, latestRate] = await Promise.all([
+      listAll(client.companies, [{ op: 'gte', field: 'id', value: 0 }]),
+      contractServices.buildReport(period.monthKey, 'Managed Support Plan', '', false, { namePrefix: 'Tech Cover Elite', activeOnly: true }),
+      getLatestHuntressRate(),
+    ]);
+
+    const managedServicesCountByCompanyId = new Map();
+    for (const company of managedSupportReport.byCompany) {
+      // A discount/credit line (e.g. "Discount (TCEL) [Max(U*/2,U1)]") can
+      // share this exact same serviceItemName -- confirmed live (Jan
+      // 2027): its own `units` is still positive (e.g. 19), but its period
+      // `price` is negative (units * a negative per-unit override price),
+      // which is the only real signal distinguishing it from a genuine
+      // seat line. By request: excluded from the seat count, not just
+      // counted at face value.
+      const total = company.rows
+        .filter((r) => r.serviceItemName === TECH_COVER_ELITE_MANAGED_SUPPORT_PLAN_ITEM && r.price >= 0)
+        .reduce((sum, r) => sum + r.units, 0);
+      if (total > 0) managedServicesCountByCompanyId.set(company.companyId, total);
+    }
+
+    const costPerEndpoint = latestRate?.unitPrice || HUNTRESS_FALLBACK_COST_PER_ENDPOINT;
+    const { rows, uncostedCount, uncostedProducts } = await reconcileHuntress(companies, parsedRows, costPerEndpoint, managedServicesCountByCompanyId);
+    const { clients, unresolved } = groupHuntressByClient(rows);
+
+    res.json({
+      period: { year: period.year, month: period.month, monthKey: period.monthKey, files: period.files },
+      costPerEndpoint,
+      costSource: latestRate ? { monthKey: latestRate.monthKey, fileName: latestRate.fileName, fileUrl: latestRate.fileUrl } : null,
+      totalCost: rows.reduce((sum, r) => sum + r.cost, 0),
+      endpointCount: rows.reduce((sum, r) => sum + r.quantity, 0),
+      unresolvedCount: unresolved.length,
+      uncostedCount,
+      uncostedProducts,
+      clients,
+      unresolved,
+      notRecognised,
+    });
+  } catch (err) {
+    console.error('Supplier Reconciliation: Huntress reconcile failed:', err.response?.data || err.message);
+    res.status(500).json({ error: `Could not run the Huntress reconciliation: ${err.response?.data?.error?.message || err.message}` });
   }
 });
 

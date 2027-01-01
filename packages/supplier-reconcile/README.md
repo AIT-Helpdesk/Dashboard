@@ -3,9 +3,10 @@
 A longer-term process (by request, Nov 2026): reconciling supplier billing
 data (spreadsheets/PDFs -- statements, usage reports, etc.) against the
 matching Autotask contract, one supplier at a time. **Foxit (from Pax8)**,
-**Aussie Broadband**, **EasyDMARC** and **Exclaimer** are the suppliers with
-real reconciliation logic so far; every other starter supplier still only
-uploads/files, same as the very first version of this page did.
+**Aussie Broadband**, **EasyDMARC**, **Exclaimer** and **Huntress** are the
+suppliers with real reconciliation logic so far; every other starter
+supplier still only uploads/files, same as the very first version of this
+page did.
 
 Suppliers named in the original brief, plus Access4 (added later, Nov 2026):
 Access4, Aussie Broadband, Foxit (from Pax8), Netsip (Over the Wire),
@@ -41,6 +42,7 @@ always allowed too; once used, it's suggested again automatically (`db.js`'s
 - `parse-foxit.js` / `reconcile-foxit.js` -- Foxit (from Pax8), see below.
 - `parse-aussie-broadband.js` / `reconcile-aussie-broadband.js` -- Aussie
   Broadband, see below.
+- `parse-huntress.js` / `reconcile-huntress.js` -- Huntress, see below.
 - `client.js` -- the page itself: an upload form (Supplier free text +
   autocomplete, Year, Month, a file picker, Upload), each supplier's own
   reconciliation table, the Files browser, and the Upload Log.
@@ -106,13 +108,14 @@ into) before listing what's in `Loaded`.
 
 `recognizeIncomingFile()` is the "is this my file" test -- it reuses the
 EXACT SAME parser that supplier's own `/…-reconcile` route already trusts
-(`parseFoxitFile`/`parseAussieBroadbandFile`/`parseEasyDmarcFile`), rather
-than a separate filename-sniffing heuristic. A parse failure just means
-"not this supplier's file" -- left alone for another supplier's own button
-press, or a human, since Incoming is shared by every supplier's own
-attachments at once. Only Foxit, Aussie Broadband, and EasyDMARC have this
-wired in (the three with a real parser at all); every other supplier
-(Access4, Netsip, a custom-typed name, ...) is a silent no-op here.
+(`parseFoxitFile`/`parseAussieBroadbandFile`/`parseEasyDmarcFile`/
+`parseHuntressFile`), rather than a separate filename-sniffing heuristic. A
+parse failure just means "not this supplier's file" -- left alone for
+another supplier's own button press, or a human, since Incoming is shared
+by every supplier's own attachments at once. Only Foxit, Aussie Broadband,
+EasyDMARC, and Huntress have this wired in (the four with a real parser at
+all); every other supplier (Access4, Netsip, a custom-typed name, ...) is a
+silent no-op here.
 
 **Fixing the filename and date** means determining the right `Loaded/
 <supplier>/<year>` folder and the right `"YYYY-MM "` filename prefix, same
@@ -121,19 +124,20 @@ convention every other file in `Loaded` already follows:
 - **Foxit** -- content is authoritative, same self-heal
   `/foxit-reconcile` already applies to an UPLOADED file: `derivePeriodFromRows()`
   reads the real `end_period` off the parsed rows themselves.
-- **Aussie Broadband / EasyDMARC** -- neither export FORMAT carries a usable
-  period in its own content (`parse-aussie-broadband.js`'s own
-  `from_date`/`to_date` is a wholesale billing CYCLE, not aligned to a
-  calendar month; `parse-easydmarc.js` has no date field at all), so these
-  fall back to the Incoming file's own leading `"YYYY-MM-DD"` date --
+- **Aussie Broadband / EasyDMARC / Huntress** -- none of these export
+  FORMATS carry a usable period in their own content
+  (`parse-aussie-broadband.js`'s own `from_date`/`to_date` is a wholesale
+  billing CYCLE, not aligned to a calendar month; `parse-easydmarc.js` and
+  `parse-huntress.js` have no date field at all), so these fall back to the
+  Incoming file's own leading `"YYYY-MM-DD"` date --
   `invoice-intake/filename.js`'s own `buildFilename()` convention means
   every file it drops into Incoming already starts with a real date
   (`periodFromFilenamePrefix()`, the same leading-date regex
   `addFileToPeriods()` already uses for a Loaded file's own name). A file
-  recognised as belonging to one of these two suppliers but with NO such
-  date prefix at all (e.g. a human dropped it into Incoming directly,
-  bypassing Invoice Intake's own naming) is left in Incoming rather than
-  guessed at -- there's nothing safe to derive a period from.
+  recognised as belonging to one of these suppliers but with NO such date
+  prefix at all (e.g. a human dropped it into Incoming directly, bypassing
+  Invoice Intake's own naming) is left in Incoming rather than guessed at
+  -- there's nothing safe to derive a period from.
 
 Confirmed live against the real Incoming folder (22 real files, none
 belonging to any of the three suppliers) -- every one was correctly left
@@ -149,9 +153,9 @@ below with no explanation of where it came from.
 By request ("A file that is not recognised when reconciling... should be
 removed and dumped in the Supplier Docs/Reconcile/File Not Recognised
 folder"; corrected from an initially-wrong "Supplier Docs/File Not
-Recognised" location). Each of Foxit's, Aussie Broadband's, and EasyDMARC's
-own `/…-reconcile` routes now wraps each file's PARSE call (not its
-download) in its own try/catch -- a file that fails to parse (wrong format,
+Recognised" location). Each of Foxit's, Aussie Broadband's, EasyDMARC's,
+and Huntress's own `/…-reconcile` routes now wraps each file's PARSE call
+(not its download) in its own try/catch -- a file that fails to parse (wrong format,
 corrupt, a genuinely different supplier's export dropped in the wrong
 folder, ...) is moved via `moveUnrecognisedFile()` to a flat `Supplier
 Docs/Reconcile/File Not Recognised` (a sibling of `Reconcile/Loaded`/
@@ -309,21 +313,54 @@ Foxit and Aussie Broadband also follow. A PDF that fails to parse is reported
 as its own failed row (with the parse error and a link to the file) rather
 than aborting the whole period.
 
+## Huntress reconciliation
+
+Same "flat per-unit cost recognition, no margin comparison" shape as
+EasyDMARC -- confirmed live (Dec 2026) there is no Huntress/EDR contract
+service line in Autotask at all: "Managed AV" is bundled per-USER into Tech
+Cover Elite/Essentials, not billed per-endpoint, so there's no contract
+quantity to compare an invoiced endpoint count against. `parse-huntress.js`
+reads the real `billing breakdown.csv` export (`Product,Organization Name,
+Organization Key,Quantity`) -- every row seen live so far is `Product: EDR`
+(endpoint count); any other product named in a future export is counted but
+left uncosted rather than guessed at (`uncostedCount`/`uncostedProducts` on
+the response), same discipline EasyDMARC's own `COST_PER_DOMAIN` follows.
+`$15/endpoint/month` "for now" (by request, Dec 2026).
+
+Matching is by company NAME, not a `Name:<System>` UDF (none exists for
+Huntress yet) -- confirmed live against the real Dec 2026 sample (47 real
+organizations): an exact normalized match (same `&`/and-normalize as
+`packages/client-summary/huntress.js`'s own, already proven live there)
+resolves 45 of them with zero ambiguity; the other 2 ("Lenard's Chicken -
+All Sites", "Sleepy's Pty Ltd") are real organizations with no 1:1 Autotask
+company at all, reported `unmatched` -- same "show as no match... I will
+fix" policy Aussie Broadband/Foxit already follow. The one real wrinkle on
+this account is its own franchise "(HO)" naming convention (e.g. Huntress'
+"Sleepy's Alexandria" vs Autotask's "Sleepy's Alexandria (HO)") --
+`reconcile-huntress.js`'s own `stripHoSuffix()` fallback step handles
+exactly this, after the exact match fails. A full bulk company fetch (once
+per reconcile call) feeds this, rather than a per-row Autotask `eq` query --
+`eq` is exact-string and wouldn't survive the "(HO)" suffix or the real
+case difference ("Ambient iT" vs Autotask's "Ambient IT") at all. Results
+are grouped by Client with a summed endpoint count and Cost, same shape as
+EasyDMARC's own.
+
 ## Not built yet (deliberately)
 
 Reading/parsing EVERY OTHER supplier's own file format and reconciling it --
-Foxit, Aussie Broadband, EasyDMARC and Exclaimer are the only ones with real
-logic so far. Each remaining supplier (Netsip, Huntress, Keeper Security,
+Foxit, Aussie Broadband, EasyDMARC, Exclaimer and Huntress are the only ones
+with real logic so far. Each remaining supplier (Netsip, Keeper Security,
 SLIDE, TPG, TelcoInABox) is expected to be tackled one at a time,
 once there's a real sample file to design against -- same "confirm against
 real data before building" approach every existing one followed, and the
 rest of this dashboard follows generally. There's still no generic plugin
-framework for "a supplier's parser/reconciler" -- the four real
+framework for "a supplier's parser/reconciler" -- the five real
 implementations differ enough in shape (Foxit matches by a UDF-resolved
 client and sums seat counts; Aussie Broadband matches by a circuit id
 embedded in Autotask and never resolves a client up front; EasyDMARC/
-Exclaimer both do an exact Autotask-company-name match, but one compares
-domains against IT Glue and the other compares seats against a contract
-line) that a generalisation would mostly be gluing together things that
-only coincidentally look similar -- worth revisiting if a fifth supplier's
-logic turns out to be another close match to one of these.
+Exclaimer/Huntress all do a company-name match, but EasyDMARC compares
+domains against IT Glue, Exclaimer compares seats against a contract line,
+and Huntress has no contract line to compare against at all) that a
+generalisation would mostly be gluing together things that only
+coincidentally look similar -- worth revisiting if a sixth supplier's logic
+turns out to be another close match to one of these.
