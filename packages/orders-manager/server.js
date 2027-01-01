@@ -1,7 +1,8 @@
 const express = require('express');
 const qm = require('@dashboard/quote-manager-client');
-const { getClient, getCompanyUrl, getTicketUrl, fetchByFieldIn, mapWithConcurrency, matchesWildcard } = require('@dashboard/autotask-client');
+const { getClient, getCompanyUrl, getTicketUrl, fetchByFieldIn, getPicklistLabels, mapWithConcurrency, matchesWildcard } = require('@dashboard/autotask-client');
 const { resolveOrganizationUrlByName } = require('@dashboard/itglue-client');
+const { isDashboardAdmin } = require('@dashboard/shell/registry.js');
 const dbStore = require('./db.js');
 
 // First pass at the Orders Manager page -- by request, pulling Quotes,
@@ -181,7 +182,7 @@ async function resolveItGlueOrgUrl(name) {
 // something else) just gets no link -- extractTicketNumber() already
 // documents this as best-effort, never guaranteed.
 const TICKET_URL_CACHE_TTL_MS = 60 * 60 * 1000;
-const ticketUrlCache = new Map(); // ticketNumber -> { url, expiresAt }
+const ticketUrlCache = new Map(); // ticketNumber -> { url, status, expiresAt }
 async function attachTicketUrls(rows) {
   const numbers = [...new Set(rows.map((r) => r.ticketNumber).filter(Boolean))];
   const uncached = numbers.filter((n) => {
@@ -190,15 +191,26 @@ async function attachTicketUrls(rows) {
   });
   if (uncached.length > 0) {
     const client = await getClient();
-    const tickets = await fetchByFieldIn(client.tickets, 'ticketNumber', uncached).catch((err) => {
-      console.error('Orders Manager: ticket number lookup failed:', err.message);
-      return [];
+    const [tickets, statusLabelById] = await Promise.all([
+      fetchByFieldIn(client.tickets, 'ticketNumber', uncached).catch((err) => {
+        console.error('Orders Manager: ticket number lookup failed:', err.message);
+        return [];
+      }),
+      getPicklistLabels(client.tickets, 'status'),
+    ]);
+    const byNumber = new Map(tickets.map((t) => [t.ticketNumber, t]));
+    const urls = await Promise.all(uncached.map((n) => (byNumber.has(n) ? getTicketUrl(byNumber.get(n).id) : null)));
+    uncached.forEach((n, i) => {
+      const ticket = byNumber.get(n);
+      const status = ticket && ticket.status !== null && ticket.status !== undefined ? statusLabelById.get(ticket.status) || `Status #${ticket.status}` : null;
+      ticketUrlCache.set(n, { url: urls[i], status, expiresAt: Date.now() + TICKET_URL_CACHE_TTL_MS });
     });
-    const idByNumber = new Map(tickets.map((t) => [t.ticketNumber, t.id]));
-    const urls = await Promise.all(uncached.map((n) => (idByNumber.has(n) ? getTicketUrl(idByNumber.get(n)) : null)));
-    uncached.forEach((n, i) => ticketUrlCache.set(n, { url: urls[i], expiresAt: Date.now() + TICKET_URL_CACHE_TTL_MS }));
   }
-  for (const r of rows) r.ticketUrl = r.ticketNumber ? ticketUrlCache.get(r.ticketNumber)?.url || null : null;
+  for (const r of rows) {
+    const cached = r.ticketNumber ? ticketUrlCache.get(r.ticketNumber) : null;
+    r.ticketUrl = cached?.url || null;
+    r.ticketStatus = cached?.status || null;
+  }
   return rows;
 }
 
@@ -267,6 +279,20 @@ function extractTicketNumber(fields) {
   return null;
 }
 
+// Ambient IT's own internal stock-replenishment orders (restocking spares,
+// not raised against an end-client's ticket) have no Autotask ticket to
+// find in any field -- by request, once every real ticket-number source
+// has already come up empty, label these "Stock" instead of leaving the
+// column blank. Scoped to Ambient IT as customer + "stock" somewhere in
+// the quote's own title, since that's the real, observed way these orders
+// are named in Kaseya Quote Manager.
+function resolveTicketNumber(fields, customerName, quoteTitle) {
+  const ticketNumber = extractTicketNumber(fields);
+  if (ticketNumber) return ticketNumber;
+  if (customerName === 'Ambient IT' && quoteTitle && /stock/i.test(quoteTitle)) return 'Stock';
+  return null;
+}
+
 function buildQuoteView(q) {
   const customer = CACHES.customer.byId.get(q.customerID);
   const employee = CACHES.employee.byId.get(q.ownerEmployeeID);
@@ -281,7 +307,7 @@ function buildQuoteView(q) {
     quoteNumber: q.quoteNumber,
     qmUrl: quoteViewUrl(q.code),
     title: q.title,
-    ticketNumber: extractTicketNumber([q.title, q.privateNote]),
+    ticketNumber: resolveTicketNumber([q.title, q.privateNote], customer?.name, q.title),
     status: q.status,
     statusLabel: label(QUOTE_STATUS_LABELS, q.status),
     customerId: q.customerID,
@@ -317,7 +343,11 @@ function buildSalesOrderView(so) {
     // By request: a Sales Order's own reference/notes often don't carry
     // the ticket number even when its linked Quote or Purchase Order(s)
     // do, so fall back to those in turn before giving up.
-    ticketNumber: extractTicketNumber([so.reference, so.notes, quote?.title, quote?.privateNote, ...purchaseOrders.flatMap((po) => [po.reference, po.note])]),
+    ticketNumber: resolveTicketNumber(
+      [so.reference, so.notes, quote?.title, quote?.privateNote, ...purchaseOrders.flatMap((po) => [po.reference, po.note])],
+      customer?.name,
+      quote?.title
+    ),
     status: so.status,
     statusLabel: label(SALES_ORDER_STATUS_LABELS, so.status),
     fulfillmentStatus: so.fulfillmentStatus,
@@ -345,18 +375,36 @@ function buildPurchaseOrderView(po) {
   const supplier = CACHES.supplier.byId.get(po.supplierID);
   const salesOrder = po.salesOrderID ? CACHES.salesorder.byId.get(po.salesOrderID) : null;
   const quote = salesOrder?.quoteID ? CACHES.quote.byId.get(salesOrder.quoteID) : null;
+  // The end CLIENT a PO is for (as opposed to supplierName, who it was
+  // ordered FROM) -- only reachable via the Sales Order it's linked to
+  // (same customerID the Sales Order's own view resolves by), one hop
+  // closer than going by way of the Quote. By request, for Waiting Goods
+  // (a flat cross-PO list where "which client is this for" matters more
+  // than it does on the main Purchase Orders tab, which groups by
+  // supplier instead).
+  const customer = salesOrder ? CACHES.customer.byId.get(salesOrder.customerID) : null;
   return {
     id: po.id,
     orderNumber: po.orderNumber,
     qmUrl: quoteManagerUrl('purchasing', po.id),
     reference: po.reference || null,
-    ticketNumber: extractTicketNumber([po.reference, po.note]),
+    // Same fallback as Sales Orders (and for the same reason): a PO raised
+    // in Kaseya often never gets the ticket number copied into its own
+    // reference/note, even though it's right there on the linked Quote's
+    // title -- previously this column only checked the PO's own fields.
+    ticketNumber: resolveTicketNumber(
+      [po.reference, po.note, salesOrder?.reference, salesOrder?.notes, quote?.title, quote?.privateNote],
+      customer?.name,
+      quote?.title
+    ),
     status: po.status,
     statusLabel: label(PURCHASE_ORDER_STATUS_LABELS, po.status),
     type: po.type,
     typeLabel: label(PURCHASE_ORDER_TYPE_LABELS, po.type),
     supplierId: po.supplierID,
     supplierName: supplier?.name || (po.supplierID ? `Supplier #${po.supplierID}` : null),
+    customerId: salesOrder?.customerID || null,
+    customerName: customer?.name || (salesOrder?.customerID ? `Customer #${salesOrder.customerID}` : null),
     salesOrderId: po.salesOrderID || null,
     salesOrderNumber: salesOrder?.orderNumber || null,
     salesOrderQmUrl: quoteManagerUrl('sales', po.salesOrderID),
@@ -391,13 +439,25 @@ function buildPurchaseOrderView(po) {
 // again, not whether anything's on disk yet.
 const LINE_CACHE_TTL_MS = 10 * 60 * 1000;
 
+// locallyMarkedReceived is merged in from this dashboard's own
+// purchase_order_line_overrides table (see db.js's own comment) -- Quote
+// Manager's vendor API is read-only everywhere, so there's no real
+// "received" write to make in Kaseya itself; this is a LOCAL, display-only
+// override, kept distinct from the real quantityReceived-derived status
+// rather than faking that field.
 async function getPurchaseOrderLines(poId, force) {
   const fetchedAt = dbStore.getPurchaseOrderLinesFetchedAt(poId);
   const isFresh = fetchedAt && Date.now() - new Date(fetchedAt).getTime() < LINE_CACHE_TTL_MS;
-  if (!force && isFresh) return shapeLines(dbStore.getPurchaseOrderLines(poId));
-  const lines = await qm.listAll('purchaseorderline', { purchaseOrderID: poId });
-  dbStore.replacePurchaseOrderLines(poId, lines);
-  return shapeLines(lines);
+  let lines;
+  if (!force && isFresh) {
+    lines = shapeLines(dbStore.getPurchaseOrderLines(poId));
+  } else {
+    const fetched = await qm.listAll('purchaseorderline', { purchaseOrderID: poId });
+    dbStore.replacePurchaseOrderLines(poId, fetched);
+    lines = shapeLines(fetched);
+  }
+  const overriddenIds = dbStore.getReceivedOverrideLineIds(poId);
+  return lines.map((l) => ({ ...l, locallyMarkedReceived: overriddenIds.has(l.id) }));
 }
 
 // Quote lines, by request (the Related Orders popup shows what was
@@ -479,7 +539,7 @@ router.get('/quotes', async (req, res) => {
     const search = (req.query.search || '').trim();
     if (search) rows = rows.filter((r) => matchesWildcard(r.customerName || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.title || '', search) || matchesWildcard(r.ticketNumber || '', search) || matchesWildcard(r.salesOrderNumber || '', search) || matchesWildcard(r.purchaseOrderNumbers || '', search));
     rows.sort((a, b) => (b.createdDate || '').localeCompare(a.createdDate || ''));
-    res.json({ asOf: new Date().toISOString(), totalCount: rows.length, rows });
+    res.json({ asOf: new Date().toISOString(), totalCount: rows.length, rows, isAdmin: isDashboardAdmin(req) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: describeError(err) });
@@ -538,7 +598,7 @@ router.get('/quotes/:id/related', async (req, res) => {
     await ensureSnapshotFresh(false);
     const quoteRaw = CACHES.quote.byId.get(id);
     if (!quoteRaw) return res.status(404).json({ error: 'Quote not found.' });
-    res.json(await buildRelatedOrdersPayload(quoteRaw, null, req.query.force === 'true'));
+    res.json({ ...(await buildRelatedOrdersPayload(quoteRaw, null, req.query.force === 'true')), isAdmin: isDashboardAdmin(req) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: describeError(err) });
@@ -553,7 +613,7 @@ router.get('/salesorders/:id/related', async (req, res) => {
     await ensureSnapshotFresh(false);
     const salesOrderRaw = CACHES.salesorder.byId.get(id);
     if (!salesOrderRaw) return res.status(404).json({ error: 'Sales Order not found.' });
-    res.json(await buildRelatedOrdersPayload(null, salesOrderRaw, req.query.force === 'true'));
+    res.json({ ...(await buildRelatedOrdersPayload(null, salesOrderRaw, req.query.force === 'true')), isAdmin: isDashboardAdmin(req) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: describeError(err) });
@@ -569,7 +629,7 @@ router.get('/purchaseorders/:id/related', async (req, res) => {
     const purchaseOrderRaw = CACHES.purchaseorder.byId.get(id);
     if (!purchaseOrderRaw) return res.status(404).json({ error: 'Purchase Order not found.' });
     const salesOrderRaw = purchaseOrderRaw.salesOrderID ? CACHES.salesorder.byId.get(purchaseOrderRaw.salesOrderID) : null;
-    res.json(await buildRelatedOrdersPayload(null, salesOrderRaw, req.query.force === 'true'));
+    res.json({ ...(await buildRelatedOrdersPayload(null, salesOrderRaw, req.query.force === 'true')), isAdmin: isDashboardAdmin(req) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: describeError(err) });
@@ -586,7 +646,7 @@ router.get('/salesorders', async (req, res) => {
     const search = (req.query.search || '').trim();
     if (search) rows = rows.filter((r) => matchesWildcard(r.customerName || '', search) || matchesWildcard(r.orderNumber || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.ticketNumber || '', search) || matchesWildcard(r.purchaseOrderNumbers || '', search));
     rows.sort((a, b) => (b.orderDate || b.createdDate || '').localeCompare(a.orderDate || a.createdDate || ''));
-    res.json({ asOf: new Date().toISOString(), totalCount: rows.length, rows });
+    res.json({ asOf: new Date().toISOString(), totalCount: rows.length, rows, isAdmin: isDashboardAdmin(req) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: describeError(err) });
@@ -603,7 +663,7 @@ router.get('/purchaseorders', async (req, res) => {
     const search = (req.query.search || '').trim();
     if (search) rows = rows.filter((r) => matchesWildcard(r.supplierName || '', search) || matchesWildcard(r.orderNumber || '', search) || matchesWildcard(r.salesOrderNumber || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.ticketNumber || '', search));
     rows.sort((a, b) => (b.orderDate || b.createdDate || '').localeCompare(a.orderDate || a.createdDate || ''));
-    res.json({ asOf: new Date().toISOString(), totalCount: rows.length, rows });
+    res.json({ asOf: new Date().toISOString(), totalCount: rows.length, rows, isAdmin: isDashboardAdmin(req) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: describeError(err) });
@@ -616,7 +676,135 @@ router.get('/purchaseorders/:id/lines', async (req, res) => {
   if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid purchase order id.' });
   try {
     const lines = await getPurchaseOrderLines(id, req.query.force === 'true');
-    res.json({ lines });
+    res.json({ lines, isAdmin: isDashboardAdmin(req) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: describeError(err) });
+  }
+});
+
+// Local-only "mark received" override -- see db.js's own comment on why
+// Kaseya Quote Manager itself can never be updated (the vendor API is
+// read-only everywhere, confirmed against the real spec). Marks/clears
+// EVERY line on this PO at once, by request ("mark all goods on POs...
+// to Received") -- no per-line granularity was asked for, and the PO is
+// the unit this is actually about.
+router.put('/purchaseorders/:id/received-override', async (req, res) => {
+  // By request, admin-only for now -- the button itself is hidden from
+  // everyone else, but the write is gated here too (same convention as
+  // every other admin-only route on this dashboard), not just in the UI.
+  if (!isDashboardAdmin(req)) {
+    return res.status(403).json({ error: 'Marking goods as received locally is restricted to the dashboard admin for now.' });
+  }
+  if (!qm.hasCredentials()) return res.status(400).json({ error: 'QUOTE_MANAGER_API_KEY is not set in .env.' });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid purchase order id.' });
+  try {
+    if (req.body?.received === true) {
+      const lines = await getPurchaseOrderLines(id, false);
+      dbStore.setLineReceivedOverrides(id, lines.map((l) => l.id));
+    } else {
+      dbStore.clearLineReceivedOverrides(id);
+    }
+    res.json({ lines: await getPurchaseOrderLines(id, false), isAdmin: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: describeError(err) });
+  }
+});
+
+// One row per outstanding PO line, across every Approved PO -- by
+// request ("show PO line items which have not yet arrived"). Only
+// status=1 (Approved) is considered: Cancelled/Draft POs were never
+// really in progress (same exclusion confirmed live against the real
+// data for the Jan 2027 bulk "mark received" override, and an
+// already-Received PO by definition has nothing left outstanding.
+// locallyMarkedReceived lines are excluded too -- once a PO's been
+// marked received (for real, or via the local override because it's
+// genuinely old stock that arrived without Kaseya ever being updated),
+// it should drop out of this list, not keep cluttering it.
+//
+// CACHE-ONLY, deliberately: this reads each PO's lines straight from
+// db.js's own purchase_order_lines table (whatever's already been
+// fetched, via getPurchaseOrderLines()'s own cache/the bulk override
+// job), never calling Quote Manager live here. An earlier version
+// called getPurchaseOrderLines() (which live-fetches on a cache miss)
+// across every one of ~1,858 Approved POs per request -- confirmed live
+// (Jan 2027) to take minutes AND to 429 the shared account-wide 60/min
+// rate limit against the concurrently-running bulk override job. A PO
+// whose lines were never fetched (never viewed, and not yet reached by
+// the bulk job) simply doesn't appear here yet -- it surfaces as soon as
+// its lines are looked at once (the main Purchase Orders tab's own
+// "View", or the bulk job), same as every other lazily-cached PO detail
+// on this page already works.
+//
+// attachCompanyUrls/attachTicketUrls run only on the POs that actually
+// HAVE an outstanding line, not on every Approved PO candidate -- doing
+// it earlier, on the full candidate list, would repeat exactly the
+// "resolve a link for every row, every request" cost already flagged as
+// this page's main slow-load culprit, for a set of rows most of which
+// are filtered back out anyway.
+router.get('/waiting-goods', async (req, res) => {
+  if (!qm.hasCredentials()) return res.status(400).json({ error: 'QUOTE_MANAGER_API_KEY is not set in .env.' });
+  try {
+    await ensureSnapshotFresh(req.query.force === 'true');
+    const approvedPOs = CACHES.purchaseorder.all.filter((po) => po.status === 1);
+
+    const waitingByPo = [];
+    for (const po of approvedPOs) {
+      const rawLines = dbStore.getPurchaseOrderLines(po.id);
+      if (rawLines.length === 0) continue; // never fetched yet -- not a live miss, just not cached
+      const overriddenIds = dbStore.getReceivedOverrideLineIds(po.id);
+      const lines = shapeLines(rawLines).map((l) => ({ ...l, locallyMarkedReceived: overriddenIds.has(l.id) }));
+      const waiting = lines.filter((l) => !l.locallyMarkedReceived && (l.quantityReceived ?? 0) < (l.quantity ?? 0));
+      if (waiting.length > 0) waitingByPo.push({ po, lines: waiting });
+    }
+
+    const views = waitingByPo.map(({ po }) => buildPurchaseOrderView(po));
+    await attachCompanyUrls(views, 'autotaskOrganizationID');
+    await attachTicketUrls(views);
+    const viewById = new Map(views.map((v) => [v.id, v]));
+
+    let rows = [];
+    for (const { po, lines } of waitingByPo) {
+      const view = viewById.get(po.id);
+      for (const l of lines) {
+        const quantity = l.quantity ?? 0;
+        const quantityReceived = l.quantityReceived ?? 0;
+        rows.push({
+          poId: po.id,
+          orderNumber: view.orderNumber,
+          qmUrl: view.qmUrl,
+          ticketNumber: view.ticketNumber,
+          ticketUrl: view.ticketUrl,
+          ticketStatus: view.ticketStatus,
+          quoteNumber: view.quoteNumber,
+          quoteQmUrl: view.quoteQmUrl,
+          salesOrderNumber: view.salesOrderNumber,
+          salesOrderQmUrl: view.salesOrderQmUrl,
+          customerName: view.customerName,
+          supplierName: view.supplierName,
+          companyUrl: view.companyUrl,
+          itGlueOrgUrl: view.itGlueOrgUrl,
+          orderDate: view.orderDate,
+          dueDate: view.dueDate,
+          lineId: l.id,
+          lineNumber: l.lineNumber,
+          title: l.title,
+          description: l.description,
+          quantity,
+          quantityReceived,
+          remaining: quantity - quantityReceived,
+        });
+      }
+    }
+    const search = (req.query.search || '').trim();
+    if (search) rows = rows.filter((r) => matchesWildcard(r.customerName || '', search) || matchesWildcard(r.supplierName || '', search) || matchesWildcard(r.orderNumber || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.salesOrderNumber || '', search) || matchesWildcard(r.ticketNumber || '', search) || matchesWildcard(r.title || '', search));
+    // Oldest first -- by design, unlike every other tab's newest-first
+    // convention: the whole point of this view is surfacing what's been
+    // waiting longest, not what's newest.
+    rows.sort((a, b) => (a.orderDate || '').localeCompare(b.orderDate || ''));
+    res.json({ asOf: new Date().toISOString(), totalCount: rows.length, rows, isAdmin: isDashboardAdmin(req) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: describeError(err) });

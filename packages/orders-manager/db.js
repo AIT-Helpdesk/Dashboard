@@ -42,6 +42,7 @@ db.exec(`
     raw_json TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_quotes_customer ON quotes(customer_id);
+  CREATE INDEX IF NOT EXISTS idx_quotes_createddate ON quotes(created_date);
 
   CREATE TABLE IF NOT EXISTS sales_orders (
     id INTEGER PRIMARY KEY,
@@ -54,6 +55,7 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_salesorders_customer ON sales_orders(customer_id);
   CREATE INDEX IF NOT EXISTS idx_salesorders_quote ON sales_orders(quote_id);
+  CREATE INDEX IF NOT EXISTS idx_salesorders_orderdate ON sales_orders(order_date);
 
   CREATE TABLE IF NOT EXISTS purchase_orders (
     id INTEGER PRIMARY KEY,
@@ -69,6 +71,13 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_purchaseorders_supplier ON purchase_orders(supplier_id);
   CREATE INDEX IF NOT EXISTS idx_purchaseorders_salesorder ON purchase_orders(sales_order_id);
+  -- Not on today's hot path (listPurchaseOrders()/CACHES.purchaseorder.all
+  -- always read the whole table into the in-memory Map, then filter/sort
+  -- in JS -- see this file's own top comment), but added by request and
+  -- cheap insurance for any future direct SQL query against these columns
+  -- (e.g. the Waiting Goods route's own status=1 Approved filter).
+  CREATE INDEX IF NOT EXISTS idx_purchaseorders_status ON purchase_orders(status);
+  CREATE INDEX IF NOT EXISTS idx_purchaseorders_orderdate ON purchase_orders(order_date);
 
   CREATE TABLE IF NOT EXISTS purchase_order_lines (
     id INTEGER PRIMARY KEY,
@@ -83,6 +92,23 @@ db.exec(`
     purchase_order_id INTEGER PRIMARY KEY,
     fetched_at TEXT NOT NULL
   );
+
+  -- Local-only override: Quote Manager's own vendor API is read-only
+  -- everywhere (confirmed against the real spec -- see the package's own
+  -- README), so there is no way to actually mark a PO line received in
+  -- Kaseya itself. By request (Jan 2027), this records a LOCAL "treat as
+  -- received" flag per line, purely for this dashboard's own display --
+  -- never sent anywhere, and never confused with a real vendor-confirmed
+  -- receipt (client.js labels it distinctly from a real Received). Keyed
+  -- by the line's own real id; purchase_order_id kept alongside so the
+  -- whole-PO mark/clear (server.js's own PUT .../received-override) and
+  -- per-PO lookups don't need a join.
+  CREATE TABLE IF NOT EXISTS purchase_order_line_overrides (
+    purchase_order_line_id INTEGER PRIMARY KEY,
+    purchase_order_id INTEGER NOT NULL,
+    marked_received_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_po_line_overrides_po ON purchase_order_line_overrides(purchase_order_id);
 
   -- Same lazy-fetch, persisted-once-looked-at shape as purchase_order_lines
   -- above, for Quote and Sales Order's own line items (by request -- the
@@ -289,6 +315,37 @@ const purchaseOrderLinesStore = makeChildLinesStore('purchase_order_lines', 'pur
 const quoteLinesStore = makeChildLinesStore('quote_lines', 'quote_lines_fetched', 'quote_id');
 const salesOrderLinesStore = makeChildLinesStore('sales_order_lines', 'sales_order_lines_fetched', 'sales_order_id');
 
+// See purchase_order_line_overrides' own comment above -- local-only,
+// never written back to Quote Manager.
+function setLineReceivedOverrides(poId, lineIds) {
+  if (lineIds.length === 0) return;
+  const stmt = db.prepare(
+    `INSERT OR REPLACE INTO purchase_order_line_overrides (purchase_order_line_id, purchase_order_id, marked_received_at) VALUES ($id, $po, $at)`
+  );
+  const at = new Date().toISOString();
+  db.exec('BEGIN');
+  try {
+    for (const lineId of lineIds) stmt.run({ $id: lineId, $po: poId, $at: at });
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function clearLineReceivedOverrides(poId) {
+  db.prepare(`DELETE FROM purchase_order_line_overrides WHERE purchase_order_id = ?`).run(poId);
+}
+
+function getReceivedOverrideLineIds(poId) {
+  return new Set(
+    db
+      .prepare(`SELECT purchase_order_line_id FROM purchase_order_line_overrides WHERE purchase_order_id = ?`)
+      .all(poId)
+      .map((r) => r.purchase_order_line_id)
+  );
+}
+
 module.exports = {
   upsertRows,
   listQuotes,
@@ -309,4 +366,7 @@ module.exports = {
   replaceSalesOrderLines: salesOrderLinesStore.replace,
   getSalesOrderLines: salesOrderLinesStore.list,
   getSalesOrderLinesFetchedAt: salesOrderLinesStore.getFetchedAt,
+  setLineReceivedOverrides,
+  clearLineReceivedOverrides,
+  getReceivedOverrideLineIds,
 };

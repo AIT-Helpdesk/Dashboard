@@ -16032,9 +16032,20 @@ tr.accrued-time-yellow-row th {
   white-space: nowrap;
 }
 /* Item/description cells are the one exception -- a long product
-   description shouldn't force the whole table wider than it needs to be. */
-.ordm-table td:has(.cell-subtext) {
+   description shouldn't force the whole table wider than it needs to be.
+   Excludes .ticket-number, which also carries a .cell-subtext now (the
+   ticket's status, under its number) but should stay on one line same as
+   every other ticket-number cell on this dashboard. */
+.ordm-table td:has(.cell-subtext):not(.ticket-number) {
   white-space: normal;
+}
+/* Ticket status, under the ticket number -- smaller than the description
+   subtext above (0.8rem), same "secondary to the secondary line" reasoning
+   TC Essentials' own stacked .cell-subtext already uses elsewhere on this
+   dashboard. Scoped to just this column's own .cell-subtext, not the bare
+   class. */
+.ordm-table td.ticket-number .cell-subtext {
+  font-size: 0.7rem;
 }
 /* The inline "Lines" expand row under a Purchase Order row (see
    toggleLines() in client.js) -- no border of its own between it and the
@@ -16051,6 +16062,42 @@ tr.accrued-time-yellow-row th {
 .ordm-lines-table td {
   font-size: 0.82rem;
   padding: 0.25rem 0.6rem;
+}
+/* Local "mark received" override toolbar, above a PO's own lines table
+   (markReceivedToolbarHtml() in client.js) -- see db.js's own comment on
+   why this is local-only, never sent to Kaseya Quote Manager itself. */
+.ordm-mark-received-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.4rem;
+}
+.ordm-mark-received-error {
+  font-size: 0.8rem;
+}
+/* Sortable column headers, shared by every tab on this page (see
+   client.js's own tableHeaderHtml()/wireSortButtons()) -- same
+   button-in-th reset as SaaS Alerts Customers' .sac-sort-btn/Live Health
+   Scores' .lhs-sort-btn, just scoped under this page's own prefix per
+   those pages' own convention. Filtering stays this page's pre-existing
+   single Search box, not a per-column input. */
+.ordm-sort-btn {
+  background: none;
+  border: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.ordm-sort-btn:hover {
+  color: var(--accent);
+}
+.ordm-sort-btn--active {
+  color: var(--accent);
+  font-weight: 700;
 }
 /* Quotes tab's "Orders" popup (openRelatedOrdersModal() in client.js) --
    widened past the shared .history-modal-panel default (30rem), same
