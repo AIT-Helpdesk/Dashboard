@@ -127,6 +127,7 @@ const WAITING_GOODS_COLUMNS = [
   { key: 'quoteNumber', label: 'Quote #', value: (r) => r.quoteNumber },
   { key: 'salesOrderNumber', label: 'SO #', value: (r) => r.salesOrderNumber },
   { key: 'orderNumber', label: 'PO #', value: (r) => r.orderNumber },
+  { key: 'orders', label: 'Orders', sortable: false },
   { key: 'customerName', label: 'Client', value: (r) => r.customerName },
   { key: 'supplierName', label: 'Supplier', value: (r) => r.supplierName },
   { key: 'title', label: 'Item', value: (r) => r.title },
@@ -239,10 +240,20 @@ function formatDate(iso) {
 // reinvent it): a real choice (data-name-menu, wired below) only when BOTH
 // urls resolved, a plain direct link when just one did, plain text when
 // neither did.
-function customerCellHtml(name, companyUrl, itGlueOrgUrl) {
+// `plainLink`: skips the Autotask-vs-IT-Glue dropdown choice (data-name-menu/
+// wireNameMenus()) even when both URLs resolved, always linking straight to
+// whichever is available (Autotask preferred). Needed for the Related
+// Orders popup -- a real separate browser window (see
+// openRelatedOrdersModal()), not more DOM in the main page -- since
+// wireNameMenus()'s click handler calls the main page's own global
+// window.showNavContextMenu(), which renders the menu into the MAIN
+// window's document regardless of which window's link was actually
+// clicked; there's no main-page DOM node to point it at from inside a
+// separate window, so the dropdown variant isn't usable there at all.
+function customerCellHtml(name, companyUrl, itGlueOrgUrl, plainLink = false) {
   const text = escapeHtml(name || '—');
   if (!companyUrl && !itGlueOrgUrl) return text;
-  if (companyUrl && itGlueOrgUrl) {
+  if (companyUrl && itGlueOrgUrl && !plainLink) {
     return `<a href="${escapeHtml(companyUrl)}" data-name-menu="1" data-autotask-url="${escapeHtml(companyUrl)}" data-itglue-url="${escapeHtml(itGlueOrgUrl)}">${text}</a>`;
   }
   const url = companyUrl || itGlueOrgUrl;
@@ -467,22 +478,36 @@ export function mount(container) {
   // server.js's own /waiting-goods route). No recency split here, unlike
   // every other tab -- the whole point is surfacing old outstanding
   // orders, so hiding anything behind "Show older" would defeat it.
+  //
+  // "Orders" column right after PO # -- same relatedButtonHtml()/
+  // wireRelatedButtons()/openRelatedOrdersModal() every other tab already
+  // uses, not a separate mechanism. A PO whose lines have never been
+  // fetched on this environment (r.linesUnknown) gets a placeholder row
+  // instead of item/quantity detail -- opening Orders for it fetches and
+  // shows the real lines there (same as it does for any other PO).
   function waitingGoodsRowHtml(r) {
+    const markBtn = isAdmin ? `<button type="button" class="button-link button-link--small ordm-waiting-mark-btn" data-po-id="${r.poId}">Mark Received</button>` : '';
+    const itemCellsHtml = r.linesUnknown
+      ? `<td colspan="4" class="status ordm-lines-unknown-cell">Lines not yet checked on this copy of the dashboard -- open Orders to check now.</td>`
+      : `
+        <td>${escapeHtml(r.title)}${r.description ? `<span class="cell-subtext">${escapeHtml(r.description)}</span>` : ''}</td>
+        <td>${r.quantity}</td>
+        <td>${r.quantityReceived}</td>
+        <td><span class="cell-flag-red">${r.remaining}</span></td>
+      `;
     return `
       <tr data-waiting-po-id="${r.poId}">
         <td class="ticket-number">${ticketNumberCellHtml(r.ticketNumber, r.ticketUrl, r.ticketStatus)}</td>
         <td class="ticket-number">${qmLinkHtml(r.quoteNumber, r.quoteQmUrl)}</td>
         <td class="ticket-number">${qmLinkHtml(r.salesOrderNumber, r.salesOrderQmUrl)}</td>
         <td class="ticket-number">${qmLinkHtml(r.orderNumber, r.qmUrl)}</td>
+        <td>${relatedButtonHtml('purchaseorders', r.poId, r.orderNumber)}</td>
         <td>${customerCellHtml(r.customerName, r.companyUrl, r.itGlueOrgUrl)}</td>
         <td>${escapeHtml(r.supplierName || '—')}</td>
-        <td>${escapeHtml(r.title)}${r.description ? `<span class="cell-subtext">${escapeHtml(r.description)}</span>` : ''}</td>
-        <td>${r.quantity}</td>
-        <td>${r.quantityReceived}</td>
-        <td><span class="cell-flag-red">${r.remaining}</span></td>
+        ${itemCellsHtml}
         <td>${formatDate(r.orderDate)}</td>
         <td>${formatDate(r.dueDate)}</td>
-        <td>${isAdmin ? `<button type="button" class="button-link button-link--small ordm-waiting-mark-btn" data-po-id="${r.poId}">Mark Received</button>` : ''}</td>
+        <td>${markBtn}</td>
       </tr>`;
   }
 
@@ -505,6 +530,7 @@ export function mount(container) {
     `;
     wireNameMenus(resultsEl);
     wireSortButtons(resultsEl, 'waitinggoods', () => renderWaitingGoods(rows));
+    wireRelatedButtons(resultsEl);
     resultsEl.querySelectorAll('.ordm-waiting-mark-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const poId = Number(btn.dataset.poId);
@@ -588,44 +614,56 @@ export function mount(container) {
   }
 
   // The "Orders" button on all three tabs, by request -- the matching
-  // Quote/Sales Order/Purchase Order(s) for whichever row was clicked, in
-  // a popup, rather than making someone cross-reference order/quote
-  // numbers by hand across tabs. `kind` is whichever of
+  // Quote/Sales Order/Purchase Order(s) for whichever row was clicked,
+  // rather than making someone cross-reference order/quote numbers by
+  // hand across tabs. `kind` is whichever of
   // quotes/salesorders/purchaseorders the row belongs to -- the server
   // resolves the other two from there (see server.js's own
   // buildRelatedOrdersPayload()). Fetched on demand (not part of the base
   // list for any tab) since most rows are looked at far more often than
-  // they're drilled into this way. Same history-modal-overlay/-panel
-  // convention every other popup on this dashboard already uses
-  // (at-status's own Sub-Issue Types popup, SaaS Protection's widget
-  // popups, etc).
+  // they're drilled into this way.
+  //
+  // A real browser window (window.open()), not the shared history-modal-
+  // overlay/-panel popup every other page on this dashboard uses -- by
+  // request ("non-modal so that it can be resized and moved"), same
+  // reasoning/shape as Helpdesk Mailbox's own Learned Rules window
+  // (openRulesManagementModal(), helpdesk-mailbox/client.js): native move/
+  // resize/minimise, no backdrop to click through, and it can sit
+  // alongside the main dashboard instead of blocking it. Fixed window name
+  // ('ordmRelatedOrdersWindow') so opening it again (even for a different
+  // row) reuses the same window rather than spawning a new one each time.
+  //
+  // customerCellHtml() is called with plainLink:true throughout
+  // relatedOrdersHtml() -- its normal Autotask-vs-IT-Glue dropdown choice
+  // (wireNameMenus()) calls the MAIN page's global window.showNavContext-
+  // Menu(), which always renders into the MAIN window's own document; from
+  // inside this separate window there's no main-page DOM node to point it
+  // at, so that variant isn't usable here at all -- see customerCellHtml()'s
+  // own comment.
   async function openRelatedOrdersModal(kind, id, label) {
-    const overlay = document.createElement('div');
-    overlay.className = 'history-modal-overlay';
-    overlay.innerHTML = `
-      <div class="history-modal-panel ordm-related-modal-panel">
-        <div class="history-modal-panel-header">
-          <span>Related Orders -- ${escapeHtml(label)}</span>
-          <button type="button" class="history-modal-close" aria-label="Close">&#10005;</button>
-        </div>
-        <div class="history-modal-body"><p class="status">Loading...</p></div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-    const body = overlay.querySelector('.history-modal-body');
-
-    const close = () => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKeydown);
-    };
-    function onKeydown(e) {
-      if (e.key === 'Escape') close();
+    const win = window.open('', 'ordmRelatedOrdersWindow', 'width=1100,height=800,resizable=yes,scrollbars=yes');
+    if (!win) {
+      alert('Could not open the Related Orders window -- check your browser is not blocking popups for this site.');
+      return;
     }
-    document.addEventListener('keydown', onKeydown);
-    overlay.querySelector('.history-modal-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close();
-    });
+    const winDoc = win.document;
+    winDoc.title = `Related Orders -- ${label}`;
+    const link = winDoc.createElement('link');
+    link.rel = 'stylesheet';
+    // Resolved against THIS window's own location, not left as a bare
+    // "/styles.css" -- a blank window.open() target's base URI for
+    // resolving an absolute path isn't reliably the opener's origin in
+    // every browser, so this computes the real absolute URL up front.
+    link.href = new URL('/styles.css', window.location.href).href;
+    winDoc.head.appendChild(link);
+    winDoc.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
+    winDoc.body.style.margin = '0';
+    winDoc.body.innerHTML = `
+      <div class="hdm-rules-window-header"><h1>Related Orders -- ${escapeHtml(label)}</h1></div>
+      <div class="hdm-rules-window-body ordm-related-window-body"><p class="status">Loading...</p></div>
+    `;
+    const body = winDoc.querySelector('.hdm-rules-window-body');
+    win.focus();
 
     try {
       const res = await fetch(`/api/orders-manager/${kind}/${id}/related`);
@@ -633,7 +671,6 @@ export function mount(container) {
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       noteAdminFlag(data);
       body.innerHTML = relatedOrdersHtml(data);
-      wireNameMenus(body);
       wireMarkReceivedButtons(body);
     } catch (err) {
       body.innerHTML = `<p class="status error">Error: ${escapeHtml(err.message)}</p>`;
@@ -655,7 +692,7 @@ export function mount(container) {
               <td class="ticket-number">${ticketNumberCellHtml(q.ticketNumber, q.ticketUrl, q.ticketStatus)}</td>
               <td class="ticket-number">${qmLinkHtml(q.quoteNumber, q.qmUrl)}</td>
               <td>${escapeHtml(q.title)}</td>
-              <td>${customerCellHtml(q.customerName, q.companyUrl, q.itGlueOrgUrl)}</td>
+              <td>${customerCellHtml(q.customerName, q.companyUrl, q.itGlueOrgUrl, true)}</td>
               <td>${escapeHtml(q.contactName)}</td>
               <td>${statusCellHtml('quote', q.status, q.statusLabel)}</td>
               <td>${escapeHtml(q.deliveryTypeLabel)}</td>
@@ -665,7 +702,7 @@ export function mount(container) {
           </tbody>
         </table>
       </div>
-      ${linesTableHtml(q.lines || [], false, q.status === 3 ? 'Item/s Selected' : 'Item')}`
+      <div class="ordm-related-items-indent">${linesTableHtml(q.lines || [], false, q.status === 3 ? 'Item/s Selected' : 'Item')}</div>`
       : '<p class="status">Quote not found.</p>';
 
     const salesOrderHtml = so
@@ -677,7 +714,7 @@ export function mount(container) {
             <tr>
               <td class="ticket-number">${ticketNumberCellHtml(so.ticketNumber, so.ticketUrl, so.ticketStatus)}</td>
               <td class="ticket-number">${qmLinkHtml(so.orderNumber, so.qmUrl)}</td>
-              <td>${customerCellHtml(so.customerName, so.companyUrl, so.itGlueOrgUrl)}</td>
+              <td>${customerCellHtml(so.customerName, so.companyUrl, so.itGlueOrgUrl, true)}</td>
               <td>${statusCellHtml('salesorder', so.status, so.statusLabel)}</td>
               <td>${statusCellHtml('fulfillment', so.fulfillmentStatus, so.fulfillmentStatusLabel)}</td>
               <td>${formatDate(so.orderDate)}</td>
@@ -685,7 +722,7 @@ export function mount(container) {
           </tbody>
         </table>
       </div>
-      ${linesTableHtml(so.lines || [], false)}`
+      <div class="ordm-related-items-indent">${linesTableHtml(so.lines || [], false)}</div>`
       : '<p class="status">No linked Sales Order yet.</p>';
 
     const purchaseOrdersHtml =
@@ -700,7 +737,7 @@ export function mount(container) {
               <tr>
                 <td class="ticket-number">${ticketNumberCellHtml(po.ticketNumber, po.ticketUrl, po.ticketStatus)}</td>
                 <td class="ticket-number">${qmLinkHtml(po.orderNumber, po.qmUrl)}</td>
-                <td>${customerCellHtml(po.supplierName, po.companyUrl, po.itGlueOrgUrl)}</td>
+                <td>${customerCellHtml(po.supplierName, po.companyUrl, po.itGlueOrgUrl, true)}</td>
                 <td>${escapeHtml(po.typeLabel)}</td>
                 <td>${statusCellHtml('purchaseorder', po.status, po.statusLabel)}</td>
                 <td>${formatDate(po.orderDate)}</td>
@@ -710,7 +747,7 @@ export function mount(container) {
           </tbody>
         </table>
       </div>
-      <div data-po-lines-container="${po.id}">${linesTableHtml(po.lines || [], true, 'Item', po.id)}</div>`
+      <div class="ordm-related-items-indent" data-po-lines-container="${po.id}">${linesTableHtml(po.lines || [], true, 'Item', po.id)}</div>`
             )
             .join('')
         : '<p class="status">No linked Purchase Orders yet.</p>';

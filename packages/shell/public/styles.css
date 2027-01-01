@@ -16039,6 +16039,44 @@ tr.accrued-time-yellow-row th {
 .ordm-table td:has(.cell-subtext):not(.ticket-number) {
   white-space: normal;
 }
+/* Waiting Goods' own "lines not yet checked" placeholder row (a PO whose
+   lines have never been fetched on this copy of the dashboard) -- its
+   message is too long to force nowrap without blowing out the whole
+   table's width, unlike every other cell on this page. */
+.ordm-lines-unknown-cell {
+  white-space: normal;
+}
+/* Related Orders popup -- indents each section's own Items table under its
+   Quote/Sales Order/Purchase Order summary table, by request, for clarity. */
+.ordm-related-items-indent {
+  margin-left: 3rem;
+}
+/* Same popup's own Quote/Sales Order/Purchase Order section headings
+   (.at-status-presets-heading, shared with the Ticket Presets tab --
+   scoped here via .ordm-related-window-body so that page's own heading is
+   untouched) darker than the Items table's own header row, which is
+   th's dashboard-wide muted grey -- by request, for clearer hierarchy
+   between a section and the sub-table nested under it. */
+.ordm-related-window-body .at-status-presets-heading {
+  color: var(--fg);
+}
+/* The 3 main summary tables' own header row (Quote/Sales Order/Purchase
+   Order) darker than the nested Items table's header row underneath each
+   one -- by request, since both previously used the same plain
+   .shaded-row/th styling and read as the same depth. Targeted structurally
+   (every .ordm-table in this popup except .ordm-lines-table, the Items
+   table) rather than a new class on each <thead>, since all 3 main tables
+   already share one plain .ordm-table with no class to hang this off.
+   Same darker-blue-chrome recipe .rmmf-tab/.rmmf-tabs--primary already use
+   elsewhere on this dashboard (color-mix(accent, the lighter shade), not a
+   brand new colour). */
+.ordm-related-window-body .ordm-table:not(.ordm-lines-table) thead tr {
+  background: color-mix(in srgb, var(--accent) 22%, var(--section-header-bg)) !important;
+}
+.ordm-related-window-body .ordm-table:not(.ordm-lines-table) thead th {
+  color: var(--fg);
+  font-weight: 700;
+}
 /* Ticket status, under the ticket number -- smaller than the description
    subtext above (0.8rem), same "secondary to the secondary line" reasoning
    TC Essentials' own stacked .cell-subtext already uses elsewhere on this

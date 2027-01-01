@@ -751,16 +751,29 @@ router.get('/waiting-goods', async (req, res) => {
     const approvedPOs = CACHES.purchaseorder.all.filter((po) => po.status === 1);
 
     const waitingByPo = [];
+    // POs whose lines have NEVER been fetched on this environment -- not
+    // just old data, an ONGOING gap (confirmed Jan 2027: nothing fetches
+    // PO lines except a human action -- View, the Orders popup, or Mark
+    // Received), so a brand-new Approved PO could otherwise sit invisible
+    // here forever. By request: treat "unknown" as "assume still
+    // outstanding" rather than silently hiding it -- surfaced as its own
+    // placeholder row (see waitingGoodsRowHtml() in client.js) with a
+    // "Check Lines" action that fetches+caches for real, rather than
+    // guessing at quantities we don't have.
+    const uncachedPOs = [];
     for (const po of approvedPOs) {
       const rawLines = dbStore.getPurchaseOrderLines(po.id);
-      if (rawLines.length === 0) continue; // never fetched yet -- not a live miss, just not cached
+      if (rawLines.length === 0) {
+        uncachedPOs.push(po);
+        continue;
+      }
       const overriddenIds = dbStore.getReceivedOverrideLineIds(po.id);
       const lines = shapeLines(rawLines).map((l) => ({ ...l, locallyMarkedReceived: overriddenIds.has(l.id) }));
       const waiting = lines.filter((l) => !l.locallyMarkedReceived && (l.quantityReceived ?? 0) < (l.quantity ?? 0));
       if (waiting.length > 0) waitingByPo.push({ po, lines: waiting });
     }
 
-    const views = waitingByPo.map(({ po }) => buildPurchaseOrderView(po));
+    const views = [...waitingByPo.map(({ po }) => po), ...uncachedPOs].map(buildPurchaseOrderView);
     await attachCompanyUrls(views, 'autotaskOrganizationID');
     await attachTicketUrls(views);
     const viewById = new Map(views.map((v) => [v.id, v]));
@@ -773,6 +786,7 @@ router.get('/waiting-goods', async (req, res) => {
         const quantityReceived = l.quantityReceived ?? 0;
         rows.push({
           poId: po.id,
+          linesUnknown: false,
           orderNumber: view.orderNumber,
           qmUrl: view.qmUrl,
           ticketNumber: view.ticketNumber,
@@ -797,6 +811,35 @@ router.get('/waiting-goods', async (req, res) => {
           remaining: quantity - quantityReceived,
         });
       }
+    }
+    for (const po of uncachedPOs) {
+      const view = viewById.get(po.id);
+      rows.push({
+        poId: po.id,
+        linesUnknown: true,
+        orderNumber: view.orderNumber,
+        qmUrl: view.qmUrl,
+        ticketNumber: view.ticketNumber,
+        ticketUrl: view.ticketUrl,
+        ticketStatus: view.ticketStatus,
+        quoteNumber: view.quoteNumber,
+        quoteQmUrl: view.quoteQmUrl,
+        salesOrderNumber: view.salesOrderNumber,
+        salesOrderQmUrl: view.salesOrderQmUrl,
+        customerName: view.customerName,
+        supplierName: view.supplierName,
+        companyUrl: view.companyUrl,
+        itGlueOrgUrl: view.itGlueOrgUrl,
+        orderDate: view.orderDate,
+        dueDate: view.dueDate,
+        lineId: null,
+        lineNumber: null,
+        title: null,
+        description: null,
+        quantity: null,
+        quantityReceived: null,
+        remaining: null,
+      });
     }
     const search = (req.query.search || '').trim();
     if (search) rows = rows.filter((r) => matchesWildcard(r.customerName || '', search) || matchesWildcard(r.supplierName || '', search) || matchesWildcard(r.orderNumber || '', search) || matchesWildcard(r.quoteNumber || '', search) || matchesWildcard(r.salesOrderNumber || '', search) || matchesWildcard(r.ticketNumber || '', search) || matchesWildcard(r.title || '', search));
